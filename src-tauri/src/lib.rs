@@ -1,4 +1,5 @@
 mod workbook_io;
+mod recent_files;
 
 #[cfg(feature = "desktop")]
 mod desktop;

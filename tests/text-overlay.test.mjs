@@ -9,7 +9,29 @@ test('auto column and adjustable first row; no fallback on missing column',()=>{
 test('out of bounds and row count warning',()=>{const s=fixture();assert.equal(at(s,4,defaultOverlay,4).ready,false);assert.match(at(s,1,defaultOverlay,4).warning,/3 dòng/);assert.equal(at(s,1).warning,'');});
 test('whole row and read only/protected/formula/merged cells cannot edit',()=>{const s=fixture();assert.equal(at(s,1,{column:-1}).editable,false);assert.match(at(s,1,{column:-1}).text,/Trích yếu/);s.model.cells.H5.formula=true;assert.equal(at(s,1).editable,false);delete s.model.cells.H5.formula;s.model.merges=[{r1:5,r2:5,c1:7,c2:8}];assert.equal(at(s,1).editable,false);s.model.merges=[];s.editable=false;assert.equal(at(s,1).editable,false);});
 test('edit locked to original workbook/sheet/model/address/raw',()=>{const s=fixture(),t=at(s,1);assert.doesNotThrow(()=>assertOverlayEdit(t,s));assert.throws(()=>assertOverlayEdit(t,{...s,sheetId:'other'}));assert.throws(()=>assertOverlayEdit(t,{...s,workbook:{}}));assert.throws(()=>assertOverlayEdit(t,{...s,model:{...s.model}}));assert.throws(()=>assertOverlayEdit({...t,address:'H6'},s));s.model.cells.H5.raw='new';assert.throws(()=>assertOverlayEdit(t,s));});
-test('settings clamps invalid values and handles missing settings',()=>{assert.deepEqual(normalizeOverlay(),defaultOverlay);assert.deepEqual(normalizeOverlay(null),defaultOverlay);assert.equal(normalizeOverlay({firstRow:-4,size:300,imageOpacity:150,column:999}).firstRow,1);assert.equal(normalizeOverlay({size:300}).size,90);assert.equal(normalizeOverlay({imageOpacity:150}).imageOpacity,100);assert.equal(normalizeOverlay({column:999}).column,512);});
+test('settings clamps invalid values and handles missing settings',()=>{assert.deepEqual(normalizeOverlay(),defaultOverlay);assert.deepEqual(normalizeOverlay(null),defaultOverlay);assert.equal(normalizeOverlay({firstRow:-4,size:300,imageOpacity:150,column:999}).firstRow,-4);assert.equal(normalizeOverlay({firstRow:-100001}).firstRow,-100000);assert.equal(normalizeOverlay({firstRow:100001}).firstRow,100000);assert.equal(normalizeOverlay({size:300}).size,90);assert.equal(normalizeOverlay({imageOpacity:150}).imageOpacity,100);assert.equal(normalizeOverlay({column:999}).column,512);});
+
+test('negative and zero first rows persist and delay the first Excel row',()=>{
+  const s=fixture();
+  s.model.cells.H1={text:'First row',raw:'First row'};
+  for(const firstRow of [-4,0]){
+    const prefs=normalizeOverlay(JSON.parse(JSON.stringify(normalizeOverlay({firstRow:String(firstRow)}))));
+    assert.equal(prefs.firstRow,firstRow);
+    const total=s.model.maxRow-firstRow+1;
+    for(let page=1;page<=1-firstRow;page++){
+      const target=at(s,page,prefs,total);
+      assert.equal(target.ready,false);
+      assert.equal(target.editable,false);
+      assert.equal(target.address,'');
+    }
+    const first=at(s,2-firstRow,prefs,total);
+    assert.equal(first.address,'H1');
+    assert.equal(first.text,'First row');
+    assert.doesNotThrow(()=>assertOverlayEdit(first,s));
+    assert.equal(at(s,total,prefs,total).address,'H7');
+    assert.equal(first.warning,'');
+  }
+});
 test('last short page can scroll to top without moving the mapping',()=>{const l=layoutPages(3,new Map(),{width:800,height:100},500,'fit',0);const h=700;assert.equal(overlaySurfaceHeight(l,h,false),l.height);const max=overlaySurfaceHeight(l,h,true)-h;assert.ok(max>=l.pages[2].y-12);assert.equal(pageAt(l.pages,max+24)+1,3);});
 
 test('overlay color defaults to red for new and legacy preferences and rejects invalid colors',()=>{assert.equal(defaultOverlay.color,'#ff0000');assert.equal(normalizeOverlay({size:42}).color,'#ff0000');for(const color of [null,123,'red','#fff','#12345678','url(test)',''])assert.equal(normalizeOverlay({color}).color,'#ff0000');});

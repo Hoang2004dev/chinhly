@@ -1,6 +1,7 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import {assertOverlayEdit} from './text-overlay.js';
+  import SheetTabs from './SheetTabs.svelte';
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
@@ -57,10 +58,9 @@
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
-  $: activeTab=info.sheets.find(s=>s.id===sheetId);
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
   function topAnchor(axis,top){
     const r=indexAt(axis,top), h=axis[r]-axis[r-1];
@@ -190,9 +190,18 @@
   export function resetView(){autoFit=true;if(port){port.scrollTop=0;port.scrollLeft=0;}}
   onDestroy(()=>{book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
 
-  function changeSheet(id){if(frozen||!book||!id||id===sheetId)return;
+  export function selectSheet(id){changeSheet(id,false);}
+  export function sheetMenu(id){fire(openTabMenu(id));}
+  export async function moveSheet(id,index){
+    if(frozen||!book||working||!Number.isInteger(index)||index<0||index>=info.sheets.length)return false;
+    const from=info.sheets.findIndex(s=>s.id===id);
+    if(from<0||from===index)return false;
+    if(tabReason){status=tabReason;return false;}
+    return mutateSheet(id,'move',index,{keepSelection:true,focus:false});
+  }
+  function changeSheet(id,focus=true){if(frozen||!book||!id||id===sheetId||!info.sheets.some(s=>s.id===id))return;
     fire((async()=>{await syncDraft();await serial(async()=>{remember();await setSheet(id);});
-      focusGrid();})());
+      if(focus)focusGrid();})());
   }
   export async function stepSheet(delta){
     if(frozen||!book)return false;
@@ -527,7 +536,7 @@
     const value=tabForm==='move'?Number(tabValue)-1:typeof tabValue==='string'?tabValue.trim():tabValue;
     await mutateSheet(moreFor,tabForm,value);
   }
-  async function mutateSheet(id,action,value){
+  async function mutateSheet(id,action,value,{keepSelection=false,focus=true}={}){
     if(working||frozen||!book||!id)return;
     const previous=info.sheets.findIndex(s=>s.id===id);
     if(previous<0)return;
@@ -537,17 +546,19 @@
       await syncDraft();
       await serial(async()=>{
         remember();state(await book.sheetAction(id,action,value));info=await book.info();
-        const active=action==='clone'?info.active:action==='delete'?
+        const active=keepSelection?sheetId:action==='clone'?info.active:action==='delete'?
           (sheetId!==id?sheetId:info.sheets[Math.min(previous,info.sheets.length-1)].id):id;
         await setSheet(active);hits=[];queryVersion++;
       });
       status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
         delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
-      if(lookup.open)closeLookup();else focusGrid();
+      if(lookup.open)closeLookup();else if(focus)focusGrid();
+      return true;
     }catch(e){
       tabError=e?.message||String(e);status=tabError;
       if(!lookup.open){moreFor=id;tabForm='';modal='tab';lookup.showModal();}
+      return false;
     }finally{working=false;pending--;frozen=false;}
   }
   async function fitRowHeights(){
@@ -720,14 +731,7 @@
   <div class="tabline">
     <button title="Tìm sheet" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
-    <div class="tabs" role="tablist" aria-label="Sheet hiện hành">
-      {#if activeTab}
-        <button role="tab" aria-selected="true" class="current" title={activeTab.name} aria-haspopup="dialog"
-          style={'--tab-color:'+(activeTab.color||'transparent')+';--tab-tint:'+(activeTab.color?activeTab.color+'29':'transparent')}
-          on:click={()=>fire(openTabMenu(activeTab.id))}
-          on:contextmenu|preventDefault={()=>fire(openTabMenu(activeTab.id))} disabled={frozen}>{activeTab.name}</button>
-      {/if}
-    </div>
+    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
     <button class="tab-tools" title="Thao tác sheet hiện tại" aria-haspopup="dialog" disabled={!model||frozen} on:click={()=>fire(openTabMenu())}>Sheet ▾</button>
   </div>
@@ -859,9 +863,7 @@
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
-  .tabs{display:flex;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-x:contain}
-  .tabs button{position:relative;touch-action:pan-y;user-select:none;flex:0 0 auto;width:max-content;white-space:nowrap;border-radius:0;border:0;border-bottom:5px solid var(--tab-color);height:29px;background:var(--tab-tint)}.tabs .current{max-width:100%;overflow:hidden;text-overflow:ellipsis;background:#fff;font-weight:600;color:#1d634c;box-shadow:inset 0 0 0 1px #baccc1}.counter{flex:none;font-size:11px}
-  .tabs button:hover:not(:disabled){border-bottom-color:var(--tab-color);background:var(--tab-tint)}
+  .counter{flex:none;font-size:11px}
   .tab-tools{flex:none;font-size:11px}.tab-form{display:block}.tab-actions,.palette{display:flex;gap:6px;flex-wrap:wrap}
   .tab-actions{justify-content:flex-end;margin-top:12px}
   .palette button,.palette button:hover:not(:disabled){background:var(--swatch);height:29px;width:29px;border:1px solid #253a4f50}

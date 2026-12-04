@@ -8,11 +8,14 @@
   import {overlaySurfaceHeight,defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
   import {letters} from './grid-model.js';
+  import {defaultPdfPages} from './keys.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   export let scrollStep=160, paneActive=true;
+  export let pageKeys=defaultPdfPages;
   export let onmessage=()=>{};
   export let overlayOn=false, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
+  export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', confirm=false, saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onconfirm=()=>{}, onapply=()=>{}, oncancel=()=>{};
   let settingsOpen=false, wheelTime=-Infinity, resizeSerial=0;
@@ -204,10 +207,12 @@
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
+    <button aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage<=1} on:click={()=>goPage(currentPage-1)}>‹</button>
     <input aria-label="Đi đến trang PDF" type="text" inputmode="numeric" bind:value={pageInput}
       on:focus={()=>pageTyping=true} on:blur={()=>{if(pageTyping){goPage(pageInput);pageTyping=false}}}
       on:keydown={e=>{if(e.key==='Enter'){goPage(pageInput);e.currentTarget.blur()}}} disabled={!pdf}/>
     <span>/ {pdf?.numPages||0}</span>
+    <button aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage>=pdf.numPages} on:click={()=>goPage(currentPage+1)}>›</button>
     <div class="zoom"><button title="Thu nhỏ PDF" on:click={()=>zoomBy(1/1.2)}>−</button>
       <select aria-label="Zoom PDF" value={zoom} on:change={e=>setView(e.currentTarget.value==='fit'?'fit':Number(e.currentTarget.value))}>
         <option value="fit">Vừa rộng</option>
@@ -225,12 +230,13 @@
         {#each columns as c}<option value={c}>{letters(c)}{c===8?' · Mã kèm theo':c===4?' · Trích yếu':''}</option>{/each}
         {#if overlaySettings.column>overlayMaxCol}<option value={overlaySettings.column}>{letters(overlaySettings.column)} (không có)</option>{/if}
       </select></label>
-      <label>Hàng đầu <input aria-label="Hàng Excel ứng với trang 1" type="number" min="1" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
+      <label>Hàng đầu <input aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
       <label class="overlay-color">Màu chữ <input type="color" aria-label="Màu chữ nổi" title="Đổi màu chữ nổi" value={overlaySettings.color} on:input={e=>onoverlaychange({color:e.currentTarget.value})}/></label>
       <button class="background-toggle" aria-pressed={overlaySettings.backgroundEnabled} title="Bật/tắt nền trắng ôm sát chữ" on:click={()=>onoverlaychange({backgroundEnabled:!overlaySettings.backgroundEnabled})}>{overlaySettings.backgroundEnabled?'Nền chữ: Bật':'Nền chữ: Tắt'}</button>
       <button aria-expanded={settingsOpen} on:click={()=>settingsOpen=!settingsOpen}>Hiển thị {settingsOpen?'▴':'▾'}</button>
       <label>Di chuyển <select aria-label="Kiểu kéo chữ nổi" value={overlaySettings.dragMode} on:change={e=>onoverlaychange({dragMode:e.currentTarget.value})}><option value="cell">Từng ô</option><option value="row">Cả hàng</option><option value="off">Khóa vị trí</option></select></label>
       <label>Neo <select aria-label="Neo chữ nổi" value={overlaySettings.anchor} on:change={e=>onoverlaychange({anchor:e.currentTarget.value})}><option value="page">Theo trang</option><option value="screen">Cố định màn hình</option></select></label>
+      <button aria-haspopup="dialog" title="Lưu nhiều bộ vị trí chữ nổi và chọn dùng lại" on:click={onpresets}>Vị trí đã lưu…</button>
       <button title="Xóa tọa độ đã kéo, dùng vị trí mặc định" on:click={()=>onoverlaychange({positions:{}})}>Đặt lại vị trí</button>
     </div>
     {#if settingsOpen}<div class="overlay-settings" inert={!!editTarget||overlayBusy}>

@@ -1,0 +1,82 @@
+# Normalize text to LF in Git and on checkout, regardless of core.autocrlf.
+# Unknown file types are detected automatically; binary data is left intact.
+* text=auto eol=lf
+
+# Repository configuration, frontend, native code, tests and documentation
+.gitignore       text eol=lf
+.gitattributes   text eol=lf
+*.js             text eol=lf
+*.mjs            text eol=lf
+*.cjs            text eol=lf
+*.ts             text eol=lf
+*.svelte         text eol=lf
+*.css            text eol=lf
+*.html           text eol=lf
+*.json           text eol=lf
+*.toml           text eol=lf
+*.rs             text eol=lf
+*.xml            text eol=lf
+*.yml            text eol=lf
+*.yaml           text eol=lf
+*.md             text eol=lf
+*.txt            text eol=lf
+*.svg            text eol=lf
+*.sh             text eol=lf
+Cargo.lock       text eol=lf
+
+# Windows launchers and PowerShell packaging scripts
+*.bat            text eol=crlf
+*.cmd            text eol=crlf
+*.ps1            text eol=crlf
+
+# Excel / PDF fixtures and other Office documents must keep their exact bytes.
+*.pdf            binary
+*.xls            binary
+*.xlsx           binary
+*.xlsm           binary
+*.xlsb           binary
+*.xltx           binary
+*.xltm           binary
+*.doc            binary
+*.docx           binary
+*.ppt            binary
+*.pptx           binary
+*.ods            binary
+*.odt            binary
+*.odp            binary
+
+# Application icons, images, fonts and PDF.js binary resources
+*.png            binary
+*.jpg            binary
+*.jpeg           binary
+*.gif            binary
+*.webp           binary
+*.avif           binary
+*.bmp            binary
+*.ico            binary
+*.icns           binary
+*.ttf            binary
+*.otf            binary
+*.woff           binary
+*.woff2          binary
+*.wasm           binary
+*.bcmap          binary
+*.icc            binary
+*.bin            binary
+
+# Archives, compiled applications and native build artifacts
+*.zip            binary
+*.gz             binary
+*.tgz            binary
+*.7z             binary
+*.rar            binary
+*.exe            binary
+*.dll            binary
+*.msi            binary
+*.msix           binary
+*.appx           binary
+*.pdb            binary
+*.lib            binary
+*.obj            binary
+*.rlib           binary
+*.rmeta          binary

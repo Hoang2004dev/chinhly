@@ -9,3 +9,5 @@ export async function readRange(id,start,end){return new Uint8Array(await invoke
 export async function saveExcel(file,bytes,copy){return invoke('save_excel',bytes,{headers:{'x-document-id':file.id,'x-save-copy':copy?'1':'0'}});}
 export async function closeFile(file){if(file)await invoke('close_document',{id:file.id});}
 export async function reopen(file){return invoke('reopen_document',{id:file.id});}
+export async function rememberDocument(file){return invoke('remember_document',{id:file.id});}
+export async function restoreDocuments(){return invoke('restore_documents');}

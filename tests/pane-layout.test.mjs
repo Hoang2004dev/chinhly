@@ -37,7 +37,7 @@ test('fit-width resize roundtrips current page and position within that page',()
  }
  assert.equal(capturePageAnchor([],0),null);assert.equal(restorePageAnchor([],null),null);
 });
-test('pane controls keep the workbook and PDF mounted, retain single-sheet navigation and remove old PDF-only toggle',()=>{
+test('pane controls keep the workbook and PDF mounted, retain sheet navigation and remove old PDF-only toggle',()=>{
  const app=read('src/App.svelte'),excel=read('src/lib/ExcelPane.svelte'),pdf=read('src/lib/PdfPane.svelte');
  assert.doesNotMatch(app,/pdfOnly|pdf-only/);assert.equal((app.match(/<ExcelPane\b/g)||[]).length,1);assert.equal((app.match(/<PdfPane\b/g)||[]).length,1);
  assert.match(app,/class:parked=\{!excelVisible\}/);assert.match(app,/class:parked=\{!pdfVisible\}/);

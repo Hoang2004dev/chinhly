@@ -4,7 +4,7 @@ export const defaultOverlay = Object.freeze({column:0,firstRow:5,size:30,color:'
 const integer=(v,f,min,max)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.max(min,Math.min(max,Math.round(Number(v)))):f;
 export function normalizeOverlay(v={}) {
   v=v||{};
-  return {column:integer(v.column,0,-1,512),firstRow:integer(v.firstRow,5,1,100000),
+  return {column:integer(v.column,0,-1,512),firstRow:integer(v.firstRow,5,-100000,100000),
     size:integer(v.size,30,12,90),color:typeof v.color==='string'&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color.toLowerCase():defaultOverlay.color,x:integer(v.x,4,0,85),y:integer(v.y,5,0,80),
     imageOpacity:integer(v.imageOpacity,45,0,100),textOpacity:integer(v.textOpacity,100,10,100),
     backgroundEnabled:v.backgroundEnabled!==false,backgroundOpacity:integer(v.backgroundOpacity,85,0,100),

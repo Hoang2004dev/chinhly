@@ -4,23 +4,45 @@ Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
 Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
+   App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
+   Nếu tệp đã bị chuyển, xóa hoặc không đọc được, app báo và vẫn mở tệp còn lại.
+   Chọn lại bằng nút Mở/Đổi để cập nhật tệp dùng cho lần khởi động tiếp theo.
 2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
    Hiện Excel/PDF: trở lại hai khung với tài liệu đang mở.
    Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp.
    Luôn giữ ít nhất một khung. Tỷ lệ chia khung được ghi nhớ.
-3. Chọn sheet bằng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
+3. Thanh danh sách hiển thị nhiều tab sheet, cuộn ngang để xem thêm.
+   Cuộn con lăn ngay trên thanh tab để lướt ngang; giữ chuột trái kéo tab và thả để đổi thứ tự.
+   Khi kéo sát mép, thanh tự lướt. Thứ tự mới có thể hoàn tác Ctrl+Z và lưu vào Excel bằng Ctrl+S.
+   Nhấp tab để chuyển sheet; nhấp phải để đổi tên, màu, vị trí hoặc nhân bản.
+   Dùng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
    Khi chỉ xem PDF, thanh chuyển sheet vẫn hoạt động.
    Chuyển sheet không tự đổi PDF đang mở.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
    Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
+   Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
+   Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
+   Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.
+   Lưu bộ mới không ghi đè bộ cũ. Dùng lại giữ cột, hàng đầu, màu và cỡ chữ.
+   Cũng có thể mở danh sách từ Tùy chọn → Vị trí chữ nổi đã lưu…
    Khóa vị trí giữ nguyên chữ. Neo theo trang hoặc cố định màn hình.
    Nhấp đúp chữ/ô trống để sửa; Enter nhận, Shift+Enter xuống dòng, Esc hủy.
    Kiểm tra cảnh báo khi số dòng và số trang không khớp.
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
    App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
    F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
+   Alt+PageUp / Alt+PageDown: trang PDF trước / sau.
+   Trong Phím tắt… → Dùng F7 / F8 → Lưu phím: F7 lùi một trang, F8 tiến một trang.
+   Hai lệnh trang trước/sau cũng nhận một phím chữ, số, mũi tên hoặc PageUp/PageDown.
+   Phím đơn này không chiếm thao tác trong Excel, thanh sheet, tay nắm chữ nổi;
+   bấm vùng PDF để dùng. F7/F8 dùng từ cả hai khung nếu không nhập liệu/sửa ô.
+   Alt+Home / Alt+End: trang PDF đầu / cuối.
+   Chọn “Phím tắt…” để đổi riêng các phím cuộn và chuyển trang; tự lưu cài đặt.
+   Không nhận phím trùng hay phím dành cho nhập liệu, Excel hoặc hệ thống.
+   Phím cuộn/chuyển trang tạm ngưng khi nhập liệu, sửa ô hoặc mở hộp thoại.
+   Ctrl+PageUp / Ctrl+PageDown vẫn chuyển sheet Excel.
 6. Nếu còn nội dung chưa lưu, app hỏi trước khi đóng hoặc đổi Excel.
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 

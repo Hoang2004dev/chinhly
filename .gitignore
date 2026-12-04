@@ -1,10 +1,118 @@
+# Node.js dependencies and package-manager caches
 node_modules/
-dist/
-public/pdf-assets/
-src-tauri/target/
-src-tauri/gen/
-RELEASE/
-build-logs/
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/install-state.gz
+
+# Vite / Svelte output, generated PDF.js assets and build caches
+/dist/
+/public/pdf-assets/
+.vite/
+.vite-temp/
+.svelte-kit/
+.cache/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
+# Rust / Tauri output (keep Cargo.lock and the native source)
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+**/*.rs.bk
+*.rlib
+*.rmeta
+*.pdb
+*.ilk
+*.obj
+*.exp
+
+# Packaged application, installers and build transcripts
+/RELEASE/
+/build-logs/
+*.exe
+*.msi
+*.msix
+*.appx
+/DoiChieuExcelPDF_Portable*.zip
+
+# Test output and profiling data
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+*.lcov
+*.profraw
+*.profdata
+
+# Runtime logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local environment and signing credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.*.sample
+!.env.template
+!.env.*.template
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+
+# Application sessions, Excel owner files and safe-save artifacts
+recent-documents.json
+~$*
 *.doi_chieu.lock
 .doi_chieu_backup/
 .doi_chieu_recovery/
+*.pending.xlsx
+*.pending.xlsm
+
+# Editor-local state; allow shared VS Code project configuration
+.idea/
+.vs/
+*.iml
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# Temporary files, editor backups and merge leftovers
+*.tmp
+*.temp
+*.swp
+*.swo
+*.bak
+*.orig
+*.rej
+*~
+
+# Operating-system metadata
+.DS_Store
+.AppleDouble
+._*
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Intentionally tracked: package-lock.json, src-tauri/Cargo.lock,
+# MAU_THU/ fixtures, src-tauri/icons/, .github/, licenses and SHA256SUMS.txt.

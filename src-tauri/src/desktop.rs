@@ -1,4 +1,5 @@
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
+use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
 use std::{
@@ -11,7 +12,7 @@ use std::{
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response},
-    State, WebviewWindow,
+    Manager, State, WebviewWindow,
 };
 use uuid::Uuid;
 
@@ -19,11 +20,6 @@ type Res<T> = Result<T, String>;
 type Sessions<'a> = State<'a, Registry>;
 const MAX_RANGE: u64 = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Excel,
-    Pdf,
-}
 struct Pdf {
     file: File,
     modified: Option<SystemTime>,
@@ -49,6 +45,12 @@ struct Selected {
 struct Saved {
     name: String,
     backup: Option<String>,
+}
+#[derive(Default, Serialize)]
+struct Restored {
+    excel: Option<Selected>,
+    pdf: Option<Selected>,
+    warnings: Vec<String>,
 }
 
 fn label(path: &Path) -> String {
@@ -156,6 +158,43 @@ async fn reopen_document(id: String, sessions: Sessions<'_>) -> Res<Selected> {
     };
     let path = current.path.clone();
     sessions.add(blocking(move || open(path, kind)).await?)
+}
+#[tauri::command]
+async fn remember_document(
+    id: String,
+    sessions: Sessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<()> {
+    let doc = sessions.get(&id)?;
+    let store = recent.inner().clone();
+    blocking(move || {
+        let kind = match &doc.source {
+            Source::Excel(_) => Kind::Excel,
+            Source::Pdf(_) => Kind::Pdf,
+        };
+        store.remember(kind, &doc.path).map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
+    }).await
+}
+#[tauri::command]
+async fn restore_documents(
+    sessions: Sessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Restored> {
+    let store = recent.inner().clone();
+    let saved = blocking(move || store.read().map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))).await?;
+    let mut result = Restored::default();
+    for (kind, path) in [(Kind::Excel, saved.excel), (Kind::Pdf, saved.pdf)] {
+        let Some(path) = path else { continue };
+        let name = label(&path);
+        match blocking(move || open(path, kind)).await.and_then(|doc| sessions.add(doc)) {
+            Ok(file) => match kind {
+                Kind::Excel => result.excel = Some(file),
+                Kind::Pdf => result.pdf = Some(file),
+            },
+            Err(e) => result.warnings.push(format!("Không mở lại được {name}: {e}")),
+        }
+    }
+    Ok(result)
 }
 #[tauri::command]
 fn close_document(id: String, sessions: Sessions<'_>) -> Res<()> {
@@ -283,10 +322,17 @@ async fn save_excel(
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
+        .setup(|app| {
+            let path = app.path().app_data_dir()?.join("recent-documents.json");
+            app.manage(Arc::new(RecentStore::new(path)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             select_excel,
             select_pdf,
             reopen_document,
+            remember_document,
+            restore_documents,
             read_excel,
             read_pdf_range,
             save_excel,
