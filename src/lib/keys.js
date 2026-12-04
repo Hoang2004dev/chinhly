@@ -7,9 +7,12 @@ export const reservedKeys = new Set(['Mod+O','Mod+Shift+O','Mod+S','Mod+Shift+S'
   'Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
   'Alt+F4','Alt+Tab','Alt+ArrowLeft','Alt+ArrowRight',
   'Tab','Shift+Tab','Enter','Escape','F1','F2','F5','Shift+F5','F11']);
+const modifierKeys=new Set(['Control','Alt','Meta','Shift','AltGraph','OS','Super','Hyper','Fn']);
+const ignoredKeys=new Set([...modifierKeys,'Mod','Dead','Process','Unidentified']);
+const keyAliases={' ':'Space',Spacebar:'Space','+':'Plus',Esc:'Escape',Del:'Delete'};
 export function chord(e) {
-  if(e.isComposing||e.getModifierState?.('AltGraph')||['Control','Alt','Meta','Shift','Dead','Process'].includes(e.key))return '';
-  let key=e.key.length===1?e.key.toUpperCase():e.key;
+  if(e.isComposing||e.keyCode===229||e.getModifierState?.('AltGraph')||typeof e.key!=='string'||!e.key||ignoredKeys.has(e.key))return '';
+  const key=Object.hasOwn(keyAliases,e.key)?keyAliases[e.key]:([...e.key].length===1?e.key.toUpperCase():e.key);
   return [...(e.ctrlKey||e.metaKey?['Mod']:[]),...(e.altKey?['Alt']:[]),...(e.shiftKey?['Shift']:[]),key].join('+');
 }
 export function validScroll(key) {
@@ -18,9 +21,15 @@ export function validScroll(key) {
     && !/^Shift\+[A-Z0-9]$/.test(key)
     && (key.includes('+')||/^F\d+$/.test(key));
 }
-const plainPageKey=key=>/^(?:[A-Z0-9]|Arrow(?:Up|Down|Left|Right)|PageUp|PageDown)$/.test(key);
+export function isPdfPageAction(action){return Object.hasOwn(defaultPdfPages,action);}
+function validRecordedKey(value){
+  if(typeof value!=='string'||!value||value.length>128)return false;
+  let key=value;
+  for(const prefix of ['Mod+','Alt+','Shift+'])if(key.startsWith(prefix))key=key.slice(prefix.length);
+  return Boolean(key)&&key.trim()===key&&!/[+\u0000-\u001f\u007f]/.test(key)&&!ignoredKeys.has(key);
+}
 export function validShortcut(action,key){
-  return validScroll(key)||(['pdfPrev','pdfNext'].includes(action)&&plainPageKey(key));
+  return isPdfPageAction(action)?validRecordedKey(key):validScroll(key);
 }
 // Retain valid saved bindings, including the original four-key settings.
 export function normalizeKeymap(saved={}) {
@@ -42,8 +51,9 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   const code=chord(e);
   if(!code)return '';
   const action=Object.keys(defaultKeys).find(id=>keymap[id]===code)||'';
-  // Plain keys keep their normal behavior in Excel, sheet navigation and grips.
-  if(protectedFocus&&plainPageKey(code))return '';
+  // Newly assigned keys take priority in the PDF view while existing Excel and
+  // control shortcuts keep working when those controls have keyboard focus.
+  if(protectedFocus&&isPdfPageAction(action)&&!validScroll(code))return '';
   if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible)return '';
   return action;
 }

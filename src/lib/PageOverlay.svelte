@@ -1,8 +1,8 @@
 <script>
   import {tick} from 'svelte';
   import {moveOverlayCells,overlayBackground} from './text-overlay.js';
-  export let cells=[], settings, page, blocked=false, editTarget=null, draft='', confirm=false, saving=false, error='';
-  export let onmove=()=>{}, onedit=()=>{}, ondraft=()=>{}, onconfirm=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  export let cells=[], settings, page, blocked=false, editTarget=null, draft='', saving=false, error='';
+  export let onmove=()=>{}, onedit=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   let layer, editor, drag=null, preview={};
   let focusedTarget=null;
   $: backing=overlayBackground(settings);
@@ -49,9 +49,8 @@
         <div class="inline-editor">
           <label class="editor-caption" for={'overlay-editor-'+page}>{c.sheet} · {c.address} · PDF {page}</label>
           <textarea id={'overlay-editor-'+page} bind:this={editor} aria-label={'Sửa ô '+c.address} value={draft} on:input={e=>ondraft(e.currentTarget.value)} on:keydown={editKey} disabled={saving} rows="3"></textarea>
-          {#if editTarget.warning}<label class="confirm"><input type="checkbox" checked={confirm} on:change={e=>onconfirm(e.currentTarget.checked)}/> Đã đối chiếu đúng dòng và trang.</label>{/if}
           {#if error}<div class="error" role="alert">{error}</div>{/if}
-          <div class="actions"><button disabled={saving} on:click={oncancel}>Hủy</button><button class="primary" disabled={saving||!!editTarget.warning&&!confirm} on:click={onapply}>Nhận sửa</button></div>
+          <div class="actions"><button disabled={saving} on:click={oncancel}>Hủy</button><button class="primary" disabled={saving} on:click={onapply}>Nhận sửa</button></div>
         </div>
       {:else}
         <div class="cell-tools">
@@ -73,5 +72,5 @@
 .cell-tools{display:flex;align-items:center;gap:4px;height:auto;line-height:1.1}.caption{font-size:11px;font-weight:500}
 .grip,.grip:hover:enabled,.grip:active:enabled{font:14px/1 sans-serif;padding:2px 4px;border:1px solid currentColor;border-radius:3px;background:transparent;color:inherit;cursor:grab;touch-action:none;pointer-events:auto;user-select:none}.grip:active{cursor:grabbing}.grip.grip-hidden{visibility:hidden;pointer-events:none}
 .value,.value:hover:enabled,.value:active:enabled{display:block;width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;pointer-events:auto;cursor:text}.value.backed,.value.backed:hover:enabled,.value.backed:active:enabled{padding:2px 4px;border-radius:3px}.value.readonly{pointer-events:none}
-.inline-editor{background:#fff;border:1px solid #92aca1;border-radius:5px;padding:6px;color:#213444;font:12px/1.4 "Segoe UI",sans-serif;white-space:normal;box-shadow:0 2px 7px #0002}.inline-editor textarea{display:block;width:100%;min-width:0;resize:vertical;font:inherit;font-size:15px;margin:4px 0;padding:4px}.editor-caption{font-weight:600;overflow-wrap:anywhere}.confirm{display:flex;gap:4px;align-items:center}.error{color:#9e261c}.actions{display:flex;justify-content:flex-end;gap:4px;margin-top:5px}
+.inline-editor{background:#fff;border:1px solid #92aca1;border-radius:5px;padding:6px;color:#213444;font:12px/1.4 "Segoe UI",sans-serif;white-space:normal;box-shadow:0 2px 7px #0002}.inline-editor textarea{display:block;width:100%;min-width:0;resize:vertical;font:inherit;font-size:15px;margin:4px 0;padding:4px}.editor-caption{font-weight:600;overflow-wrap:anywhere}.error{color:#9e261c}.actions{display:flex;justify-content:flex-end;gap:4px;margin-top:5px}
 </style>

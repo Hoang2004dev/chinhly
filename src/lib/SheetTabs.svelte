@@ -96,10 +96,6 @@
       draggable={reorderable&&!disabled&&sheets.length>1}
       on:dragstart={e=>startDrag(e,sheet.id)} on:dragend={resetDrag}
       on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span></button>
-      <button class="tab-menu" type="button" aria-label={'Thao tác sheet '+sheet.name} title={'Thao tác sheet '+sheet.name} aria-haspopup="dialog"
-        tabindex={sheet.id===activeId?0:-1} {disabled} on:click|stopPropagation={()=>onmenu(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}>
-        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4 6h8l-4 4z"/></svg>
-      </button>
     </div>
   {/each}
 </div>
@@ -110,9 +106,8 @@
   .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:180px;height:28px;box-sizing:border-box;border-radius:4px 4px 0 0;border-bottom:2px solid var(--tab-color);background:transparent;color:#3c4043}
   .tab-item:not(.current):hover{background:#e8eaed}.tab-item.current{background:#e6f4ea;color:#137333}
   button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;height:26px;background:transparent;box-shadow:none}
-  .tab-label{flex:1 1 auto;min-width:0;padding:0 7px 0 10px}.current .tab-label{font-weight:600}
+  .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
   .tab-label:hover:enabled{background:transparent;border:0}
-  .tab-menu{flex:0 0 20px;justify-content:center;width:20px;padding:0;margin-right:3px}.tab-menu:hover:enabled{background:#0000000a;border-radius:3px}.tab-menu svg{width:14px;height:14px;fill:currentColor}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
   button[draggable="true"]{cursor:grab}.is-dragging button{cursor:grabbing}.dragged{opacity:.4}
   .drop-before::before,.drop-after::after{content:"";position:absolute;top:1px;bottom:1px;width:2px;background:#1a73e8;pointer-events:none}.drop-before::before{left:-1px}.drop-after::after{right:-1px}
