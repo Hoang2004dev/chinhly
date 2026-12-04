@@ -1,0 +1,33 @@
+{
+  "name": "doi-chieu-excel-pdf",
+  "version": "5.4.10",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "node scripts/pdf-assets.mjs && vite build",
+    "predev": "node scripts/pdf-assets.mjs",
+    "tauri": "tauri",
+    "test": "node --test tests/*.test.mjs",
+    "check:source": "node scripts/check-source.mjs",
+    "pretest": "node scripts/check-source.mjs",
+    "prebuild": "node scripts/check-source.mjs",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build --bundles nsis"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "pdfjs-dist": "5.6.205",
+    "jszip": "3.10.1",
+    "sax": "1.6.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.2.0",
+    "@tauri-apps/cli": "^2.9.0",
+    "svelte": "^5.35.5",
+    "vite": "^7.3.1"
+  }
+}

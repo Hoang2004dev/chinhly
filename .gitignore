@@ -1,0 +1,10 @@
+node_modules/
+dist/
+public/pdf-assets/
+src-tauri/target/
+src-tauri/gen/
+RELEASE/
+build-logs/
+*.doi_chieu.lock
+.doi_chieu_backup/
+.doi_chieu_recovery/

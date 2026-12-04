@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizeOverlay,normalizePositions,overlayCells,moveOverlayCells,assertOverlayEdit} from '../src/lib/text-overlay.js';
+import {readFileSync} from 'node:fs';
+const s={model:{name:'Sheet 1',maxRow:6,maxCol:8,merges:[],cells:{H5:{text:'1,TLKS',raw:'1,TLKS'},H6:{text:'2,3',raw:'2,3'},D5:{text:'Trích yếu',raw:'Trích yếu'},B5:{formula:'1+2',text:'3',raw:'=1+2'}}},sheetId:'s1',workbook:{},editable:true};
+const cells=(page,prefs={})=>overlayCells(s,{page,total:2},prefs);
+test('row mode retains all eight columns including blanks and each exact target address',()=>{
+ const a=cells(1,{column:-1});assert.equal(a.length,8);assert.deepEqual(a.map(c=>c.address),['A5','B5','C5','D5','E5','F5','G5','H5']);assert.equal(a[2].text,'');assert.equal(a[7].text,'1,TLKS');assert.equal(a[1].editable,false);assert.equal(a[7].editable,true);assert.doesNotThrow(()=>assertOverlayEdit(a[7],s));assert.equal(cells(2,{column:-1})[7].address,'H6');assert.equal(cells(3,{column:-1}).length,0);
+});
+test('individual drag updates only its column and preserves values across pages',()=>{
+ const before=JSON.stringify(s.model);const a=cells(1,{column:-1});const patch=moveOverlayCells(a,[8],10,5);assert.deepEqual(Object.keys(patch),['8']);const prefs=normalizeOverlay({column:-1,positions:patch});const b=cells(2,prefs);assert.deepEqual(b[7].point,patch[8]);assert.equal(b[7].text,'2,3');assert.equal(b[7].address,'H6');assert.deepEqual(b[0].point,a[0].point);assert.equal(JSON.stringify(s.model),before);
+});
+test('row drag clamps as group and preserves relative offsets',()=>{
+ const a=cells(1,{column:-1,positions:{1:{x:4,y:6},8:{x:60,y:80}}});const b=moveOverlayCells(a,a.map(c=>c.col),100,100);assert.equal(Object.keys(b).length,8);assert.equal(b[8].x,95);assert.equal(b[8].y,95);assert.equal(b[8].x-b[1].x,56);assert.equal(b[8].y-b[1].y,74);assert.deepEqual(moveOverlayCells(a,[1],NaN,4),{});
+});
+test('layout persists with JSON and reset; rejects invalid stored coordinates',()=>{
+ const p=normalizeOverlay({dragMode:'row',anchor:'screen',positions:{8:{x:25.5,y:9},2:{x:200,y:-7},999:{x:1,y:1},bad:{x:4,y:4},3:{x:null,y:4}}});assert.deepEqual(p.positions,{2:{x:95,y:0},8:{x:25.5,y:9}});assert.deepEqual(normalizeOverlay(JSON.parse(JSON.stringify(p))),p);assert.equal(normalizeOverlay({}).anchor,'page');assert.equal(normalizeOverlay({dragMode:'bad'}).dragMode,'cell');assert.deepEqual(normalizePositions([1,2]),{});assert.deepEqual(normalizeOverlay({...p,positions:{}}).positions,{});
+});
+test('inline target cannot be retargeted to another worksheet or row',()=>{
+ const t=cells(1,{column:-1})[7];assert.throws(()=>assertOverlayEdit(t,{...s,sheetId:'s2'}));assert.throws(()=>assertOverlayEdit({...t,row:6},s));assert.throws(()=>assertOverlayEdit(t,{...s,editable:false}));
+});
+test('UI includes inline editor and both anchor modes, single current tab with navigation',()=>{
+ const read=p=>readFileSync(new URL('../src/'+p,import.meta.url),'utf8');const app=read('App.svelte'),pdf=read('lib/PdfPane.svelte'),page=read('lib/PageOverlay.svelte'),excel=read('lib/ExcelPane.svelte');
+ assert.match(page,/textarea/);assert.match(page,/setPointerCapture/);assert.match(page,/on:lostpointercapture/);assert.match(app,/saveInlineAndFile/);assert.match(app,/inert=\{!excelVisible\|\|busy\|\|!!overlayEditTarget\}/);assert.match(pdf,/overlaySettings\.anchor==='page'/);assert.match(pdf,/overlaySettings\.anchor==='screen'/);assert.match(excel,/\{#if activeTab\}/);assert.match(excel,/stepSheet\(-1\)/);assert.match(excel,/stepSheet\(1\)/);assert.doesNotMatch(excel,/\{#each info\.sheets as s,i/);
+});

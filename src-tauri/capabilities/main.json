@@ -1,0 +1,13 @@
+{
+  "identifier": "main",
+  "description": "Window lifecycle and local file handles issued by the application",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen"
+  ]
+}

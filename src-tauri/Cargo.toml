@@ -1,0 +1,38 @@
+[package]
+name = "doi-chieu-excel-pdf"
+version = "5.4.10"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "doi-chieu-excel-pdf"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[dependencies]
+tauri = { version = "2", optional = true }
+rfd = { version = "0.15", optional = true }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+quick-xml = "0.38"
+roxmltree = "0.20"
+fs2 = "0.4"
+same-file = "1"
+
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

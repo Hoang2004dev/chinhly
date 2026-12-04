@@ -1,0 +1,10 @@
+R5.5 (5.4.10) — Verification
+
+PASS: 53/53 Node tests that do not depend on downloaded npm packages.
+PASS: All source JavaScript modules and embedded Svelte script blocks parse as JavaScript.
+PASS: 36/36 Chromium CSS geometry simulations (3 viewport sizes, 3 split ratios, both pane orders, hide either pane): full-width visible pane; hidden dimensions and scroll retained; sheet-picker modal accessible; restore layout unchanged. This tests layout CSS, not the compiled app.
+PASS: Relative import and source package integrity checks.
+
+NOT RUN: Tests requiring jszip/sax and other npm dependencies, full Svelte compilation, Rust Windows build and runtime integration. npm ci --offline failed with ENOTCACHED; the dependency cache is incomplete. Run DONG_GOI_APP.bat on Windows to perform the full tests/build before distribution.
+
+Desktop-only release; no browser session auto-recovery. No user data or generated build directories included.

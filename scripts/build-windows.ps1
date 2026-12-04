@@ -1,0 +1,93 @@
+[CmdletBinding()]
+param([switch]$PortableOnly, [switch]$OnlineInstaller)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:OS -ne 'Windows_NT') { throw 'Build this package on Windows 10/11 x64.' }
+if ($PortableOnly -and $OnlineInstaller) { throw 'Choose either PortableOnly or OnlineInstaller.' }
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+Set-Location -LiteralPath $root
+$stamp = (Get-Date -Format 'yyyyMMdd_HHmmss') + '_' + ([Guid]::NewGuid().ToString('N').Substring(0,6))
+$logs = Join-Path $root 'build-logs'
+New-Item -ItemType Directory -Force -Path $logs | Out-Null
+$log = Join-Path $logs "build_$stamp.txt"
+$target = 'x86_64-pc-windows-msvc'
+$oldTarget = $env:CARGO_TARGET_DIR
+$oldPath = $env:Path
+$env:CARGO_TARGET_DIR = Join-Path $root 'src-tauri\target'
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+$stage = $null
+$started = $false
+$code = 1
+function Run-Checked([string]$Exe, [string[]]$Arguments) {
+    Write-Host "`n> $Exe $($Arguments -join ' ')" -ForegroundColor Cyan
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
+}
+try {
+    Start-Transcript -Path $log | Out-Null
+    $started = $true
+    Write-Host 'DOI CHIEU EXCEL PDF R5.5 - TAURI WINDOWS x64'
+    foreach ($exe in @('node.exe','npm.cmd','cargo.exe','rustc.exe','rustup.exe')) {
+        if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { throw "Missing $exe. See README.md, section prerequisites." }
+    }
+    $nodeVersion = & node.exe --version
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine Node.js version.' }
+    $v = [Version]($nodeVersion.Trim().TrimStart('v').Split('-')[0])
+    if ($v -lt [Version]'22.13.0') { throw 'Node.js >=22.13 is required.' }
+    Write-Host "Node $nodeVersion"
+    Run-Checked rustc.exe @('--version')
+    Run-Checked cargo.exe @('--version')
+    Run-Checked rustup.exe @('target','add',$target)
+    # Reject missing or mixed source before downloading dependencies.
+    Run-Checked node.exe @('scripts/check-source.mjs')
+    Run-Checked npm.cmd @('ci','--no-audit','--no-fund')
+    Run-Checked npm.cmd @('test')
+    Run-Checked cargo.exe @('test','--locked','--manifest-path','src-tauri/Cargo.toml','--no-default-features','--lib','--target',$target)
+    $release = Join-Path $env:CARGO_TARGET_DIR "$target\release"
+    $nsis = Join-Path $release 'bundle\nsis'
+    # Only remove generated installers in our explicitly assigned target directory.
+    if ((-not $PortableOnly) -and (Test-Path -LiteralPath $nsis)) { Remove-Item -LiteralPath $nsis -Recurse -Force }
+    $buildArgs = @('run','tauri','--','build','--target',$target)
+    if ($PortableOnly) { $buildArgs += '--no-bundle' }
+    else { $buildArgs += @('--bundles','nsis') }
+    if ($OnlineInstaller) { $buildArgs += @('--config','src-tauri/online-installer.json') }
+    $buildArgs += @('--','--locked')
+    Run-Checked npm.cmd $buildArgs
+    $bin = Join-Path $release 'doi-chieu-excel-pdf.exe'
+    if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw "Missing executable: $bin" }
+    $setup = @()
+    if (-not $PortableOnly) {
+        $setup = @(Get-ChildItem -LiteralPath $nsis -Filter '*.exe' -File)
+        if ($setup.Count -ne 1) { throw 'Expected exactly one fresh NSIS installer.' }
+    }
+    $out = Join-Path $root 'RELEASE'
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    $stage = Join-Path $out ".building_$stamp"
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $portable = Join-Path $stage 'Portable'
+    New-Item -ItemType Directory -Path $portable | Out-Null
+    Copy-Item -LiteralPath $bin -Destination (Join-Path $portable 'DoiChieuExcelPDF.exe')
+    Copy-Item -LiteralPath (Join-Path $root 'GIAY_PHEP_FRONTEND.txt') -Destination $portable
+    Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_SU_DUNG.txt') -Destination $portable
+    foreach ($item in $setup) { Copy-Item -LiteralPath $item.FullName -Destination $stage }
+    Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip')
+    $sum = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
+        $relative = $_.FullName.Substring($stage.Length+1).Replace('\','/')
+        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $relative
+    })
+    $sum | Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding ASCII
+    $dest = Join-Path $out "R5_5_x64_$stamp"
+    Move-Item -LiteralPath $stage -Destination $dest
+    $stage = $null
+    Write-Host "SUCCESS: $dest" -ForegroundColor Green
+    $code = 0
+} catch {
+    Write-Host "BUILD FAILED: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "Log: $log"
+    if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+} finally {
+    if ($started) { Stop-Transcript | Out-Null }
+    $env:CARGO_TARGET_DIR = $oldTarget
+    $env:Path = $oldPath
+}
+exit $code

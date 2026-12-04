@@ -1,0 +1,27 @@
+ĐỐI CHIẾU EXCEL PDF — R5.5 DESKTOP (5.4.10)
+
+Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
+Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
+
+1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
+2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
+   Hiện Excel/PDF: trở lại hai khung với tài liệu đang mở.
+   Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp.
+   Luôn giữ ít nhất một khung. Tỷ lệ chia khung được ghi nhớ.
+3. Chọn sheet bằng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
+   Khi chỉ xem PDF, thanh chuyển sheet vẫn hoạt động.
+   Chuyển sheet không tự đổi PDF đang mở.
+4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
+   Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
+   Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
+   Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
+   Khóa vị trí giữ nguyên chữ. Neo theo trang hoặc cố định màn hình.
+   Nhấp đúp chữ/ô trống để sửa; Enter nhận, Shift+Enter xuống dòng, Esc hủy.
+   Kiểm tra cảnh báo khi số dòng và số trang không khớp.
+5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
+   App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
+   F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
+6. Nếu còn nội dung chưa lưu, app hỏi trước khi đóng hoặc đổi Excel.
+   Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
+
+Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
