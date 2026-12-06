@@ -8,8 +8,10 @@
   import {overlaySurfaceHeight,defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
   import ColorMenu from './ColorMenu.svelte';
-  import {letters} from './grid-model.js';
-  import {defaultPdfPages} from './keys.js';
+  import ZoomCombo from './ui/ZoomCombo.svelte';
+  import ColumnPicker from './pdf/ColumnPicker.svelte';
+  import { shouldAlignRight } from './ui/popover.js';
+  import { defaultPdfPages } from './keys.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultPdfPages;
@@ -19,74 +21,29 @@
   export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
-  let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, colMenuRight=false, zoomDraft='100%', zoomEditing=false, zoomMenu=false, zoomMenuRight=false, wheelTime=-Infinity, resizeSerial=0;
+  let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
   function toggleSettings(e){
     if(settingsOpen){settingsOpen=false;return;}
     zoomMenu=false;colorMenu=false;colMenu=false;
-    const b=e.currentTarget.closest('.opacity-pop-wrap')?.getBoundingClientRect(), pane=e.currentTarget.closest('.pdf-pane')?.getBoundingClientRect();
-    settingsRight=!!(b&&pane&&b.left+300>pane.right-8&&b.right-300>=pane.left);
+    settingsRight=shouldAlignRight(e.currentTarget.closest('.opacity-pop-wrap'),'.pdf-pane',300);
     settingsOpen=true;
   }
   function toggleColorMenu(e){
     if(colorMenu){colorMenu=false;return;}
     settingsOpen=false;zoomMenu=false;colMenu=false;
-    const b=e.currentTarget.closest('.color-picker-wrap')?.getBoundingClientRect(), pane=e.currentTarget.closest('.pdf-pane')?.getBoundingClientRect();
-    colorMenuRight=!!(b&&pane&&b.left+216>pane.right-8&&b.right-216>=pane.left);
+    colorMenuRight=shouldAlignRight(e.currentTarget.closest('.color-picker-wrap'),'.pdf-pane',216);
     colorMenu=true;
   }
   function pickOverlayColor(hex){colorMenu=false;onoverlaychange({color:hex});}
-  function toggleColMenu(e){
-    if(colMenu){colMenu=false;return;}
-    settingsOpen=false;colorMenu=false;zoomMenu=false;
-    const b=e.currentTarget.closest('.col-picker-wrap')?.getBoundingClientRect(), pane=e.currentTarget.closest('.pdf-pane')?.getBoundingClientRect();
-    colMenuRight=!!(b&&pane&&b.left+230>pane.right-8&&b.right-230>=pane.left);
-    colMenu=true;
-  }
-  function togglePickedCol(c){
-    const base=overlaySettings.column===-2?pickedCols:(overlaySettings.column>0?[overlaySettings.column]:[]);
-    const next=base.includes(c)?base.filter(x=>x!==c):[...base,c].sort((a,b)=>a-b);
-    onoverlaychange({column:-2,columns:next});
-  }
-  function columnLabel(s){
-    if(s.column===-1)return 'A:H';
-    if(s.column===-2){
-      const list=s.columns||[];
-      if(!list.length)return 'Chưa chọn';
-      return list.length<=4?list.map(letters).join(', '):list.slice(0,3).map(letters).join(', ')+' +'+(list.length-3);
-    }
-    return s.column===0?'Tự động':letters(s.column);
-  }
   function currentScale(){
     if(zoom!=='fit')return zoom;
     if(!pdf)return 1;
     const m=measured.get(currentPage)||first, p=layout.pages[currentPage-1];
     return p?p.width/(rotation%180===0?m.width:m.height)*72/96:1;
   }
-  function toggleZoomMenu(e){
-    if(zoomMenu){zoomMenu=false;return;}
-    settingsOpen=false;colorMenu=false;colMenu=false;
-    const b=e.currentTarget.closest('.zoom-wrap')?.getBoundingClientRect(), pane=e.currentTarget.closest('.pdf-pane')?.getBoundingClientRect();
-    zoomMenuRight=!!(b&&pane&&b.left+90>pane.right-8);
-    zoomMenu=true;
-  }
-  function setZoomChoice(next){zoomMenu=false;setView(next);}
-  function commitZoom(){
-    if(!zoomEditing)return;
-    zoomEditing=false;
-    const pct=Number(String(zoomDraft).replace(/%/g,'').trim().replace(',','.'));
-    if(Number.isFinite(pct)&&pct>0){const next=Math.max(0.1,Math.min(3,Math.round(pct)/100));setView(next);zoomDraft=Math.round(next*100)+'%';}
-    else zoomDraft=Math.round(currentScale()*100)+'%';
-  }
-  function zoomInputKey(e){
-    if(e.key==='Enter'){e.preventDefault();commitZoom();e.currentTarget.blur();}
-    else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();zoomEditing=false;zoomDraft=Math.round(currentScale()*100)+'%';e.currentTarget.blur();}
-  }
   $: onpage({page:currentPage,total:pdf?.numPages||0});
   $: surfaceHeight=overlaySurfaceHeight(layout,viewHeight,overlayOn);
-  $: columns=Array.from({length:Math.min(512,Math.max(8,overlayMaxCol))},(_,i)=>i+1);
-  $: pickedCols=overlaySettings.columns||[];
-  $: pickedSet=new Set(overlaySettings.column===-2?pickedCols:[]);
 
   let host, viewWidth=600, viewHeight=600, top=0;
   let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
@@ -102,7 +59,6 @@
     const m=measured.get(currentPage)||first, p=layout.pages[currentPage-1];
     return p?p.width/(rotation%180===0?m.width:m.height)*72/96:1;
   })();
-  $: if(!zoomEditing)zoomDraft=Math.round(displayZoom*100)+'%';
   $: if (!pageTyping) pageInput=String(currentPage||1);
   $: visible=visiblePages(layout.pages,top,viewHeight,editTarget);
   function visiblePages(pages,y,h,target){
@@ -241,6 +197,9 @@
   }
   export function scrollByPx(delta){host?.scrollBy({top:delta})}
   export function currentNumber(){return currentPage}
+  export function getSnapshot(){
+    return {title,loaded:!!pdf,page:currentPage,total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100)};
+  }
   export function goPage(value){
     if(!pdf)return;
     const n=Math.min(pdf.numPages,Math.max(1,Math.trunc(Number(value)||1)));pageInput=String(n);
@@ -274,7 +233,7 @@
   onDestroy(()=>{serial++;cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;docTask?.destroy().catch(()=>{})});
 </script>
 
-<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;if(colMenu&&!e.target.closest('.col-picker-wrap'))colMenu=false;if(zoomMenu&&!e.target.closest('.zoom-wrap'))zoomMenu=false;}} on:keydown={e=>{if(e.key==='Escape'&&(settingsOpen||colorMenu||colMenu||zoomMenu)){settingsOpen=false;colorMenu=false;colMenu=false;zoomMenu=false;e.stopPropagation();}}} on:blur={()=>{settingsOpen=false;colorMenu=false;colMenu=false;zoomMenu=false;}}/>
+<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'&&(settingsOpen||colorMenu)){settingsOpen=false;colorMenu=false;e.stopPropagation();}}} on:blur={()=>{settingsOpen=false;colorMenu=false;}}/>
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
@@ -286,23 +245,19 @@
         </svg>
         <span>Xoay PDF</span>
       </button>
-      <div class="zoom-wrap">
-        <div class="zoom-combo">
-          <input class="zoom-input" type="text" inputmode="decimal" aria-label="Zoom PDF"
-            bind:value={zoomDraft}
-            on:focus={e=>{zoomEditing=true;zoomDraft=String(Math.round(displayZoom*100));const el=e.currentTarget;tick().then(()=>el.select());}}
-            on:blur={commitZoom}
-            on:keydown={zoomInputKey}/>
-          <button type="button" class="zoom-arrow" title="Chọn mức thu phóng PDF" aria-label="Chọn mức thu phóng PDF" aria-expanded={zoomMenu} aria-haspopup="listbox" on:click={toggleZoomMenu}>▾</button>
-        </div>
-        {#if zoomMenu}
-          <div class="zoom-menu" class:align-right={zoomMenuRight} role="listbox" aria-label="Mức thu phóng PDF có sẵn">
-            {#each zoomPresets as pct}
-              <button type="button" role="option" aria-selected={Math.round(displayZoom*100)===pct} on:click={()=>setZoomChoice(pct/100)}>{pct}%</button>
-            {/each}
-          </div>
-        {/if}
-      </div>
+      <ZoomCombo
+        percent={Math.round(displayZoom*100)}
+        presets={zoomPresets}
+        min={10}
+        max={300}
+        ariaLabel="Zoom PDF"
+        buttonTitle="Chọn mức thu phóng PDF"
+        menuAriaLabel="Mức thu phóng PDF có sẵn"
+        containerSelector=".pdf-pane"
+        bind:open={zoomMenu}
+        onopen={()=>{settingsOpen=false;colorMenu=false;colMenu=false;}}
+        onchange={pct=>setView(pct/100)}
+      />
     </div>
   </header>
   <div class="overlay-bar" aria-label="Cấu hình chữ nổi PDF" inert={!!editTarget||overlayBusy}>
@@ -310,43 +265,14 @@
       <button type="button" class="overlay-toggle-btn" aria-pressed={overlayOn} disabled={overlayBusy||!canOverlay} title={canOverlay?'Hiện/ẩn chữ Excel trên ảnh PDF':'Mở cả Excel và PDF để bật chữ nổi'} on:click={ontoggleoverlay}>
         <span class="toggle-dot" aria-hidden="true"></span><span>Chữ nổi</span>
       </button>
-      <div class="col-picker-wrap">
-        <button type="button" class="col-trigger" class:pressed={colMenu} aria-label="Cột chữ nổi" aria-expanded={colMenu} aria-haspopup="dialog"
-          title={overlaySettings.column===-2&&pickedCols.length?'Các cột đã chọn: '+pickedCols.map(letters).join(', '):'Chọn vùng cột Excel cần dò'}
-          on:click={toggleColMenu}>
-          <span>Cột: <b>{columnLabel(overlaySettings)}</b></span>
-          <span class="caret" aria-hidden="true">{colMenu?'▴':'▾'}</span>
-        </button>
-        {#if colMenu}
-          <div class="col-menu" class:align-right={colMenuRight} role="dialog" aria-label="Chọn cột chữ nổi">
-            <button type="button" class="col-opt" aria-pressed={overlaySettings.column===-1}
-              on:click={()=>{onoverlaychange({column:-1});colMenu=false;}}>
-              <span>Cả hàng A:H</span>
-              <span>{overlaySettings.column===-1?'✓':''}</span>
-            </button>
-            <hr/>
-            <div class="col-multi-head">
-              <button type="button" class="col-opt" aria-pressed={overlaySettings.column===-2}
-                on:click={()=>{onoverlaychange({column:-2,columns:pickedCols.length?pickedCols:(overlaySettings.column>0?[overlaySettings.column]:[])});}}>
-                <span>Chọn nhiều cột</span>
-                <span>{overlaySettings.column===-2?'✓':''}</span>
-              </button>
-              {#if overlaySettings.column===-2&&pickedCols.length}
-                <button type="button" class="col-clear" on:click={()=>onoverlaychange({column:-2,columns:[]})}>Bỏ chọn</button>
-              {/if}
-            </div>
-            <div class="col-grid" role="group" aria-label="Danh sách cột">
-              {#each columns as c}
-                {@const checked=overlaySettings.column===-2&&pickedSet.has(c)}
-                <label class="col-check" class:active={checked} title={'Cột '+letters(c)+(c===8?' · Mã kèm theo':c===4?' · Trích yếu':'')}>
-                  <input type="checkbox" {checked} on:change={()=>togglePickedCol(c)}/>
-                  <span>{letters(c)}</span>
-                </label>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
+      <ColumnPicker
+        column={overlaySettings.column}
+        selectedColumns={overlaySettings.columns}
+        maxCol={overlayMaxCol}
+        bind:open={colMenu}
+        onopen={()=>{settingsOpen=false;colorMenu=false;zoomMenu=false;}}
+        onchange={onoverlaychange}
+      />
       <label title="Hàng Excel tương ứng với trang 1 PDF"><span>Từ hàng</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
     </div>
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
@@ -439,15 +365,6 @@ header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;paddi
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
-.zoom-wrap{position:relative;flex:none;display:inline-flex;align-items:center}
-.zoom-combo{display:inline-flex;align-items:center;height:27px;background:white;border:1px solid #cbd5de;border-radius:4px;overflow:hidden}
-.zoom-combo:focus-within{outline:2px solid #2177a6;outline-offset:-1px}
-header input.zoom-input{width:46px;height:25px;border:0;border-radius:0;padding:0 3px 0 5px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;background:transparent;outline:none}
-header button.zoom-arrow{width:18px;min-width:18px;height:25px;padding:0;border:0;border-left:1px solid #e1e8ed;border-radius:0;font-size:10px}
-.zoom-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:26;display:grid;min-width:82px;padding:4px;background:white;border:1px solid #bbcbd8;border-radius:6px;box-shadow:0 8px 24px #1c283e26}
-.zoom-menu.align-right{left:auto;right:0}
-.zoom-menu button{height:25px;border:0;text-align:right;font-size:12px;padding:2px 8px;font-variant-numeric:tabular-nums}
-.zoom-menu button[aria-selected="true"]{background:#e6f0f7;font-weight:600}
 .pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 8px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
 .pdf-foot input{width:4em;text-align:center}.pdf-foot span{white-space:nowrap;font-variant-numeric:tabular-nums}
 .pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#eef1f3}.pdf-stage.overlay-active{background:#fff}
@@ -465,24 +382,8 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}
 .overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:#248a5b}
-.overlay-toggle-btn[aria-pressed="true"],.background-toggle[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed,.col-trigger.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
-.color-picker-wrap,.col-picker-wrap{position:relative;display:inline-flex;align-items:center}
-.col-trigger{display:inline-flex;align-items:center;gap:4px}
-.col-trigger b{font-weight:600;color:#213444}
-.col-trigger .caret{font-size:10px;opacity:.75}
-.col-menu{position:absolute;top:calc(100% + 5px);left:0;z-index:26;display:grid;gap:6px;width:228px;padding:7px;background:#fff;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
-.col-menu.align-right{left:auto;right:0}
-.col-menu hr{margin:0}
-.col-menu button.col-opt{display:flex;align-items:center;justify-content:space-between;width:100%;height:26px;padding:0 8px;border:0;border-radius:4px;text-align:left;font-size:12px}
-.col-menu button.col-opt[aria-pressed="true"]{background:#e2f0e8;color:#235d49;font-weight:600}
-.col-multi-head{display:flex;align-items:center;gap:4px}
-.col-multi-head .col-opt{flex:1}
-.col-menu button.col-clear{height:24px;padding:0 6px;border:0;font-size:11px;color:#52667a}
-.col-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;max-height:190px;overflow:auto;padding-top:2px}
-.col-menu label.col-check{display:flex;align-items:center;gap:4px;height:25px;padding:0 6px;border:1px solid #d5dfe6;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;color:#213444;user-select:none}
-.col-menu label.col-check:hover{background:#edf5fa;border-color:#8facbf}
-.col-menu label.col-check.active{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
-.col-menu label.col-check input{width:auto;margin:0;accent-color:#235d49;cursor:pointer}
+.overlay-toggle-btn[aria-pressed="true"],.background-toggle[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
+.color-picker-wrap{position:relative;display:inline-flex;align-items:center}
 .overlay-bar .color-tool{width:27px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 .reset-pos-btn{display:inline-flex;align-items:center;gap:4px}
 .opacity-pop-wrap{position:relative;display:inline-flex;align-items:center}

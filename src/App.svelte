@@ -9,6 +9,11 @@
   import {defaultOverlay,normalizeOverlay,overlayTarget,assertOverlayEdit} from './lib/text-overlay.js';
   import {chord,defaultKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
   import {normalizePaneMode,paneVisible,showPaneMode,hidePaneMode,paneColumn,paneSize} from './lib/pane-layout.js';
+  import {shouldAlignRight} from './lib/ui/popover.js';
+  import {createIntegrationHub} from './lib/services/connector-registry.js';
+  import {registerWorkspaceTools} from './lib/services/register-workspace-tools.js';
+  const integrationHub=createIntegrationHub();
+  export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
@@ -101,6 +106,7 @@
       const result=await saveExcel(excelFile,bytes,copy);
       if(!result){tell('Đã hủy lưu.');return false}
       if(!copy)await excel.markSaved();
+      integrationHub.bridge.emit('workspace:saved',{name:result.name,copy});
       tell((copy?'Đã lưu bản sao ':'Đã lưu file gốc ')+result.name+(result.backup?' · Đã tạo bản sao lưu.':''));
       return true;
     }finally{excel.finishExport?.()}
@@ -120,7 +126,8 @@
       const bytes=await readExcel(file.id);
       await excel.load(bytes,file.name);
       excelFile=file;tell('Đã mở '+file.name);
-    }else{await pdf.load(file);pdfFile=file;}
+      integrationHub.bridge.emit('excel:loaded',{name:file.name});
+    }else{await pdf.load(file);pdfFile=file;integrationHub.bridge.emit('pdf:loaded',{name:file.name});}
   }
   async function restoreLastFiles(){
     await run(async()=>{
@@ -190,8 +197,7 @@
   function toggleSettingsMenu(e){
     if(settingsMenu){settingsMenu=false;return;}
     menu=false;viewMenu=false;
-    const b=e.currentTarget.getBoundingClientRect();
-    settingsMenuRight=b.left+216>window.innerWidth-8;
+    settingsMenuRight=shouldAlignRight(e.currentTarget,'',216);
     settingsMenu=true;
   }
   async function findExcel(replace=false){if(!excelFile||busy||overlayEditTarget)return;revealPane('excel');await tick();await excel.find(replace);}
@@ -251,6 +257,24 @@
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
     }catch{}
+    const disposeTools=registerWorkspaceTools(integrationHub.bridge,{
+      getContext:()=>({
+        excel:excel?.getSnapshot?.()||null,
+        pdf:pdf?.getSnapshot?.()||null,
+        paneMode,swapped,overlayOn,overlaySettings:{...overlaySettings},unsaved
+      }),
+      readSheet:sheetId=>excel?.readSheetData(sheetId),
+      editCells:(changes,sheetId)=>excel?.applyCellEdits(changes,sheetId),
+      goToCell:location=>excel?.goToLocation(location),
+      goToPdfPage:page=>{pdf?.goPage(page);return pdf?.getSnapshot?.()||null;},
+      rotatePdf:async()=>{await pdf?.rotate();return pdf?.getSnapshot?.()||null;},
+      configureOverlay:({enabled,settings}={})=>{
+        if(settings)changeOverlay(settings);
+        if(typeof enabled==='boolean'&&enabled!==overlayOn)toggleOverlay();
+        return {overlayOn,overlaySettings:{...overlaySettings}};
+      },
+      saveDocument:copy=>save(copy)
+    });
     document.addEventListener('keydown',handleKey,true);
     restoreLastFiles();
     (async()=>{
@@ -264,7 +288,7 @@
         if(alive)closeListener=unlisten;else unlisten();
       }catch(err){error(err)}
     })();
-    return ()=>{alive=false;closeListener?.();document.removeEventListener('keydown',handleKey,true)};
+    return ()=>{alive=false;disposeTools();closeListener?.();document.removeEventListener('keydown',handleKey,true)};
   });
   $: document.title=(unsaved?'● ':'')+(excelFile?.name||'Đối chiếu Excel')+' · '+(pdfFile?.name||'PDF');
 </script>
