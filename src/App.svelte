@@ -61,9 +61,9 @@
     catch(e){overlayError=String(e?.message||e);return false;}finally{overlaySaving=false;}
   }
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
-  let enterDown=false;
+  let enterDown=true;
   $: unsaved=!!state.dirty||!!overlayEditTarget;
-  let container, prefs, leave, help, about, menu=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
+  let container, prefs, leave, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
   const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
@@ -81,7 +81,7 @@
   function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
   function adjust(kind,input){const n=stepValue(input.value,steps[kind]);steps={...steps,[kind]:n};input.value=n;remember()}
   function dialogOpen(){return !!document.querySelector('dialog[open]')}
-  function show(d){menu=false;if(!d.open)d.showModal()}
+  function show(d){menu=false;viewMenu=false;settingsMenu=false;if(!d.open)d.showModal()}
   function showKeys(){draft={...keymap};recording='';keyIssue='';show(prefs)}
   function acceptKeys(){keymap={...draft};remember();prefs.close();excel?.focusGrid()}
   function useSinglePageKeys(){
@@ -112,7 +112,7 @@
     return true;
   }
   async function run(fn){
-    menu=false;if(busy||overlayEditTarget)return;
+    menu=false;viewMenu=false;settingsMenu=false;if(busy||overlayEditTarget)return;
     busy=true;try{await fn()}catch(e){error(e)}finally{busy=false}
   }
   async function loadFile(kind,file){
@@ -186,7 +186,14 @@
   }
   function endSplit(){if(dragging){dragging=false;remember()}}
   function toggleTools(){editTools=!editTools;excel?.setEditTools(editTools);remember();menu=false}
-  function menuAction(fn){menu=false;fn()}
+  function menuAction(fn){menu=false;viewMenu=false;settingsMenu=false;fn()}
+  function toggleSettingsMenu(e){
+    if(settingsMenu){settingsMenu=false;return;}
+    menu=false;viewMenu=false;
+    const b=e.currentTarget.getBoundingClientRect();
+    settingsMenuRight=b.left+216>window.innerWidth-8;
+    settingsMenu=true;
+  }
   async function findExcel(replace=false){if(!excelFile||busy||overlayEditTarget)return;revealPane('excel');await tick();await excel.find(replace);}
   function inputFocus(node){return !!node?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]')}
   function handleKey(e){
@@ -200,7 +207,7 @@
         keyIssue='Phím này đã gán cho lệnh khác. Chọn phím khác hoặc đổi lệnh đang dùng trước.';return;
       }
       if(!validShortcut(recording,code)){
-        keyIssue='Lệnh cuộn cần phím F hoặc tổ hợp có Ctrl/Alt. Các lệnh chuyển trang PDF nhận phím đơn và tổ hợp tùy chọn.';return;
+        keyIssue='Không đọc được phím này hoặc phím không hợp lệ.';return;
       }
       draft={...draft,[recording]:code};recording='';keyIssue='';return;
     }
@@ -222,7 +229,7 @@
       return;
     }
     if(nativeFullscreen&&!input&&e.key==='Escape'){e.preventDefault();fullscreen();return}
-    if(menu&&e.key==='Escape'){menu=false;e.preventDefault();return}
+    if((menu||viewMenu||settingsMenu)&&e.key==='Escape'){menu=false;viewMenu=false;settingsMenu=false;e.preventDefault();return}
     if(code==='Mod+A'&&!input&&!busy&&excelFile&&e.target?.closest?.('.excel-slot')){
       e.preventDefault();e.stopPropagation();excel.selectAll();excel.focusGrid();return;
     }
@@ -239,7 +246,7 @@
       const s=JSON.parse(localStorage.getItem('doi-chieu.view.v5')||'{}');
       steps={excel:stepValue(s.steps?.excel,80),pdf:stepValue(s.steps?.pdf,160)};
       keymap=normalizeKeymap(s.keymap);
-      split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=s.enterDown===true;
+      split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;
       overlaySettings=normalizeOverlay(s.overlaySettings);
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
@@ -262,38 +269,51 @@
   $: document.title=(unsaved?'● ':'')+(excelFile?.name||'Đối chiếu Excel')+' · '+(pdfFile?.name||'PDF');
 </script>
 
-<svelte:window on:blur={endSplit} on:pointerdown={e=>{if(menu&&!e.target.closest('.options'))menu=false}}/>
+<svelte:window on:blur={endSplit} on:pointerdown={e=>{if(menu&&!e.target.closest('.options'))menu=false;if(viewMenu&&!e.target.closest('.view-menu-wrap'))viewMenu=false;if(settingsMenu&&!e.target.closest('.settings-menu-wrap'))settingsMenu=false;}}/>
 <main>
   <nav class="global" aria-label="Thanh công cụ chính" inert={!!overlayEditTarget}>
     {#each ['excel','pdf'] as kind}
       {@const name=kind==='excel'?'Excel':'PDF'}
       {@const file=kind==='excel'?excelFile:pdfFile}
-      {@const shown=paneVisible(paneMode,kind)}
-      <div class="pane-controls" class:active={shown}>
-        {#if shown}
-          <button class="open" on:click={()=>open(kind)} disabled={busy} title={kind==='excel'?mod+'+O':mod+'+Shift+O'}>{file?'Đổi':'Mở'} {name}…</button>
-        {/if}
-        <button class="pane-toggle" aria-pressed={shown} aria-label={(shown?'Ẩn':file?'Hiện':'Mở')+' khung '+name}
-          disabled={busy||(shown&&paneMode!=='both')||(shown&&kind==='excel'&&state.editing)}
-          title={shown?(paneMode!=='both'?'Phải giữ ít nhất một khung đang hiện':'Ẩn khung, giữ tài liệu đang mở'):file?'Hiện lại tài liệu đang mở':'Hiện khung và chọn tệp'}
-          on:click={()=>togglePane(kind)}>{shown?'Ẩn '+name:file?'Hiện '+name:'Mở '+name+'…'}</button>
-      </div>
+      <button class="open" on:click={()=>open(kind)} disabled={busy} title={kind==='excel'?mod+'+O':mod+'+Shift+O'}>{file?'Đổi':'Mở'} {name}</button>
     {/each}
-    <button class="overlay-toggle" aria-pressed={overlayOn} disabled={busy||!excelFile||!pdfFile} on:click={toggleOverlay} title="Hiện chữ Excel trên ảnh PDF, cuộn ảnh bên dưới">{overlayOn?'Chữ nổi: Bật':'Chữ nổi'}</button>
-    <i></i><button on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={mod+'+S'}>Lưu{unsaved?' *':''}</button><button on:click={()=>run(()=>save(true))} disabled={busy||!excelFile} title={mod+'+Shift+S'}>Lưu bản sao…</button><i></i><button on:click={showKeys}>Phím tắt…</button>
-    {#each ['excel','pdf'] as kind}
-      <label>{kind==='excel'?'Excel':'PDF'} px <input aria-label={kind+' pixel mỗi nấc'} type="text" inputmode="decimal" list="px-presets" value={steps[kind]}
-        on:change={e=>adjust(kind,e.currentTarget)} on:keydown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}/></label>
-    {/each}
+    <div class="view-menu-wrap">
+      <button class:view-active={viewMenu||paneMode!=='both'} aria-haspopup="menu" aria-expanded={viewMenu} on:click={()=>{viewMenu=!viewMenu;menu=false;settingsMenu=false;}}>View ▾</button>
+      {#if viewMenu}<div class="menulist view-menulist" role="group" aria-label="Hiển thị">
+        {#each ['excel','pdf'] as kind}
+          {@const name=kind==='excel'?'Excel':'PDF'}
+          {@const file=kind==='excel'?excelFile:pdfFile}
+          {@const shown=paneVisible(paneMode,kind)}
+          <button aria-pressed={shown}
+            disabled={busy||(shown&&paneMode!=='both')||(shown&&kind==='excel'&&state.editing)}
+            title={shown?(paneMode!=='both'?'Phải giữ ít nhất một khung đang hiện':'Ẩn khung, giữ tài liệu đang mở'):file?'Hiện lại tài liệu đang mở':'Hiện khung và chọn tệp'}
+            on:click={()=>{viewMenu=false;togglePane(kind);}}>
+            <span>{shown?'Ẩn '+name:file?'Hiện '+name:'Mở '+name}</span><span>{shown?'✓':''}</span>
+          </button>
+        {/each}
+      </div>{/if}
+    </div>
+    <i></i><button class="icon-tool" class:dirty-save={unsaved} on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 2.5H11.2L13.5 4.8V13A.5.5 0 0 1 13 13.5H3A.5.5 0 0 1 2.5 13V3A.5.5 0 0 1 3 2.5Z"/>
+        <path d="M5 2.5V6H10.2V2.5"/><rect x="4.8" y="9" width="6.4" height="4.5"/>
+      </svg>{#if unsaved}<span class="save-dot" aria-hidden="true"></span>{/if}
+    </button><button class="icon-tool" on:click={()=>run(()=>save(true))} disabled={busy||!excelFile} title={'Lưu bản sao ('+mod+'+Shift+S)'} aria-label="Lưu bản sao">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 2.5H10.5L12.5 4.5V8M3 2.5A.5.5 0 0 0 2.5 3V13A.5.5 0 0 0 3 13.5H7.5"/>
+        <path d="M4.8 2.5V5.5H9.5V2.5"/><path d="M4.8 13.5V9H8"/>
+        <path d="M12 9.5V14.5M9.5 12H14.5"/>
+      </svg>
+    </button>
     <datalist id="px-presets">{#each [20,40,80,100,160,250,400,800] as v}<option value={v}></option>{/each}</datalist>
-    <div class="options"><button aria-haspopup="menu" aria-expanded={menu} on:click={()=>menu=!menu}>Tùy chọn ▾</button>
+    <div class="options"><button aria-haspopup="menu" aria-expanded={menu} on:click={()=>{menu=!menu;viewMenu=false;settingsMenu=false;}}>Tùy chọn ▾</button>
       {#if menu}<div class="menulist" role="group" aria-label="Tùy chọn">
-        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>excel.findSheet())}>Tìm sheet… <kbd>{mod}+G</kbd></button>
-        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(false))}>Tìm trong Excel… <kbd>{mod}+F</kbd></button>
-        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(true))}>Thay thế… <kbd>{mod}+H</kbd></button>
+        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>excel.findSheet())}>Tìm sheet <kbd>{mod}+G</kbd></button>
+        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(false))}>Tìm trong Excel <kbd>{mod}+F</kbd></button>
+        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(true))}>Thay thế <kbd>{mod}+H</kbd></button>
         <button disabled={!excelFile||!pdfFile||busy} on:click={addMark}>Ghim ô và trang hiện tại</button>
-        <button disabled={!marks.length} on:click={()=>{markError='';show(marksDialog)}}>Mốc đối chiếu ({marks.length})…</button>
-        <button disabled={busy||!!state.editing} on:click={showPositionPresets}>Vị trí chữ nổi đã lưu…</button>
+        <button disabled={!marks.length} on:click={()=>{markError='';show(marksDialog)}}>Mốc đối chiếu ({marks.length})</button>
+        <button disabled={busy||!!state.editing} on:click={showPositionPresets}>Vị trí chữ nổi đã lưu</button>
         <button on:click={toggleTools}>{editTools?'Ẩn':'Hiện'} thanh sửa Excel</button>
         {#if paneMode==='both'}
           <button on:click={()=>{swapped=!swapped;remember();menu=false}}>Hoán đổi hai khung</button>
@@ -306,8 +326,28 @@
         <button on:click={()=>show(help)}>Hướng dẫn <kbd>F1</kbd></button><button on:click={()=>show(about)}>Thông tin phiên bản</button>
       </div>{/if}
     </div>
-    {#if pdfVisible}<button disabled={!pdfFile||busy} title="Xoay PDF theo chiều kim đồng hồ 90°" on:click={()=>pdf.rotate()}>↻ Xoay PDF</button>{/if}
-    <button aria-pressed={enterDown} title="Chọn hành vi Enter khi đang sửa nội dung ô" on:click={()=>{enterDown=!enterDown;remember()}}>Enter: {enterDown?'↓ Xuống':'Ở nguyên'}</button>
+    <div class="settings-menu-wrap">
+      <button class="icon-tool" class:view-active={settingsMenu} title="Cài đặt" aria-label="Cài đặt" aria-haspopup="menu" aria-expanded={settingsMenu} on:click={toggleSettingsMenu}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6.7 2H9.3L9.7 3.5C10.1 3.7 10.5 3.9 10.9 4.2L12.4 3.7L13.7 5.9L12.5 7C12.6 7.3 12.6 7.7 12.6 8C12.6 8.3 12.6 8.7 12.5 9L13.7 10.1L12.4 12.3L10.9 11.8C10.5 12.1 10.1 12.3 9.7 12.5L9.3 14H6.7L6.3 12.5C5.9 12.3 5.5 12.1 5.1 11.8L3.6 12.3L2.3 10.1L3.5 9C3.4 8.7 3.4 8.3 3.4 8C3.4 7.7 3.4 7.3 3.5 7L2.3 5.9L3.6 3.7L5.1 4.2C5.5 3.9 5.9 3.7 6.3 3.5Z"/>
+          <circle cx="8" cy="8" r="2"/>
+        </svg>
+      </button>
+      {#if settingsMenu}
+        <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
+          <button on:click={showKeys}><span>Phím tắt</span></button>
+          <hr/>
+          <div class="setting-section">Tốc độ cuộn (px)</div>
+          {#each ['excel','pdf'] as kind}
+            <label class="setting-row">
+              <span>{kind==='excel'?'Excel px':'PDF px'}</span>
+              <input aria-label={kind+' pixel mỗi nấc'} type="text" inputmode="decimal" list="px-presets" value={steps[kind]}
+                on:change={e=>adjust(kind,e.currentTarget)} on:keydown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}/>
+            </label>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </nav>
   {#if restoreNotice}<div class="restore-notice" role="status"><span>{restoreNotice}</span><button aria-label="Đóng thông báo mở lại tệp" on:click={()=>restoreNotice=''}>Đóng</button></div>{/if}
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
@@ -324,7 +364,7 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -333,14 +373,13 @@
   <p><strong>{excelFile?.name||'Bảng Excel'}</strong> có thay đổi. Bạn đang {dirtyChoice?.action||'rời bảng'}.</p>
   <div class="dialog-buttons"><button on:click={()=>decide('cancel')}>Quay lại</button><button on:click={()=>decide('discard')}>Bỏ thay đổi</button><button class="primary" on:click={()=>decide('save')}>Lưu rồi tiếp tục</button></div>
 </dialog>
-<dialog class="preferences" bind:this={prefs} on:close={()=>recording=''}><h2>Phím cuộn và chuyển trang PDF</h2><p>Chọn một lệnh rồi nhấn phím hoặc tổ hợp muốn gán. Các lệnh chuyển trang PDF nhận mọi phím ứng dụng đọc được; phím đã dùng cho lệnh khác sẽ báo trùng.</p>
+<dialog class="preferences" bind:this={prefs} on:close={()=>{recording='';keyIssue=''}}><h2>Phím cuộn và chuyển trang PDF</h2><p class="pref-lead">Chọn phím bên phải rồi nhấn phím hoặc tổ hợp mới để gán.</p>
   {#each Object.entries(labels) as [id,label]}
-    {#if id==='pdfPrev'}<div class="page-key-note"><div><strong>Chuyển trang PDF</strong><small>Phím chữ, số, dấu câu, Space, Enter, Tab, Esc, phím F hoặc tổ hợp đều có thể gán.</small></div><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{/if}
+    {#if id==='pdfPrev'}<div class="page-key-note"><strong>Chuyển trang PDF</strong><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{#if keyIssue&&!recording}<p class="key-alert" role="alert">{keyIssue}</p>{/if}{/if}
     <div class="keyrow"><span>{label}</span><div class="binding-controls"><button aria-label={'Đổi phím '+label} on:click={()=>{recording=id;keyIssue=''}}>{recording===id?'Nhấn phím mới…':readable(draft[id]||defaultKeys[id])}</button>{#if recording===id}<button class="cancel-recording" on:click={()=>{recording='';keyIssue=''}}>Hủy gán</button>{/if}</div></div>
+    {#if keyIssue&&recording===id}<p class="key-alert" role="alert">{keyIssue}</p>{/if}
   {/each}
-  {#if keyIssue}<p role="alert">{keyIssue}</p>{/if}
-  <p>Phím cuộn và chuyển trang tạm ngưng khi nhập liệu, sửa ô hoặc mở hộp thoại. {mod}+PageUp/PageDown vẫn chuyển sheet Excel.</p>
-  <p class="preference-hint">Bấm vùng trang PDF để dùng phím đã gán. Khi nhập liệu, sửa ô, chọn sheet hoặc bấm nút, phím vẫn giữ thao tác bình thường. F7/F8 dùng được từ cả hai khung khi không nhập liệu.</p>
+  <p class="preference-hint">Tạm ngưng khi nhập liệu, sửa ô hoặc mở hộp thoại. Phím đơn ưu tiên dùng ở khung PDF.</p>
   <div class="dialog-buttons"><button on:click={()=>{draft={...defaultKeys};recording='';keyIssue=''}}>Phím mặc định</button><button on:click={()=>prefs.close()}>Hủy</button><button class="primary" on:click={acceptKeys}>Lưu phím</button></div>
 </dialog>
 <dialog bind:this={help}><h2>Đối chiếu Excel và PDF</h2>
@@ -348,9 +387,9 @@
   <p>Ứng dụng nhớ tệp Excel và PDF được mở thành công gần nhất, tự mở lại khi khởi động. Nếu tệp đã chuyển hoặc xóa, chọn lại tệp bằng nút Mở/Đổi.</p>
   <dl><dt>{mod}+O / {mod}+Shift+O</dt><dd>Mở Excel / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu file gốc / lưu bản sao</dd></dl>
   <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Cuộn PDF để đổi nội dung chữ; nhấp đúp chữ để sửa ô tương ứng.</p>
-  <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu…” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
+  <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Thanh sheet hiển thị các tab, có thể cuộn ngang; nhấp để chuyển sheet, nhấp phải để mở thao tác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
-  <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Đổi tổ hợp trong “Phím tắt…”.</p>
+  <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Đổi tổ hợp trong “Phím tắt”.</p>
   <p>Khi ghi đè, ứng dụng kiểm tra tệp nguồn và tạo bản sao lưu.</p>
   <form method="dialog"><button class="primary">Đóng</button></form></dialog>
 <dialog bind:this={about}><h2>Đối chiếu Excel · PDF 5.4.10 — R5.5 Desktop · Tauri</h2><p>Chế độ cục bộ · Không cần tài khoản.</p>
@@ -372,17 +411,24 @@
 <style>
   .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:#fff3df;color:#85561c;border-bottom:1px solid #e6cd9d;font-size:12px}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
   .panes{position:relative;overflow:hidden}
-  .pane-controls{display:flex;gap:3px;align-items:center;padding:2px;border:1px solid #cbd6dd;border-radius:5px}
-  .pane-controls.active{background:#e8f1ed;border-color:#adc8bb}
-  .pane-toggle{font-size:12px;color:#315c49}
+  .icon-tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:27px;padding:0}
+  .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:#ca8b27}
+  .view-menu-wrap,.settings-menu-wrap{position:relative}
+  .view-menulist{left:0;right:auto;width:185px}
+  .settings-menulist{left:0;right:auto;width:210px;padding:6px}
+  .settings-menulist.align-right{left:auto;right:0}
+  .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}
+  .setting-row{justify-content:space-between;padding:4px 6px;font-size:12.5px}
+  .setting-row input{width:76px;height:26px;text-align:right}
+  .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:600}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */
   .panes>.parked{position:absolute;inset:0 auto auto 0;width:var(--park-width);height:var(--park-height);visibility:hidden;pointer-events:none;overflow:hidden}
   /* A modal sheet picker may be opened from the visible PDF navigation. */
   .panes>.parked :global(dialog[open]){visibility:visible;pointer-events:auto}
-  .overlay-toggle[aria-pressed="true"]{color:#235d49;background:#dff0e6;border-color:#8ab5a0;font-weight:650}
   .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:#eef4f1;border-bottom:1px solid #cddad3;min-width:0}.sheet-switch>button{flex:none}
-  .preferences{max-height:90dvh;overflow:auto}.preference-hint{color:#718491;font-size:12px}
+  .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:#4a6070}.preference-hint{color:#718491;font-size:12px;margin:12px 0 0}
   .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}
-  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e1e8ed;margin-top:12px;padding-top:14px;font-size:12px}.page-key-note small{display:block;margin-top:4px;color:#718491;line-height:1.4}.page-key-note button{flex:none;color:#35654d}
+  .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600}
+  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e1e8ed;margin-top:12px;padding:12px 0 4px;font-size:12px}.page-key-note button{flex:none;color:#35654d}
 </style>

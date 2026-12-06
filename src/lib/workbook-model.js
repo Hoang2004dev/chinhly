@@ -2,8 +2,8 @@ import JSZip from 'jszip';
 import {colorPalette,loadTabColors,tabColor,xmlDecoder} from './tab-colors.js';
 import {tabReferences,deleteCandidates,pruneSheetParts} from './workbook-tabs.js';
 import {prepareClone,writeCloneTypes} from './workbook-clone.js';
-import {prepareRows} from './workbook-rows.js';
-import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile} from './workbook-xml.js';
+import {prepareRows,prepareCols} from './workbook-rows.js';
+import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
 
 const MAX_ROWS=100000, MAX_COLS=512, MAX_CHANGES=50000;
@@ -14,6 +14,7 @@ const encodeOffice=s=>s.replace(/_(?=x[\da-f]{4}_)/gi,'_x005F_');
 const pageDefaults={maxRow:1,maxCol:1};
 const invalidText=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udfff]/u;
 const laterThanCalc=['oleSize','customWorkbookViews','pivotCaches','smartTagPr','smartTagTypes','webPublishing','fileRecoveryPr','webPublishObjects','extLst'];
+const intersects=(a,b)=>a.r1<=b.r2 && a.r2>=b.r1 && a.c1<=b.c2 && a.c2>=b.c1;
 
 function validValue(input) {
   const v=String(input).replace(/\r\n?/g,'\n');
@@ -86,7 +87,7 @@ export class WorkbookModel {
       if (!rel || !id || this.sheets.some(s=>s.id===id)) throw Error('Liên kết sheet thiếu hoặc trùng.');
       const path=resolvePart(this.bookPath,rel.attrs.Target);
       this.sheets.push({id,name:n.attrs.name,originalName:n.attrs.name,visible:!['hidden','veryHidden'].includes(n.attrs.state),
-        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),sizes:new Map(),color:null});
+        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),sizes:new Map(),color:null,merges:null});
     }
     this.originalSheets=[...this.sheets];
     const visible=this.sheets.filter(s=>s.visible && s.worksheet);
@@ -159,7 +160,7 @@ export class WorkbookModel {
     for(const a of s.edits.keys())if(!cells[a])cells[a]=this.cell(s,a);
     const widths={...b.widths},heights={...b.heights};
     for(const [key,v] of s.sizes)(key[0]==='r'?heights:widths)[key.slice(1)]=v;
-    return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:b.merges,protected:b.protected || this.readOnly};
+    return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:s.merges??b.merges,protected:b.protected || this.readOnly};
   }
   txn(forward,backward) {
     const act={forward,backward,before:this.version,after:++this.clock};forward();
@@ -179,7 +180,7 @@ export class WorkbookModel {
     for(const change of changes) {
       let {r,c}=change;
       if(!Number.isInteger(r) || !Number.isInteger(c)||r<1 || c<1 || r>b.maxRow || c>b.maxCol)throw Error('Vùng sửa vượt kích thước sheet đang xem.');
-      const merged=b.merges.find(m=>inside(r,c,m)); if(merged){r=merged.r1;c=merged.c1;}
+      const merged=(s.merges??b.merges).find(m=>inside(r,c,m)); if(merged){r=merged.r1;c=merged.c1;}
       const a=ref(r,c),old=s.edits.get(a),patch={...(delta.get(a)||old)};
       if('value' in change) {
         const v=validValue(change.value);
@@ -213,6 +214,54 @@ export class WorkbookModel {
     return this.status();
   }
   async rows(id,options) {return prepareRows(this,id,options);}
+  async cols(id,options) {return prepareCols(this,id,options);}
+  async merge(id,range,mode='merge') {
+    const s=await this.editable(id), b=s.base;
+    if(!['merge','unmerge'].includes(mode))throw Error('Thao tác gộp ô không hợp lệ.');
+    if(!range||![range.r1,range.c1,range.r2,range.c2].every(Number.isInteger)||
+       range.r1<1||range.c1<1||range.r1>range.r2||range.c1>range.c2||range.r2>b.maxRow||range.c2>b.maxCol)
+      throw Error('Vùng gộp ô không hợp lệ.');
+    if(b.locked.some(m=>intersects(range,m)))throw Error('Vùng chọn chứa công thức mảng/chia sẻ hoặc dữ liệu đặc biệt.');
+    const current=s.merges??b.merges, oldMerges=s.merges;
+    if(mode==='unmerge'){
+      const next=current.filter(m=>!intersects(range,m));
+      if(next.length===current.length)return this.status();
+      this.txn(()=>{s.merges=next;},()=>{s.merges=oldMerges;});
+      return this.status();
+    }
+    let {r1,c1,r2,c2}=range, expanded;
+    do{
+      expanded=false;
+      for(const m of current)if(intersects({r1,c1,r2,c2},m)){
+        if(m.r1<r1||m.c1<c1||m.r2>r2||m.c2>c2){
+          r1=Math.min(r1,m.r1);c1=Math.min(c1,m.c1);r2=Math.max(r2,m.r2);c2=Math.max(c2,m.c2);expanded=true;
+        }
+      }
+    }while(expanded);
+    if(r1===r2 && c1===c2)return this.status();
+    const box={r1,c1,r2,c2};
+    if(current.some(m=>m.r1===r1&&m.c1===c1&&m.r2===r2&&m.c2===c2))return this.status();
+    if((r2-r1+1)*(c2-c1+1)>MAX_CHANGES)throw Error('Mỗi lần sửa tối đa 50.000 ô.');
+    const delta=new Map(), previous=new Map();
+    const anchorRef=ref(r1,c1);
+    let anchorVal=this.cell(s,anchorRef).raw;
+    for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){
+      if(r===r1&&c===c1)continue;
+      const a=ref(r,c), cur=this.cell(s,a);
+      if(cur.raw==='')continue;
+      if(anchorVal==='' && !cur.formula){
+        anchorVal=cur.raw;
+        previous.set(anchorRef,s.edits.get(anchorRef));
+        delta.set(anchorRef,{...(s.edits.get(anchorRef)||{}),value:validValue(cur.raw)});
+      }
+      previous.set(a,s.edits.get(a));
+      delta.set(a,{...(s.edits.get(a)||{}),value:{value:'',formula:false}});
+    }
+    const nextMerges=[...current.filter(m=>!intersects(box,m)),box];
+    const apply=(edits,merges)=>{for(const [a,v] of edits){if(v===undefined)s.edits.delete(a);else s.edits.set(a,v);}s.merges=merges;};
+    this.txn(()=>apply(delta,nextMerges),()=>apply(previous,oldMerges));
+    return this.status();
+  }
   async layout(id,options) {
     const s=await this.editable(id),before=[],after=[];
     for(const [kind,dict] of [['r',options.rows],['c',options.cols]]) {
@@ -341,6 +390,7 @@ export class WorkbookModel {
       const old=one(p,'tabColor');if(old)remove(p,old);
       if(s.color)p.children.unshift(element(p,'tabColor',{rgb:'FF'+s.color.slice(1)}));
     }
+    if(s.merges!==null)writeMerges(root,s.merges);
     return xmlBytes(xml);
   }
   async exportBytes(currentSheet){
@@ -348,7 +398,7 @@ export class WorkbookModel {
     const before={...this.zip.files};
     const wb=this.rowBookXml?parseXml(this.rowBookXml):await this.xml(this.bookPath),relDoc=await this.xml(this.relsPath),types=await this.xml('[Content_Types].xml');
     const stylesDoc=this.stylesPath?await this.xml(this.stylesPath):null,styles=new Styles(stylesDoc?.root);
-    const changed=s=>s.rowXml || s.path!==s.source || s.edits.size || s.sizes.size || s.color!==null;
+    const changed=s=>s.rowXml || s.path!==s.source || s.edits.size || s.sizes.size || s.color!==null || s.merges!==null;
     const structural=this.sheets.length!==this.originalSheets.length || this.sheets.some((s,i)=>s!==this.originalSheets[i]||s.name!==s.originalName);
     const values=this.sheets.some(s=>s.rowXml || Array.from(s.edits.values()).some(p=>'value' in p));
     let bookChanged=!!this.rowBookXml,relsChanged=false,ctChanged=false;

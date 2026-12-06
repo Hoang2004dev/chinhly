@@ -29,7 +29,7 @@ function validRecordedKey(value){
   return Boolean(key)&&key.trim()===key&&!/[+\u0000-\u001f\u007f]/.test(key)&&!ignoredKeys.has(key);
 }
 export function validShortcut(action,key){
-  return isPdfPageAction(action)?validRecordedKey(key):validScroll(key);
+  return validRecordedKey(key);
 }
 // Retain valid saved bindings, including the original four-key settings.
 export function normalizeKeymap(saved={}) {
@@ -51,9 +51,8 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   const code=chord(e);
   if(!code)return '';
   const action=Object.keys(defaultKeys).find(id=>keymap[id]===code)||'';
-  // Newly assigned keys take priority in the PDF view while existing Excel and
-  // control shortcuts keep working when those controls have keyboard focus.
-  if(protectedFocus&&isPdfPageAction(action)&&!validScroll(code))return '';
+  // Plain/reserved bindings still keep Excel grid, inputs and button actions intact when focused there.
+  if(protectedFocus&&!validScroll(code))return '';
   if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible)return '';
   return action;
 }

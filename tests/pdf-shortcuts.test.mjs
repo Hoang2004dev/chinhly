@@ -66,8 +66,10 @@ test('all PDF page actions accept recorded characters, named keys and combinatio
   for(const key of ['', ' ', '+', 'Control','Alt','Meta','Shift','Fn','Mod','Dead','Process','Unidentified',
     'Mod+','Mod+Mod+Q','Shift+Alt+Q',null,{},'Mod+Shift+\n'])
     assert.equal(validShortcut('pdfNext',key),false,key);
-  for(const key of [',','.','Space','Enter','Tab','Escape','Shift+Q','Mod+S'])
-    for(const action of ['excelUp','excelDown','pdfUp','pdfDown'])assert.equal(validShortcut(action,key),false,action+' '+key);
+  for(const key of ['Q','W','ArrowUp','Mod+ArrowUp',',','.','Space','Enter','Tab','Escape','Shift+Q','Mod+S'])
+    for(const action of ['excelUp','excelDown','pdfUp','pdfDown'])assert.equal(validShortcut(action,key),true,action+' '+key);
+  assert.equal(shortcutAction(event('w',{altKey:false}),normalizeKeymap({...defaultKeys,excelUp:'W'})),'excelUp');
+  assert.equal(shortcutAction(event('w',{altKey:false}),normalizeKeymap({...defaultKeys,excelUp:'W'}),{protectedFocus:true}),'');
   assert.equal(validShortcut('pdfPrev','F7'),true);assert.equal(validShortcut('pdfNext','F8'),true);
 });
 

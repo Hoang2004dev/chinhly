@@ -2,6 +2,7 @@
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import {assertOverlayEdit} from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
+  import ColorMenu from './ColorMenu.svelte';
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
@@ -11,14 +12,18 @@
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
   } from './grid-model.js';
 
-  export let enterDown = false;
+  export let enterDown = true;
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
   let editingAt=null, input, bar, port, editorMenu, lookup, asker, askInput, lookupInput;
-  let zoom=1, autoFit=true, width=0, height=0, sx=0, sy=0;
+  let zoom=1, zoomDraft='100%', zoomEditing=false, zoomMenu=false, zoomMenuRight=false, width=0, height=0, sx=0, sy=0;
+  const zoomPresets=[25,50,75,90,100,125,200,500];
+  let wrapMenu=false, wrapMenuRight=false, wrapModes=new Map();
+  $: if(!model||frozen)wrapMenu=false;
+  $: currentWrapMode=selected.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(cell.r,cell.c))||'clip');
   let fontChoice='Times New Roman', fontSize='15';
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
   let askLabel='', askValue='', askKind='', settle, modal='', query='', replacement='', scope='sheet';
@@ -27,12 +32,28 @@
   let searchRegion,searchId, searchSheet, moreFor='';
   let tabForm='',tabValue='',tabError='',tabInput;
   const tabPalette=[['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
+  let colorMenu='', colorMenuRight=false;
+  $: if(!model||frozen)colorMenu='';
+  $: activeMenuColor=(colorMenu==='color'?selected.style?.color||'#000000':selected.style?.fill||'#FFFFFF').toUpperCase();
+  function toggleColorMenu(kind,e){
+    if(!model||frozen)return;
+    if(colorMenu===kind){colorMenu='';return;}
+    const b=e.currentTarget.getBoundingClientRect(),pane=e.currentTarget.closest('.excel-pane')?.getBoundingClientRect();
+    colorMenuRight=!!(b&&pane&&b.left+216>pane.right-8);
+    colorMenu=kind;
+  }
+  function pickCellColor(kind,hex){colorMenu='';format({[kind]:hex});}
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
   $: tabReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
-  let rowError='';
+  let rowError='', axisMenu=null;
+  $: if(!model||frozen)axisMenu=null;
   $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
+  $: colReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
+    model?.protected?'Sheet đang được bảo vệ.':
+    selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'';
+  $: axisReason=axisMenu?.kind==='col'?colReason:rowReason;
   const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
   const empty={cells:[],rows:[],cols:[]};
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
@@ -48,12 +69,16 @@
   $: fontSize=String(selected.style?.size||15);
   $: nr=Math.min(100000,Math.max(1,model?.maxRow||1));
   $: nc=Math.min(512,Math.max(1,model?.maxCol||1));
-  $: baseWidth=Array.from({length: Math.min(512,Math.max(1,model?.maxCol||1))},(_,i)=>model?.widths?.[i+1]??80).reduce((a,b)=>a+b,0);
-  $: scale=autoFit ? clamp((width-LEFT-2)/Math.max(1,baseWidth),0.3,2) : zoom;
+  $: scale=zoom;
+  $: if(!zoomEditing)zoomDraft=Math.round(scale*100)+'%';
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   $: configureHeights(model,nr,scale);
   $: mergeTable=mergeIndex(model?.merges);
+  $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
+  $: exactMerged=intersectingMerges.length===1&&intersectingMerges[0].r1===region.r1&&intersectingMerges[0].c1===region.c1&&intersectingMerges[0].r2===region.r2&&intersectingMerges[0].c2===region.c2;
+  $: canMerge=!!model&&!frozen&&!info.readOnly&&!model.protected&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
+  $: canUnmerge=!!model&&!frozen&&!info.readOnly&&!model.protected&&!extras.length&&intersectingMerges.length>0;
   $: outline=selectionMode==='cells' && region.r1===region.r2 && region.c1===region.c2
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
@@ -112,14 +137,16 @@
   function rect(r,c,r2,c2,xx,yy){
     return 'left:'+(LEFT+xx[c-1])+'px;top:'+(TOP+yy[r-1])+'px;width:'+(xx[Math.min(xx.length-1,c2)]-xx[c-1])+'px;height:'+(yy[Math.min(yy.length-1,r2)]-yy[r-1])+'px;';
   }
-  function styles(s={},factor=1){
+  function styles(s={},factor=1,mode='',hasText=false){
     const hex=x=>/^#[0-9a-f]{6}$/i.test(x||'')?x:'';
     const family=String(s.font||'Calibri').replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
     const align=['left','center','right'].includes(s.align)?s.align:'left';
+    const bg=hex(s.fill)||(hasText?'white':'transparent');
+    const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
     return 'font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
-      'color:'+(hex(s.color)||'#222e3c')+';background-color:'+(hex(s.fill)||'white')+';text-align:'+align+';'+
-      'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||'center')+';white-space:'+(s.wrap?'pre-wrap':'pre')+';';
+      'color:'+(hex(s.color)||'#222e3c')+';background-color:'+bg+';text-align:'+align+';'+
+      'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||'center')+';'+wrapCss;
   }
   function brief(err){status=err?.message||String(err);findInfo=status;}
   function fire(task){Promise.resolve(task).catch(brief);}
@@ -127,7 +154,7 @@
   function state(s){if(!s)return;dirty=!!s.dirty;canUndo=!!s.canUndo;canRedo=!!s.canRedo;}
   function ready(){if(!model||frozen) return false;if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
   function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
-  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,zoom,autoFit,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
+  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,zoom,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
     const next=loaded||await book.sheet(id);
     model=next;sheetId=id;editMode='';editingAt=null;
@@ -135,7 +162,7 @@
     const v=(restore&&views.get(id))||{};
     const inBounds=p=>({r:clamp(p.r,1,next.maxRow),c:clamp(p.c,1,next.maxCol)});
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
-    selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;autoFit=v.autoFit??true;
+    selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
   }
   export async function load(bytes,name) {
@@ -147,7 +174,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
-      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();fileName=name;state({});
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
@@ -185,9 +212,27 @@
   export function focusGrid(){port?.focus({preventScroll:true});}
   export function setEditTools(value){fire(syncDraft());tools=!!value;}
   export function scrollByPx(d){if(port)port.scrollTop+=d;}
-  export function fitWidth(){autoFit=true;}
-  export function zoomBy(f){if(Number.isFinite(f)&&f>0){zoom=clamp(scale*f,.25,4);autoFit=false;}}
-  export function resetView(){autoFit=true;if(port){port.scrollTop=0;port.scrollLeft=0;}}
+  export function fitWidth(){setZoomPercent(100);}
+  export function zoomBy(f){if(Number.isFinite(f)&&f>0){zoom=clamp(scale*f,.25,5);}}
+  export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);zoomMenu=false;}}
+  function toggleZoomMenu(e){
+    if(zoomMenu){zoomMenu=false;return;}
+    const b=e.currentTarget.closest('.zoom-wrap')?.getBoundingClientRect(),pane=e.currentTarget.closest('.excel-pane')?.getBoundingClientRect();
+    zoomMenuRight=!!(b&&pane&&b.left+90>pane.right-8);
+    zoomMenu=true;
+  }
+  function commitZoom(){
+    if(!zoomEditing)return;
+    zoomEditing=false;
+    const pct=Number(String(zoomDraft).replace(/%/g,'').trim().replace(',','.'));
+    if(Number.isFinite(pct)&&pct>0)setZoomPercent(pct);
+    zoomDraft=Math.round(scale*100)+'%';
+  }
+  function zoomInputKey(e){
+    if(e.key==='Enter'){e.preventDefault();commitZoom();e.currentTarget.blur();focusGrid();}
+    else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();zoomEditing=false;zoomDraft=Math.round(scale*100)+'%';e.currentTarget.blur();focusGrid();}
+  }
+  export function resetView(){setZoomPercent(100);if(port){port.scrollTop=0;port.scrollLeft=0;}}
   onDestroy(()=>{book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
 
   export function selectSheet(id){changeSheet(id,false);}
@@ -292,6 +337,50 @@
   function points(){
     const pts=selectedPoints(region,extras);
     return pts.filter(p=>{const m=canonical(p.r,p.c);return m.r===p.r&&m.c===p.c;});
+  }
+  function toggleWrapMenu(e){
+    if(!model||frozen)return;
+    if(wrapMenu){wrapMenu=false;return;}
+    colorMenu='';zoomMenu=false;rowMenu=null;
+    const b=e.currentTarget.getBoundingClientRect(),pane=e.currentTarget.closest('.excel-pane')?.getBoundingClientRect();
+    wrapMenuRight=!!(b&&pane&&b.left+175>pane.right-8);
+    wrapMenu=true;
+  }
+  function applyWrapMode(mode){
+    wrapMenu=false;
+    if(!ready())return;
+    const pts=points(), next=new Map(wrapModes);
+    let needFormat=false;
+    for(const p of pts){
+      const key=sheetId+':'+addr(p.r,p.c);
+      if(mode==='wrap'){next.delete(key);if(!cellOf(p.r,p.c).style?.wrap)needFormat=true;}
+      else{next.set(key,mode);if(cellOf(p.r,p.c).style?.wrap)needFormat=true;}
+    }
+    wrapModes=next;
+    if(needFormat)format({wrap:mode==='wrap'});
+    focusGrid();
+  }
+  async function applyMerge(mode){
+    if(!ready()||extras.length)return;
+    if(mode==='merge'&&(selectionMode!=='cells'||(region.r1===region.r2&&region.c1===region.c2)||exactMerged))return;
+    if(mode==='unmerge'&&!intersectingMerges.length)return;
+    const id=sheetId, q={...region};
+    await syncDraft();
+    working=true;pending++;frozen=true;
+    try{
+      await serial(async()=>{
+        state(await book.merge(id,q,mode));
+        hits=[];queryVersion++;
+        if(id===sheetId){
+          model=await book.sheet(id);
+          if(mode==='merge')select({r:q.r1,c:q.c1});
+          else if(selectionMode==='cells'){anchor={r:q.r1,c:q.c1};cell={r:q.r2,c:q.c2};}
+          await tick();reveal(cell);
+          status=(mode==='merge'?'Đã gộp vùng ':'Đã hủy gộp vùng ')+addr(q.r1,q.c1)+':'+addr(q.r2,q.c2)+'. Ctrl+Z / ⌘Z để hoàn tác.';
+        }
+      });
+      focusGrid();
+    }finally{pending--;frozen=false;working=false;}
   }
   function format(patch){if(!ready())return;fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
   async function history(redo){
@@ -598,40 +687,64 @@
     const vals={};for(const p of points())vals[kind==='rows'?p.r:p.c]=n;
     await serial(async()=>{state(await book.layout(sheetId,{[kind]:vals}));model=await book.sheet(sheetId);});
   }
-  async function showRowMenu(){
+  async function showAxisMenu(kind,e){
     if(!model||frozen)return;
-    await syncDraft();rowError='';modal='rows';lookup.showModal();
+    const cls=kind==='col'?'.col-menu-trigger':'.row-menu-trigger';
+    const trigger=e?.currentTarget?.closest?.(cls);
+    if(axisMenu?.kind===kind&&trigger){axisMenu=null;return;}
+    const b=trigger?trigger.getBoundingClientRect():null;
+    const rawX=b?b.left:(e?.clientX??120), rawY=b?b.bottom+4:(e?.clientY??120);
+    colorMenu='';zoomMenu=false;wrapMenu=false;
+    await syncDraft();rowError='';
+    const reason=kind==='col'?colReason:rowReason;
+    const w=220, h=reason?176:146;
+    axisMenu={kind,x:Math.max(6,Math.min(rawX,window.innerWidth-w-6)),y:Math.max(6,Math.min(rawY,window.innerHeight-h-6))};
   }
-  function rowContext(e){
-    const target=e.target.closest('.rowhead,.data');
+  function gridContext(e){
+    const target=e.target.closest('.colhead,.rowhead,.data');
     if(!target||frozen||!model)return;
     e.preventDefault();
+    if(target.classList.contains('colhead')){
+      const c=Number(target.dataset.col);
+      if(!(selectionMode==='columns'&&c>=region.c1&&c<=region.c2))selectColumn(c);
+      fire(showAxisMenu('col',e));
+      return;
+    }
     const r=Number(target.dataset.row||target.getAttribute('aria-rowindex'));
     const c=Number(target.getAttribute('aria-colindex'));
+    if(target.classList.contains('data')&&selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
+      fire(showAxisMenu('col',e));
+      return;
+    }
     if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)||
       (selectionMode==='cells'&&!extras.length&&c&&inside(region,r,c))))selectRow(r);
-    fire(showRowMenu());
+    fire(showAxisMenu('row',e));
   }
-  async function changeRows(action){
-    if(rowReason||working||!ready())return;
-    const id=sheetId, q={...region}, count=q.r2-q.r1+1;
-    const start=action==='below'?q.r2+1:q.r1;
-    const before=action==='below'?q.r2:q.r1;
+  async function changeAxis(kind,action){
+    const col=kind==='col', reason=col?colReason:rowReason;
+    if(reason||working||!ready())return;
+    const id=sheetId, q={...region};
+    const lo=col?q.c1:q.r1, hi=col?q.c2:q.r2, count=hi-lo+1;
+    const start=action==='after'?hi+1:lo, before=action==='after'?hi:lo;
+    const noun=col?'cột':'hàng';
     working=true;pending++;frozen=true;rowError='';
-    status=action==='delete'?'Đang xóa hàng…':'Đang chèn hàng…';
+    status=(action==='delete'?'Đang xóa ':'Đang chèn ')+noun+'…';
     try {
       await serial(async()=>{
-        const result=await book.rows(id,{action:action==='delete'?'delete':'insert',start,count,templateRow:before});
+        const opts=col?{action:action==='delete'?'delete':'insert',start,count,templateCol:before}
+          :{action:action==='delete'?'delete':'insert',start,count,templateRow:before};
+        const result=await (col?book.cols(id,opts):book.rows(id,opts));
         state(result);hits=[];queryVersion++;
         if(id===sheetId){
           model=await book.sheet(id);
-          selectRow(Math.min(start,model.maxRow));
-          if(action!=='delete')selectRow(Math.min(start+count-1,model.maxRow),true);
-          await tick();reveal({r:Math.min(start,model.maxRow),c:1});
-          status=(action==='delete'?'Đã xóa ':'Đã chèn ')+count+' hàng. Ctrl+Z / ⌘Z để hoàn tác.';
+          const max=col?model.maxCol:model.maxRow, pick=col?selectColumn:selectRow;
+          pick(Math.min(start,max));
+          if(action!=='delete')pick(Math.min(start+count-1,max),true);
+          await tick();reveal(col?{r:1,c:Math.min(start,max)}:{r:Math.min(start,max),c:1});
+          status=(action==='delete'?'Đã xóa ':'Đã chèn ')+count+' '+noun+'. Ctrl+Z / ⌘Z để hoàn tác.';
         }
       });
-      closeLookup();
+      axisMenu=null;focusGrid();
     } catch(error) {
       rowError=error?.message||String(error);status=rowError;
     } finally {pending--;frozen=false;working=false;}
@@ -645,15 +758,11 @@
   }
 </script>
 
+<svelte:window on:pointerdown={e=>{if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu='';if(zoomMenu&&!e.target.closest('.zoom-wrap'))zoomMenu=false;if(wrapMenu&&!e.target.closest('.wrap-picker-wrap'))wrapMenu=false;if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;}} on:keydown={e=>{if(e.key==='Escape'&&(colorMenu||zoomMenu||wrapMenu||axisMenu)){colorMenu='';zoomMenu=false;wrapMenu=false;axisMenu=null;e.stopPropagation();}}} on:blur={()=>{colorMenu='';zoomMenu=false;wrapMenu=false;axisMenu=null;}}/>
+
 <section class="excel-pane" aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
     <strong title={fileName}>{fileName||'EXCEL'}</strong>
-    <div class="group zoom">
-      <button title="Thu nhỏ Excel" on:click={()=>zoomBy(1/1.15)}>−</button>
-      <button title="Vừa chiều rộng bảng" aria-pressed={autoFit} on:click={fitWidth}>{autoFit?'Vừa rộng':Math.round(scale*100)+'%'}</button>
-      <button title="Phóng to Excel" on:click={()=>zoomBy(1.15)}>+</button>
-    </div>
-    <button disabled={!model||frozen} on:click={()=>fire(findSheet())}>Tìm sheet…</button>
   </header>
   {#if tools}
     <div class="formatbar" aria-label="Định dạng Excel">
@@ -666,12 +775,167 @@
         {/each}
       </div>
       <div class="group aligns">
-        {#each [['Tr','left','Căn trái'],['Gi','center','Căn giữa'],['Ph','right','Căn phải']] as item}
-          <button title={item[2]} class:pressed={selected.style?.align===item[1]} on:click={()=>format({align:item[1]})} disabled={!model||frozen}>{item[0]}</button>
+        {#each [
+          ['left','Căn trái',[[2,14],[2,10],[2,14],[2,9]]],
+          ['center','Căn giữa',[[2,14],[4,12],[2,14],[4.5,11.5]]],
+          ['right','Căn phải',[[2,14],[6,14],[2,14],[7,14]]]
+        ] as [align,label,lines]}
+          <button title={label} aria-label={label} class:pressed={selected.style?.align===align} on:click={()=>format({align})} disabled={!model||frozen}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              {#each lines as [x1,x2],i}<line {x1} {x2} y1={3+i*3.3} y2={3+i*3.3}/>{/each}
+            </svg>
+          </button>
         {/each}
       </div>
-      <button aria-label="Thao tác hàng" title="Chèn hoặc xóa hàng đã chọn" disabled={!model||frozen} on:click={()=>fire(showRowMenu())}>Hàng ▾</button>
-      <button aria-label="Thêm công cụ Excel" on:click={()=>{modal='tools';lookup.showModal();}} disabled={!model||frozen}>⋯</button>
+      <div class="group aligns">
+        {#each [
+          ['top','Căn trên',2.5],
+          ['center','Căn giữa dọc',5],
+          ['bottom','Căn dưới',7.5]
+        ] as [valign,label,topY]}
+          <button title={label} aria-label={label} class:pressed={selected.style?.valign===valign} on:click={()=>format({valign})} disabled={!model||frozen}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              {#each [[2,14],[3.5,12.5],[2,14]] as [x1,x2],i}<line {x1} {x2} y1={topY+i*3} y2={topY+i*3}/>{/each}
+            </svg>
+          </button>
+        {/each}
+      </div>
+      <div class="group icon-group color-picker-wrap">
+        <button type="button" class="color-tool" class:pressed={colorMenu==='color'} title="Màu chữ" aria-label="Màu chữ" aria-expanded={colorMenu==='color'} aria-haspopup="dialog" on:click={e=>toggleColorMenu('color',e)} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="2" y="12.5" width="12" height="2.5" rx="0.5" fill={selected.style?.color||'#000000'}/>
+          </svg>
+        </button>
+        <button type="button" class="color-tool" class:pressed={colorMenu==='fill'} title="Màu nền" aria-label="Màu nền" aria-expanded={colorMenu==='fill'} aria-haspopup="dialog" on:click={e=>toggleColorMenu('fill',e)} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M7.5 2.5L12 7L7 12L2.5 7.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            <path d="M5.4 4.5C5.4 2.4 8.2 2.4 8.2 4.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            <path d="M2.3 8.6C1.6 9.5 1.6 10.6 2.3 11.1C3 10.6 3 9.5 2.3 8.6Z" fill={selected.style?.fill||'#ffffff'} stroke="currentColor" stroke-width="1"/>
+            <rect x="2" y="12.5" width="12" height="2.5" rx="0.5" fill={selected.style?.fill||'#ffffff'} stroke="#9aa9b8" stroke-width="0.6"/>
+          </svg>
+        </button>
+        {#if colorMenu}
+          <ColorMenu activeColor={activeMenuColor} alignRight={colorMenuRight}
+            ariaLabel={colorMenu==='color'?'Chọn màu chữ':'Chọn màu nền'}
+            resetLabel={colorMenu==='color'?'Màu tự động (Đen)':'Không tô (Trắng)'}
+            resetColor={colorMenu==='color'?'#000000':'#FFFFFF'}
+            onpick={hex=>pickCellColor(colorMenu,hex)}/>
+        {/if}
+      </div>
+      <div class="group icon-group wrap-picker-wrap">
+        <button type="button" class="wrap-trigger" class:pressed={wrapMenu||currentWrapMode==='wrap'} title="Ngắt dòng văn bản" aria-label="Ngắt dòng văn bản" aria-expanded={wrapMenu} aria-haspopup="menu" on:click={toggleWrapMenu} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {#if currentWrapMode==='overflow'}
+              <line x1="2.5" y1="3" x2="2.5" y2="13"/><line x1="9.5" y1="3" x2="9.5" y2="5.6"/><line x1="9.5" y1="10.4" x2="9.5" y2="13"/>
+              <line x1="4.5" y1="8" x2="14" y2="8"/><polyline points="11.8,5.8 14,8 11.8,10.2"/>
+            {:else if currentWrapMode==='clip'}
+              <line x1="2.5" y1="3" x2="2.5" y2="13"/><line x1="12.5" y1="3" x2="12.5" y2="13"/>
+              <line x1="4.5" y1="8" x2="10.2" y2="8"/><polyline points="8.3,6 10.2,8 8.3,10"/>
+            {:else}
+              <line x1="2.5" y1="3.5" x2="13.5" y2="3.5"/><path d="M2.5 8H11A2.5 2.5 0 0 1 11 13H8"/><polyline points="9.8,11.2 8,13 9.8,14.8"/><line x1="2.5" y1="13" x2="5.5" y2="13"/>
+            {/if}
+          </svg>
+          <span class="caret" aria-hidden="true">▾</span>
+        </button>
+        {#if wrapMenu}
+          <div class="wrap-menu" class:align-right={wrapMenuRight} role="menu" aria-label="Kiểu ngắt dòng">
+            <button type="button" role="menuitemradio" aria-checked={currentWrapMode==='overflow'} on:click={()=>applyWrapMode('overflow')}>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="2.5" y1="3" x2="2.5" y2="13"/><line x1="9.5" y1="3" x2="9.5" y2="5.6"/><line x1="9.5" y1="10.4" x2="9.5" y2="13"/>
+                <line x1="4.5" y1="8" x2="14" y2="8"/><polyline points="11.8,5.8 14,8 11.8,10.2"/>
+              </svg>
+              <span>Tràn ô (Overflow)</span>
+            </button>
+            <button type="button" role="menuitemradio" aria-checked={currentWrapMode==='wrap'} on:click={()=>applyWrapMode('wrap')}>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="2.5" y1="3.5" x2="13.5" y2="3.5"/><path d="M2.5 8H11A2.5 2.5 0 0 1 11 13H8"/><polyline points="9.8,11.2 8,13 9.8,14.8"/><line x1="2.5" y1="13" x2="5.5" y2="13"/>
+              </svg>
+              <span>Tự xuống dòng (Wrap)</span>
+            </button>
+            <button type="button" role="menuitemradio" aria-checked={currentWrapMode==='clip'} on:click={()=>applyWrapMode('clip')}>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="2.5" y1="3" x2="2.5" y2="13"/><line x1="12.5" y1="3" x2="12.5" y2="13"/>
+                <line x1="4.5" y1="8" x2="10.2" y2="8"/><polyline points="8.3,6 10.2,8 8.3,10"/>
+              </svg>
+              <span>Cắt gọn (Clip)</span>
+            </button>
+          </div>
+        {/if}
+        <button type="button" class="icon-btn" title="Gộp ô đã chọn" aria-label="Gộp ô" class:pressed={exactMerged} on:click={()=>fire(applyMerge('merge'))} disabled={!canMerge}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="0.8"/>
+            <line x1="8" y1="3" x2="8" y2="5.2"/><line x1="8" y1="10.8" x2="8" y2="13"/>
+            <polyline points="5.3,6.2 7,8 5.3,9.8"/><line x1="3.5" y1="8" x2="7" y2="8"/>
+            <polyline points="10.7,6.2 9,8 10.7,9.8"/><line x1="12.5" y1="8" x2="9" y2="8"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" title="Hủy gộp ô" aria-label="Hủy gộp ô" on:click={()=>fire(applyMerge('unmerge'))} disabled={!canUnmerge}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="0.8"/>
+            <line x1="8" y1="3" x2="8" y2="13"/>
+            <polyline points="5.5,6.2 3.8,8 5.5,9.8"/><line x1="3.8" y1="8" x2="6.8" y2="8"/>
+            <polyline points="10.5,6.2 12.2,8 10.5,9.8"/><line x1="9.2" y1="8" x2="12.2" y2="8"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" title="Sao chép ô trên / điền xuống (Ctrl+D)" aria-label="Sao chép ô trên / điền xuống" on:click={()=>fire(fillDown())} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="2.5" width="10" height="4" rx="0.5"/><line x1="8" y1="6.5" x2="8" y2="13.5"/><polyline points="5.5,11 8,13.5 10.5,11"/>
+          </svg>
+        </button>
+      </div>
+      <div class="group icon-group">
+        <button type="button" class="icon-btn" title="Chiều rộng cột" aria-label="Chiều rộng cột" on:click={()=>fire(resizeDim('cols'))} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="2.5" y1="2.5" x2="2.5" y2="13.5"/><line x1="13.5" y1="2.5" x2="13.5" y2="13.5"/>
+            <line x1="4.5" y1="8" x2="11.5" y2="8"/><polyline points="6.3,6.2 4.5,8 6.3,9.8"/><polyline points="9.7,6.2 11.5,8 9.7,9.8"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" title="Chiều cao hàng" aria-label="Chiều cao hàng" on:click={()=>fire(resizeDim('rows'))} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="2.5" y1="2.5" x2="13.5" y2="2.5"/><line x1="2.5" y1="13.5" x2="13.5" y2="13.5"/>
+            <line x1="8" y1="4.5" x2="8" y2="11.5"/><polyline points="6.2,6.3 8,4.5 9.8,6.3"/><polyline points="6.2,9.7 8,11.5 9.8,9.7"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" title="Auto fix row height" aria-label="Auto fix row height" on:click={()=>fire(fitRowHeights())} disabled={!model||frozen}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="2" y1="2.5" x2="14" y2="2.5"/><line x1="2" y1="13.5" x2="14" y2="13.5"/>
+            <line x1="2.5" y1="6.2" x2="7.8" y2="6.2"/><line x1="2.5" y1="9.8" x2="6.8" y2="9.8"/>
+            <line x1="11.5" y1="4.2" x2="11.5" y2="11.8"/><polyline points="9.7,6 11.5,4.2 13.3,6"/><polyline points="9.7,10 11.5,11.8 13.3,10"/>
+          </svg>
+        </button>
+      </div>
+      <div class="group icon-group">
+        <button title="Hoàn tác (Ctrl+Z)" aria-label="Hoàn tác" on:click={()=>fire(undo())} disabled={!model||frozen||!canUndo}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="5.8,3.2 3,6 5.8,8.8"/><path d="M3 6H9.5A3.5 3.5 0 0 1 13 9.5A3.5 3.5 0 0 1 9.5 13H6"/>
+          </svg>
+        </button>
+        <button title="Làm lại (Ctrl+Y)" aria-label="Làm lại" on:click={()=>fire(redo())} disabled={!model||frozen||!canRedo}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="10.2,3.2 13,6 10.2,8.8"/><path d="M13 6H6.5A3.5 3.5 0 0 0 3 9.5A3.5 3.5 0 0 0 6.5 13H10"/>
+          </svg>
+        </button>
+      </div>
+      <button class="row-menu-trigger" class:pressed={axisMenu?.kind==='row'} aria-label="Thao tác hàng" aria-haspopup="menu" aria-expanded={axisMenu?.kind==='row'} title="Chèn hoặc xóa hàng đã chọn" disabled={!model||frozen} on:click={e=>fire(showAxisMenu('row',e))}>Hàng ▾</button>
+      <button class="col-menu-trigger" class:pressed={axisMenu?.kind==='col'} aria-label="Thao tác cột" aria-haspopup="menu" aria-expanded={axisMenu?.kind==='col'} title="Chèn hoặc xóa cột đã chọn" disabled={!model||frozen} on:click={e=>fire(showAxisMenu('col',e))}>Cột ▾</button>
+      <div class="zoom-wrap">
+        <div class="zoom-combo">
+          <input class="zoom-input" type="text" inputmode="decimal" aria-label="Mức thu phóng Excel (%)"
+            bind:value={zoomDraft}
+            on:focus={e=>{zoomEditing=true;zoomDraft=String(Math.round(scale*100));const el=e.currentTarget;tick().then(()=>el.select());}}
+            on:blur={commitZoom}
+            on:keydown={zoomInputKey}/>
+          <button type="button" class="zoom-arrow" title="Chọn mức thu phóng" aria-label="Chọn mức thu phóng" aria-expanded={zoomMenu} aria-haspopup="listbox" on:click={toggleZoomMenu}>▾</button>
+        </div>
+        {#if zoomMenu}
+          <div class="zoom-menu" class:align-right={zoomMenuRight} role="listbox" aria-label="Mức thu phóng có sẵn">
+            {#each zoomPresets as pct}
+              <button type="button" role="option" aria-selected={Math.round(scale*100)===pct} on:click={()=>{setZoomPercent(pct);focusGrid();}}>{pct}%</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
     <div class="formula">
       <output>{model?addr(cell.r,cell.c):'—'}</output>
@@ -683,7 +947,7 @@
   {/if}
   <div class="body">
     {#if !model}
-      <div class="empty"><span class="sheet-icon" aria-hidden="true">▦</span><b>Mở bảng Excel để đối chiếu</b><span>Chọn “Mở Excel…” trên thanh công cụ.</span><small>.xlsx · .xlsm</small></div>
+      <div class="empty"><span class="sheet-icon" aria-hidden="true">▦</span><b>Mở bảng Excel để đối chiếu</b><span>Chọn “Mở Excel” trên thanh công cụ.</span><small>.xlsx · .xlsm</small></div>
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="port" role="grid" aria-label="Bảng ô Excel" aria-rowcount={nr} aria-colcount={nc}
@@ -692,7 +956,7 @@
       on:scroll={()=>{sx=port.scrollLeft;sy=port.scrollTop;}}
       on:wheel|nonpassive={wheel} on:keydown={gridKey}
       on:copy={e=>copy(e)} on:cut={e=>copy(e,true)} on:paste={paste}
-      on:contextmenu={rowContext} on:pointerdown={down} on:pointermove={dragging} on:pointerup={up}
+      on:contextmenu={gridContext} on:pointerdown={down} on:pointermove={dragging} on:pointerup={up}
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
       on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
       {#if model}
@@ -702,17 +966,18 @@
             {@const active=cell.r===p.r&&cell.c===p.c}
             {@const extra=extraKeys.has(addr(p.r,p.c))}
             {@const chosen=inside(region,p.r,p.c)||extra}
+            {@const wrapMode=value?.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(p.r,p.c))||'')}
             <div role="gridcell" id={'dc-'+addr(p.r,p.c)} aria-rowindex={p.r} aria-colindex={p.c}
               aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
-              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale)}><span class="cell-value">{value?.text??''}</span></div>
+              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text)}><span class="cell-value">{value?.text??''}</span></div>
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
             <span class="knob" title="Kéo xuống để điền" style={'left:'+(LEFT+xs[outline.c2]-5)+'px;top:'+(TOP+ys[outline.r2]-5)+'px;'}></span>
           {/if}
           {#each view.cols as c (c)}
-            <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:'+sy+'px;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột"></span></div>
+            <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Chuột phải để chèn hoặc xóa'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:'+sy+'px;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột"></span></div>
           {/each}
           {#each view.rows as r (r)}
             <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Chuột phải để chèn hoặc xóa'} class:hilite={region.r1<=r&&r<=region.r2} style={'left:'+sx+'px;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng"></span></div>
@@ -721,7 +986,7 @@
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
-              disabled={frozen} style={editBox+styles(selected.style,scale)} on:keydown={editorKey}
+              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true)} on:keydown={editorKey}
               on:blur={()=>{if(editMode==='cell')fire(commitEdit());}}></textarea>
           {/if}
         </div>
@@ -729,13 +994,46 @@
     </div>
   </div>
   <div class="tabline">
-    <button title="Tìm sheet" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
+    <button title="Tìm tab" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
     <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
-    <button class="tab-tools" title="Thao tác sheet hiện tại" aria-haspopup="dialog" disabled={!model||frozen} on:click={()=>fire(openTabMenu())}>Sheet ▾</button>
   </div>
 </section>
+
+{#if axisMenu}
+  {@const col=axisMenu.kind==='col'}
+  <div class="row-menu" role="menu" aria-label={col?'Thao tác cột':'Thao tác hàng'} style:left={axisMenu.x+'px'} style:top={axisMenu.y+'px'}>
+    <div class="row-menu-head">
+      {#if col}{colReason?'Thao tác cột':region.c1===region.c2?'Cột '+letters(region.c1):'Các cột '+letters(region.c1)+'–'+letters(region.c2)}
+      {:else}{rowReason?'Thao tác hàng':region.r1===region.r2?'Hàng '+region.r1:'Các hàng '+region.r1+'–'+region.r2}{/if}
+    </div>
+    <button type="button" role="menuitem" disabled={!!axisReason||working} on:click={()=>fire(changeAxis(axisMenu.kind,'before'))}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if col}<rect x="9" y="2.5" width="4.5" height="11" rx="0.5"/><line x1="4.5" y1="2.5" x2="4.5" y2="7.5"/><path d="M2 11.5H7M4.5 9V14"/>
+        {:else}<rect x="2.5" y="9" width="11" height="4.5" rx="0.5"/><line x1="2.5" y1="4.5" x2="7.5" y2="4.5"/><path d="M11.5 2V7M9 4.5H14"/>{/if}
+      </svg>
+      <span>{col?'Chèn cột bên trái':'Chèn hàng phía trên'}</span>
+    </button>
+    <button type="button" role="menuitem" disabled={!!axisReason||working} on:click={()=>fire(changeAxis(axisMenu.kind,'after'))}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if col}<rect x="2.5" y="2.5" width="4.5" height="11" rx="0.5"/><line x1="11.5" y1="2.5" x2="11.5" y2="7.5"/><path d="M9 11.5H14M11.5 9V14"/>
+        {:else}<rect x="2.5" y="2.5" width="11" height="4.5" rx="0.5"/><line x1="2.5" y1="11.5" x2="7.5" y2="11.5"/><path d="M11.5 9V14M9 11.5H14"/>{/if}
+      </svg>
+      <span>{col?'Chèn cột bên phải':'Chèn hàng phía dưới'}</span>
+    </button>
+    <hr/>
+    <button type="button" class="danger" role="menuitem" disabled={!!axisReason||working} on:click={()=>fire(changeAxis(axisMenu.kind,'delete'))}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if col}<rect x="5.5" y="2" width="5" height="8.5" rx="0.5"/><path d="M6.3 12L9.7 14.6M9.7 12L6.3 14.6"/>
+        {:else}<rect x="2" y="5.5" width="8.5" height="5" rx="0.5"/><path d="M12 6.3L14.6 9.7M14.6 6.3L12 9.7"/>{/if}
+      </svg>
+      <span>{col?'Xóa cột đã chọn':'Xóa hàng đã chọn'}</span>
+    </button>
+    {#if rowError}<p class="row-menu-note err" role="alert">{rowError}</p>
+    {:else if axisReason||working}<p class="row-menu-note" role="status">{axisReason||status}</p>{/if}
+  </div>
+{/if}
 
 <dialog bind:this={lookup} class:find-dialog={modal==='find'||modal==='replace'} on:cancel={e=>{e.preventDefault();if(!working)closeLookup();}} on:keydown={lookupKey} aria-label="Công cụ Excel">
   {#if modal==='sheets'}
@@ -746,20 +1044,11 @@
         <button class:picked={matchSheet===i} on:click={()=>{closeLookup();changeSheet(s.id);}}>{s.name}</button>
       {:else}<p>Không tìm thấy sheet.</p>{/each}
     </div>
-  {:else if modal==='rows'}
-    <h3>{rowReason?'Thao tác hàng':region.r1===region.r2?'Hàng '+region.r1:'Các hàng '+region.r1+'–'+region.r2}</h3>
-    <div class="menu-items">
-      <button disabled={!!rowReason||working} on:click={()=>fire(changeRows('above'))}>Chèn hàng phía trên</button>
-      <button disabled={!!rowReason||working} on:click={()=>fire(changeRows('below'))}>Chèn hàng phía dưới</button>
-      <button disabled={!!rowReason||working} on:click={()=>fire(changeRows('delete'))}>Xóa hàng đã chọn</button>
-    </div>
-    {#if rowError}<p class="row-error" role="alert">{rowError}</p>
-    {:else if rowReason||working}<p role="status">{rowReason||status}</p>{/if}
   {:else if modal==='tab'&&menuSheet}
     <h3>Sheet {menuSheet.name}</h3>
     {#if !tabForm}
       <div class="menu-items">
-        {#each [['rename','Đổi tên…'],['clone','Nhân bản…'],['move','Di chuyển…'],['color','Đổi màu tab…'],['delete','Xóa sheet…']] as act}
+        {#each [['rename','Đổi tên'],['clone','Nhân bản'],['move','Di chuyển'],['color','Đổi màu tab'],['delete','Xóa sheet']] as act}
           <button disabled={working||!!tabReason} on:click={()=>selectTabForm(act[0])}>{act[1]}</button>
         {/each}
       </div>
@@ -791,21 +1080,6 @@
     {/if}
     {#if tabError||tabReason}<p class="row-error" role="alert">{tabError||tabReason}</p>
     {:else if working}<p role="status">Đang cập nhật sheet…</p>{/if}
-  {:else if modal==='tools'}
-    <h3>Công cụ Excel</h3>
-    <div class="menu-items">
-      <div class="toolrow">Căn ngang {#each [['Trái','left'],['Giữa','center'],['Phải','right']] as a}<button on:click={()=>format({align:a[1]})}>{a[0]}</button>{/each}</div>
-      <div class="toolrow">Căn dọc {#each [['Trên','top'],['Giữa','center'],['Dưới','bottom']] as a}<button on:click={()=>format({valign:a[1]})}>{a[0]}</button>{/each}</div>
-      <div class="toolrow"><label>Màu chữ <input type="color" value={selected.style?.color||'#000000'} on:change={e=>format({color:e.currentTarget.value})}></label>
-        <label>Màu nền <input type="color" value={selected.style?.fill||'#ffffff'} on:change={e=>format({fill:e.currentTarget.value})}></label></div>
-      <button on:click={()=>format({wrap:!selected.style?.wrap})}>Bật / tắt tự xuống dòng</button>
-      <button on:click={()=>{closeLookup();fire(resizeDim('cols'));}}>Chiều rộng cột…</button>
-      <button on:click={()=>{closeLookup();fire(resizeDim('rows'));}}>Chiều cao hàng…</button>
-      <button on:click={()=>{closeLookup();fire(fitRowHeights());}}>Khớp chiều cao các hàng đã chọn</button>
-      <button on:click={()=>{closeLookup();fire(fillDown());}}>Sao chép ô trên / điền xuống</button>
-      <button on:click={()=>{closeLookup();fire(undo());}} disabled={!canUndo}>Hoàn tác</button>
-      <button on:click={()=>{closeLookup();fire(redo());}} disabled={!canRedo}>Làm lại</button>
-    </div>
   {:else if modal==='find'||modal==='replace'}
     <div class="find-heading">
       <h3>{modal==='replace'?'Tìm và thay thế':'Tìm trong bảng Excel'}</h3>
@@ -822,7 +1096,7 @@
       <div class="find-actions"><button type="button" disabled={working||!query} on:click={()=>fire(searchRun('prev'))}>← Trước</button>
         <button class="find-primary" type="submit" disabled={working||!query}>Tìm tiếp →</button>
         {#if modal==='replace'}<button type="button" disabled={working||!query||info.readOnly} on:click={()=>fire(searchRun('one'))}>Thay ô này</button>
-          <button type="button" disabled={working||!query||info.readOnly} on:click={()=>fire(searchRun('all'))}>Thay tất cả…</button>{/if}
+          <button type="button" disabled={working||!query||info.readOnly} on:click={()=>fire(searchRun('all'))}>Thay tất cả</button>{/if}
       </div>
     </form>
     <p class="find-status" role="status" aria-live="polite">{working?'Đang xử lý…':findInfo||'Bỏ qua ô công thức. Nhấn Enter để tìm tiếp.'}</p>
@@ -840,7 +1114,7 @@
   .row-error{color:#91291a;max-width:42ch;white-space:normal}
   .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:#203246;background:#fbfcfd;font:13px system-ui,sans-serif}
   .pane-head,.formatbar,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid #dce3ea;background:#f8fafc;flex:none}
-  .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:26%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#365276}
+  .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#365276}
   button,input,select,textarea{font:inherit;color:inherit;box-sizing:border-box}
   button,select,.formatbar input,.formula input,.search{min-width:0;background:white;border:1px solid #cbd5de;border-radius:4px;padding:3px 7px;height:27px}
   button{cursor:pointer;white-space:nowrap}
@@ -848,12 +1122,26 @@
   button:disabled{opacity:.5;cursor:default}
   .group{display:flex;gap:1px}
   .formatbar{gap:3px;padding-block:4px;flex-wrap:wrap}.fontname{width:135px}.size{width:53px}
-  .bold{font-weight:bold}.italic{font-style:italic}.underline{text-decoration:underline}.formatbar .group button{min-width:24px}
+  .bold{font-weight:bold}.italic{font-style:italic}.underline{text-decoration:underline}.formatbar .group>button{min-width:24px}.formatbar .icon-btn{width:27px;padding:0}.aligns button,.icon-group>button{display:inline-flex;align-items:center;justify-content:center}
+  .row-menu{position:fixed;z-index:40;min-width:210px;max-width:260px;padding:4px;background:white;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 26px #1c283e29;display:grid;gap:2px}
+  .row-menu-head{font-size:11px;font-weight:600;color:#52667a;padding:4px 8px 3px}
+  .row-menu button{display:flex;align-items:center;gap:8px;height:28px;border:0;border-radius:5px;padding:0 8px;text-align:left;font-size:12.5px}
+  .row-menu button.danger:not(:disabled){color:#a1281d}.row-menu button.danger:hover:not(:disabled){background:#fdf1f0}
+  .row-menu hr{border:0;border-top:1px solid #e3eaef;margin:3px 2px}
+  .row-menu-note{margin:3px 6px 4px;font-size:11.5px;color:#5a6e7f;white-space:normal;line-height:1.35}.row-menu-note.err{color:#91291a}
+  .color-picker-wrap,.wrap-picker-wrap{position:relative}
+  .formatbar .wrap-trigger{gap:2px;padding:0 5px}
+  .formatbar .wrap-trigger .caret{font-size:10px;opacity:.75}
+  .wrap-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:25;display:grid;gap:2px;min-width:176px;padding:4px;background:white;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
+  .wrap-menu.align-right{left:auto;right:0}
+  .wrap-menu button{display:flex;align-items:center;gap:8px;height:28px;border:0;border-radius:5px;padding:0 8px;text-align:left;font-size:12.5px}
+  .wrap-menu button[aria-checked="true"]{background:#e6f0f7;font-weight:600}
+  .formatbar .color-tool{width:27px;padding:0}
   .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:#31557b}.formula input{flex:1}
   .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
-  .space{position:relative;user-select:none;touch-action:none}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
+  .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
   .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
-  .cell-value{display:block;flex:none;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
@@ -863,14 +1151,23 @@
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
+  .zoom-wrap{position:relative;flex:none;display:inline-flex;align-items:center}
+  .zoom-combo{display:inline-flex;align-items:center;height:27px;background:white;border:1px solid #cbd5de;border-radius:4px;overflow:hidden}
+  .zoom-combo:focus-within{outline:2px solid #2177a6;outline-offset:-1px}
+  .formatbar input.zoom-input{width:46px;height:25px;border:0;border-radius:0;padding:0 3px 0 5px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;background:transparent;outline:none}
+  .formatbar button.zoom-arrow{width:18px;min-width:18px;height:25px;padding:0;border:0;border-left:1px solid #e1e8ed;border-radius:0;font-size:10px}
+  .zoom-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:20;display:grid;min-width:82px;padding:4px;background:white;border:1px solid #bbcbd8;border-radius:6px;box-shadow:0 8px 24px #1c283e26}
+  .zoom-menu.align-right{left:auto;right:0}
+  .zoom-menu button{height:25px;border:0;text-align:right;font-size:12px;padding:2px 8px;font-variant-numeric:tabular-nums}
+  .zoom-menu button[aria-selected="true"]{background:#e6f0f7;font-weight:600}
   .counter{flex:none;font-size:11px}
-  .tab-tools{flex:none;font-size:11px}.tab-form{display:block}.tab-actions,.palette{display:flex;gap:6px;flex-wrap:wrap}
+  .tab-form{display:block}.tab-actions,.palette{display:flex;gap:6px;flex-wrap:wrap}
   .tab-actions{justify-content:flex-end;margin-top:12px}
   .palette button,.palette button:hover:not(:disabled){background:var(--swatch);height:29px;width:29px;border:1px solid #253a4f50}
   .palette button[aria-pressed="true"]{outline:2px solid #244768;outline-offset:1px}
   dialog{width:min(430px,90vw);box-sizing:border-box;padding:18px;border:1px solid #bbcbd8;border-radius:9px;color:#23364a;background:white;box-shadow:0 12px 55px #23364a33;font:13px system-ui,sans-serif}
   dialog::backdrop{background:#1c283e33}dialog h3{margin:0 0 13px;font-size:16px}.search{width:100%;margin:4px 0 10px}
-  .sheetlist{display:flex;flex-direction:column;max-height:45vh;overflow:auto}.sheetlist button{text-align:left;border:0}.toolrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0}
+  .sheetlist{display:flex;flex-direction:column;max-height:45vh;overflow:auto}.sheetlist button{text-align:left;border:0}
   .menu-items{display:grid;gap:4px}.menu-items>button{text-align:left}footer{display:flex;justify-content:flex-end;gap:6px;margin-top:15px}
   /* Override the global flex dialog form only for Find/Replace. */
   dialog.find-dialog{width:min(580px,92vw);max-width:92vw;max-height:90vh;overflow:auto;padding:22px 24px;border-radius:12px}
@@ -885,5 +1182,5 @@
   .find-status{min-height:38px;margin:14px 0 0;padding:10px 12px;background:#f0f5f6;border-radius:6px;color:#455f70;overflow-wrap:anywhere;font-size:12px}
   .find-dialog footer{background:transparent;padding:12px 0 0;border-color:#e2e8ed;margin-top:15px}.find-dialog footer button{min-width:88px;min-height:33px;border-radius:6px}
   @media(max-width:360px){dialog.find-dialog{padding:15px}.find-actions{grid-template-columns:1fr}}
-  @container (max-width:540px){.aligns{display:none}.fontname{width:88px}}
+  @container (max-width:540px){.fontname{width:88px}}
 </style>

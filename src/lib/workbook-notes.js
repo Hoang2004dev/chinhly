@@ -7,11 +7,11 @@ const threaded='http://schemas.microsoft.com/office/2017/10/relationships/thread
 const taskType='http://schemas.microsoft.com/office/2019/04/relationships/documenttask';
 const noteTypes=new Set([office+'comments',strict+'comments',threaded,taskType]);
 const elements=node=>node.children.filter(n=>n?.name);
-function unsupported(reason){throw Error('Chưa thể chèn/xóa hàng an toàn: '+reason+'.');}
-function moved(r,{start,count,action}){
-  if(r<start)return r;
-  if(action==='insert')return r+count;
-  return r>=start+count?r-count:null;
+function unsupported(reason,op){throw Error('Chưa thể chèn/xóa '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');}
+function moved(n,{start,count,action}){
+  if(n<start)return n;
+  if(action==='insert')return n+count;
+  return n>=start+count?n-count:null;
 }
 function noteRange(n,max){
   if(!/^\d+$/.test(n)||Number(n)>max)unsupported('tọa độ ghi chú không hợp lệ');
@@ -51,12 +51,12 @@ function moveRecords(doc,kind,op,refs){
   if(!group || (legacy&&elements(doc.root).some(n=>!['authors','commentList'].includes(local(n)))))unsupported('phần ghi chú có cấu trúc mở rộng');
   let changed=false;
   for(const item of elements(group)){
-    if(local(item)!==(legacy?'comment':'threadedComment')||!item.attrs.ref)unsupported('ghi chú có cấu trúc hoặc địa chỉ chưa hỗ trợ');
-    const [r,c]=pos(item.attrs.ref),newR=moved(r,op);
+    if(local(item)!==(legacy?'comment':'threadedComment')||!item.attrs.ref)unsupported('ghi chú có cấu trúc hoặc địa chỉ chưa hỗ trợ',op);
+    const [r,c]=pos(item.attrs.ref), old=op.axis==='col'?c:r, next=moved(old,op);
     refs.add(ref(r,c));
-    if(r===newR)continue;
+    if(old===next)continue;
     changed=true;
-    if(newR===null)remove(group,item);else item.attrs.ref=ref(newR,c);
+    if(next===null)remove(group,item);else item.attrs.ref=op.axis==='col'?ref(r,next):ref(next,c);
   }
   return {changed,empty:changed&&!elements(group).length};
 }
@@ -65,32 +65,35 @@ function moveShape(shape,op,refs){
   if(client?.attrs.ObjectType!=='Note'||kids(shape,'ClientData').length!==1||!row||!col||
     elements(shape).some(n=>!['fill','stroke','shadow','path','textbox','ClientData'].includes(local(n))))
     unsupported('sheet chứa hình vẽ hoặc điều khiển VML');
-  const r=noteRange(text(row),1048575)+1,c=noteRange(text(col),16383)+1, newR=moved(r,op);
-  if(!refs.has(ref(r,c)))unsupported('ô gắn ghi chú không khớp khung ghi chú VML');
-  if(newR===null)return 'remove';
-  if(newR!==r)row.children=[String(newR-1)];
+  const r=noteRange(text(row),1048575)+1,c=noteRange(text(col),16383)+1;
+  const colAxis=op.axis==='col', oldCoord=colAxis?c:r, nextCoord=moved(oldCoord,op);
+  if(!refs.has(ref(r,c)))unsupported('ô gắn ghi chú không khớp khung ghi chú VML',op);
+  if(nextCoord===null)return 'remove';
+  if(nextCoord!==oldCoord)(colAxis?col:row).children=[String(nextCoord-1)];
   const anchor=one(client,'Anchor');
-  if(!anchor)return newR!==r;
+  if(!anchor)return nextCoord!==oldCoord;
   const old=text(anchor).trim().split(/\s*,\s*/);
-  if(old.length!==8)unsupported('khung ghi chú có tọa độ chưa hỗ trợ');
+  if(old.length!==8)unsupported('khung ghi chú có tọa độ chưa hỗ trợ',op);
   const a=old.map((v,i)=>noteRange(v,[16383,65535,1048575,65535][i%4]));
   if(!one(client,'MoveWithCells')||!one(client,'SizeWithCells'))
-    unsupported('khung ghi chú có chế độ cố định vị trí hoặc kích thước');
+    unsupported('khung ghi chú có chế độ cố định vị trí hoặc kích thước',op);
   let changed=false;
-  for(const i of [2,6]){
+  const limit=colAxis?16383:1048575;
+  for(const i of (colAxis?[0,4]:[2,6])){
     const mapped=moved(a[i]+1,op);
     if(mapped!==a[i]+1){
       a[i]=(mapped??op.start)-1;
       if(mapped===null)a[i+1]=0;
-      if(a[i]>1048575)unsupported('khung ghi chú vượt số dòng tối đa');
+      if(a[i]>limit)unsupported('khung ghi chú vượt số '+(colAxis?'cột':'dòng')+' tối đa',op);
       changed=true;
     }
   }
   if(changed){
     if(a[2]===a[6]&&a[7]<=a[3])a[7]=a[3]+1;
+    if(a[0]===a[4]&&a[5]<=a[1])a[5]=a[1]+1;
     anchor.children=[a.join(', ')];
   }
-  return changed||newR!==r;
+  return changed||nextCoord!==oldCoord;
 }
 
 // Overlay only the parts whose bytes change. All overlays participate in the

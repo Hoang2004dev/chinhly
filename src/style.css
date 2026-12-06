@@ -3,10 +3,10 @@
 button,input,select,textarea{font:inherit;color:inherit}button,select,input:not([type=color]),textarea{background:#fff;border:1px solid #c1cdd5;border-radius:4px}
 button{padding:3px 9px;cursor:pointer;white-space:nowrap}button:hover:enabled{background:#edf5fa;border-color:#8facbf}button:active:enabled{background:#deedf6}
 button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid #2177a6;outline-offset:1px}input,select{padding:3px 4px}
-.global{min-height:40px;display:flex;align-items:center;background:#f1f5f7;border-bottom:1px solid #cbd6dd;gap:5px;padding:5px 7px;flex-wrap:wrap;z-index:5}
+.global{position:relative;min-height:40px;display:flex;align-items:center;background:#f1f5f7;border-bottom:1px solid #cbd6dd;gap:5px;padding:5px 7px;flex-wrap:wrap;z-index:50}
 .global .open{font-weight:600;color:#234e6b}.global i{border-left:1px solid #c9d3d9;height:21px;margin:0 3px}
 .global label{display:flex;gap:4px;align-items:center;color:#43596a}.global input{width:54px}.options{position:relative;margin-left:auto}
-.menulist{position:absolute;right:0;top:calc(100% + 4px);display:grid;width:235px;max-height:76vh;overflow:auto;padding:4px;border:1px solid #b7c6d1;border-radius:6px;background:white;box-shadow:0 5px 24px #18394b23}
+.menulist{position:absolute;right:0;top:calc(100% + 4px);z-index:60;display:grid;width:235px;max-height:76vh;overflow:auto;padding:4px;border:1px solid #b7c6d1;border-radius:6px;background:white;box-shadow:0 5px 24px #18394b23}
 .menulist button{text-align:left;border:0;display:flex;justify-content:space-between;padding:5px 8px}kbd{font:11px system-ui;color:#647986}hr{border:0;border-top:1px solid #dce5e9;width:100%;margin:3px 0}
 .panes{display:grid;grid-template-rows:minmax(0,1fr);flex:1;min-height:0;min-width:0}
 .excel-slot,.pdf-slot{grid-row:1;min-width:0;min-height:0;overflow:hidden}.splitter{grid-column:2;grid-row:1;background:#d1dce3;cursor:col-resize;touch-action:none}.splitter:hover,.splitter:focus-visible{background:#82aac3}
