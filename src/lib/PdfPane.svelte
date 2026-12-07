@@ -10,17 +10,22 @@
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';
   import ColumnPicker from './pdf/ColumnPicker.svelte';
+  import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import { shouldAlignRight } from './ui/popover.js';
-  import { defaultPdfPages } from './keys.js';
+  import { defaultKeys } from './keys.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   export let scrollStep=160, paneActive=true;
-  export let pageKeys=defaultPdfPages;
+  export let pageKeys=defaultKeys;
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
   export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
+  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{};
+  let fileTabs;
+  export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
   function toggleSettings(e){
@@ -273,7 +278,7 @@
         onopen={()=>{settingsOpen=false;colorMenu=false;zoomMenu=false;}}
         onchange={onoverlaychange}
       />
-      <label title="Hàng Excel tương ứng với trang 1 PDF"><span>Từ hàng</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
+      <label title={'Hàng Excel tương ứng với trang 1 PDF (Giảm 1: '+(pageKeys.overlayRowDec||defaultKeys.overlayRowDec).replace('Mod','Ctrl')+' · Tăng 1: '+(pageKeys.overlayRowInc||defaultKeys.overlayRowInc).replace('Mod','Ctrl')+')'}><span>Từ hàng</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
     </div>
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
       <div class="color-picker-wrap">
@@ -340,7 +345,17 @@
         {/each}
       </div>
     {:else}
-      <div class="empty"><b>PDF</b><p>Mở bản scan để đối chiếu</p><small>Chọn “Mở PDF” trên thanh công cụ</small></div>
+      <div class="empty">
+        <b>PDF</b>
+        {#if folderEntries.length}
+          <p>Đã liệt kê {folderEntries.length} file PDF trong “{folderName}”</p>
+          <small>Chọn một tab PDF ở thanh dưới để tải và đối chiếu</small>
+        {:else}
+          <p>Mở bản scan để đối chiếu</p>
+          <small>Chọn “Mở PDF” trên thanh công cụ hoặc mở cả thư mục PDF</small>
+          <button type="button" class="empty-folder-cta" disabled={overlayBusy} on:click={onopenfolder}>Chọn thư mục PDF</button>
+        {/if}
+      </div>
     {/if}
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
@@ -350,13 +365,27 @@
   {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}
   </div>
-  <footer class="pdf-foot" aria-label="Phân trang PDF" inert={!!editTarget||overlayBusy}>
-    <button aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage<=1} on:click={()=>goPage(currentPage-1)}>‹</button>
-    <input aria-label="Đi đến trang PDF" type="text" inputmode="numeric" bind:value={pageInput}
-      on:focus={()=>pageTyping=true} on:blur={()=>{if(pageTyping){goPage(pageInput);pageTyping=false}}}
-      on:keydown={e=>{if(e.key==='Enter'){goPage(pageInput);e.currentTarget.blur()}}} disabled={!pdf}/>
-    <span>/ {pdf?.numPages||0}</span>
-    <button aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage>=pdf.numPages} on:click={()=>goPage(currentPage+1)}>›</button>
+  <footer class="pdf-foot" aria-label="Phân trang và danh sách PDF" inert={!!editTarget||overlayBusy}>
+    <div class="pdf-pager">
+      <button aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage<=1} on:click={()=>goPage(currentPage-1)}>‹</button>
+      <input aria-label="Đi đến trang PDF" type="text" inputmode="numeric" bind:value={pageInput}
+        on:focus={()=>pageTyping=true} on:blur={()=>{if(pageTyping){goPage(pageInput);pageTyping=false}}}
+        on:keydown={e=>{if(e.key==='Enter'){goPage(pageInput);e.currentTarget.blur()}}} disabled={!pdf}/>
+      <span>/ {pdf?.numPages||0}</span>
+      <button aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage>=pdf.numPages} on:click={()=>goPage(currentPage+1)}>›</button>
+    </div>
+    <i class="foot-sep" aria-hidden="true"></i>
+    <PdfFileTabs
+      bind:this={fileTabs}
+      {folderName}
+      entries={folderEntries}
+      activeId={activeFolderEntryId}
+      loadingId={loadingEntryId}
+      disabled={overlayBusy}
+      {onopenfolder}
+      onrefresh={onrefreshfolder}
+      onselect={onselectentry}
+    />
   </footer>
 </section>
 <style>
@@ -365,12 +394,17 @@ header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;paddi
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
-.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 8px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
-.pdf-foot input{width:4em;text-align:center}.pdf-foot span{white-space:nowrap;font-variant-numeric:tabular-nums}
+.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
+.pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
+.pdf-pager button{height:26px;width:22px;padding:0}
+.pdf-pager input{width:3.4em;height:26px;text-align:center;box-sizing:border-box}
+.pdf-pager span{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:#4a6070}
+.foot-sep{display:block;width:1px;height:20px;background:#cfd8dd;flex:none}
 .pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#eef1f3}.pdf-stage.overlay-active{background:#fff}
 .viewport{overflow-anchor:none;overflow:auto;flex:1;min-height:0;position:relative;overscroll-behavior:contain;scrollbar-gutter:stable}
 .surface{position:relative;margin:0 auto}.paper{position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
 .empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
+.empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}
 aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
 .overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:#f8fafc;border-bottom:1px solid #dce3ea;flex:none}
 .bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:#f2f6f9;border:1px solid #dde5ec;border-radius:5px}

@@ -1,0 +1,48 @@
+/** Strip trailing `.pdf` (case-insensitive) for compact tab labels. */
+export function stripPdfExt(name) {
+  const raw = String(name || '');
+  const stripped = raw.replace(/\.pdf$/i, '');
+  return stripped || raw;
+}
+
+/** Format byte size into a compact label for tooltips and picker rows. */
+export function formatPdfSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function foldSearch(text) {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase();
+}
+
+/** Filter PDF folder entries case- and accent-insensitively (multi-word). */
+export function matchPdfEntries(entries, query) {
+  const list = Array.isArray(entries) ? entries : [];
+  const q = foldSearch(query).trim();
+  if (!q) return list;
+  const terms = q.split(/\s+/).filter(Boolean);
+  return list.filter((entry) => {
+    const hay = foldSearch(entry?.name);
+    return terms.every((t) => hay.includes(t));
+  });
+}
+
+/** Pick previous/next entry relative to the currently active entry. */
+export function stepPdfEntry(entries, activeEntryId, delta) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const idx = entries.findIndex((e) => e.id === activeEntryId);
+  if (idx < 0) {
+    return delta >= 0 ? entries[0] : entries[entries.length - 1];
+  }
+  const next = idx + (delta >= 0 ? 1 : -1);
+  if (next < 0 || next >= entries.length) return null;
+  return entries[next];
+}
