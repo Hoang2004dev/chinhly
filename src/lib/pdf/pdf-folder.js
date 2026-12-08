@@ -23,16 +23,39 @@ function foldSearch(text) {
     .toLowerCase();
 }
 
-/** Filter PDF folder entries case- and accent-insensitively (multi-word). */
+/** Filter PDF folder entries case- and accent-insensitively (multi-word), ranking exact stem matches first. */
 export function matchPdfEntries(entries, query) {
   const list = Array.isArray(entries) ? entries : [];
   const q = foldSearch(query).trim();
   if (!q) return list;
   const terms = q.split(/\s+/).filter(Boolean);
-  return list.filter((entry) => {
+  const matched = list.filter((entry) => {
     const hay = foldSearch(entry?.name);
     return terms.every((t) => hay.includes(t));
   });
+  const normQ = stripPdfExt(q).replace(/\s+/g, ' ');
+  return matched.sort((a, b) => {
+    const sa = foldSearch(stripPdfExt(a?.name)).trim().replace(/\s+/g, ' ');
+    const sb = foldSearch(stripPdfExt(b?.name)).trim().replace(/\s+/g, ' ');
+    const aExact = Number(sa === normQ);
+    const bExact = Number(sb === normQ);
+    if (aExact !== bExact) return bExact - aExact;
+    const aStarts = Number(sa.startsWith(normQ));
+    const bStarts = Number(sb.startsWith(normQ));
+    return bStarts - aStarts;
+  });
+}
+
+/** Find a PDF entry in the folder whose filename stem matches the active sheet name. */
+export function findMatchingPdfEntry(entries, sheetName) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const target = foldSearch(String(sheetName || '').trim()).replace(/\s+/g, ' ');
+  if (!target) return null;
+  return (
+    entries.find(
+      (entry) => foldSearch(stripPdfExt(entry?.name)).trim().replace(/\s+/g, ' ') === target
+    ) || null
+  );
 }
 
 /** Pick previous/next entry relative to the currently active entry. */

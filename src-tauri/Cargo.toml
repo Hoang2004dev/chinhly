@@ -30,6 +30,10 @@ quick-xml = "0.38"
 roxmltree = "0.20"
 fs2 = "0.4"
 same-file = "1"
+base64 = "0.22"
+native-tls = "0.2"
+rsa = { version = "0.9", features = ["sha2"] }
+ureq = { version = "2.10", default-features = false, features = ["json", "native-tls"] }
 
 
 [profile.release]

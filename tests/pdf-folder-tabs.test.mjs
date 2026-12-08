@@ -5,6 +5,7 @@ import {
   stripPdfExt,
   formatPdfSize,
   matchPdfEntries,
+  findMatchingPdfEntry,
   stepPdfEntry
 } from '../src/lib/pdf/pdf-folder.js';
 
@@ -64,14 +65,32 @@ test('stepPdfEntry navigates prev/next and handles unselected state', () => {
   assert.equal(stepPdfEntry(entries, 'c', -1)?.id, 'b');
 });
 
+test('matchPdfEntries ranks exact stem match first and findMatchingPdfEntry matches sheet names', () => {
+  const entries = [
+    { id: '10', name: '1-10.pdf', size: 100 },
+    { id: '11', name: '11-1.pdf', size: 100 },
+    { id: '1', name: '1-1.pdf', size: 100 },
+    { id: '2', name: 'Hồ sơ 05.PDF', size: 200 }
+  ];
+  assert.deepEqual(
+    matchPdfEntries(entries, '1-1').map((e) => e.id),
+    ['1', '10', '11']
+  );
+  assert.equal(findMatchingPdfEntry(entries, '1-1')?.id, '1');
+  assert.equal(findMatchingPdfEntry(entries, '  ho so  05 ')?.id, '2');
+  assert.equal(findMatchingPdfEntry(entries, '9-99'), null);
+});
+
 test('PDF folder IPC keeps paths isolated in Rust and lazy-opens individual entries', () => {
   const filesJs = read('src/lib/files.js');
   const rustDesktop = read('src-tauri/src/desktop.rs');
   assert.match(filesJs, /invoke\('select_pdf_folder'/);
   assert.match(filesJs, /invoke\('refresh_pdf_folder'/);
+  assert.match(filesJs, /invoke\('open_pdf_parent_folder'/);
   assert.match(filesJs, /invoke\('open_pdf_entry'/);
   assert.match(rustDesktop, /fn select_pdf_folder/);
   assert.match(rustDesktop, /fn refresh_pdf_folder/);
+  assert.match(rustDesktop, /fn open_pdf_parent_folder/);
   assert.match(rustDesktop, /fn open_pdf_entry/);
   assert.match(rustDesktop, /scan_pdf_folder/);
 });

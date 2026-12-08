@@ -22,8 +22,8 @@
   export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
-  export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
-  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{};
+  export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='', syncPdfWithSheet=false;
+  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, onsynctoggle=()=>{};
   let fileTabs;
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
@@ -382,9 +382,12 @@
       activeId={activeFolderEntryId}
       loadingId={loadingEntryId}
       disabled={overlayBusy}
+      syncWithSheet={syncPdfWithSheet}
+      fileKeys={pageKeys}
       {onopenfolder}
       onrefresh={onrefreshfolder}
       onselect={onselectentry}
+      {onsynctoggle}
     />
   </footer>
 </section>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chord,defaultScroll,defaultPdfPages,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
+import {chord,defaultScroll,defaultPdfPages,defaultPdfFiles,defaultOverlayRow,defaultGridNav,defaultKeys,normalizeKeymap,normalizeGridNav,gridNavDirection,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
 
 const event=(key,extra={})=>({key,altKey:true,...extra});
 
@@ -152,4 +152,32 @@ test('overlay firstRow step shortcuts support defaults, custom keys and pane vis
   const migrated=normalizeKeymap({...defaultScroll,...defaultPdfPages,pdfNext:'Alt+9'});
   assert.equal(migrated.pdfNext,'Alt+9');
   assert.equal(new Set(Object.values(migrated)).size,Object.keys(defaultKeys).length);
+});
+
+test('PDF folder file-switch shortcuts work across panes even before a PDF is loaded',()=>{
+  assert.deepEqual(defaultPdfFiles,{pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown'});
+  assert.equal(shortcutAction(event('PageUp',{shiftKey:true}),defaultKeys,{pdfLoaded:false,protectedFocus:true}),'pdfFilePrev');
+  assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys,{pdfLoaded:false,protectedFocus:true}),'pdfFileNext');
+  assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys,{pdfVisible:false}),'');
+  const custom=normalizeKeymap({...defaultKeys,pdfFilePrev:'F9',pdfFileNext:'F10'});
+  assert.equal(shortcutAction(event('F9',{altKey:false}),custom,{protectedFocus:true}),'pdfFilePrev');
+  assert.equal(shortcutAction(event('F10',{altKey:false}),custom,{protectedFocus:true}),'pdfFileNext');
+});
+
+test('grid cell navigation keys default to W/S/A/D, support custom remapping and disabling',()=>{
+  assert.deepEqual(defaultGridNav,{cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'});
+  assert.deepEqual(normalizeGridNav(null),defaultGridNav);
+  assert.deepEqual(gridNavDirection({key:'w'},defaultGridNav),{delta:[-1,0],extend:false});
+  assert.deepEqual(gridNavDirection({key:'s',shiftKey:true},defaultGridNav),{delta:[1,0],extend:true});
+  assert.equal(gridNavDirection({key:'s',ctrlKey:true},defaultGridNav),null);
+  assert.equal(gridNavDirection({key:'a',ctrlKey:true},defaultGridNav),null);
+  assert.equal(gridNavDirection({key:'d',ctrlKey:true},defaultGridNav),null);
+  const disabled=normalizeGridNav({cellUp:'',cellDown:'',cellLeft:'',cellRight:''});
+  assert.deepEqual(disabled,{cellUp:'',cellDown:'',cellLeft:'',cellRight:''});
+  assert.equal(gridNavDirection({key:'w'},disabled),null);
+  const ijkl=normalizeGridNav({cellUp:'I',cellDown:'K',cellLeft:'J',cellRight:'L'});
+  assert.deepEqual(gridNavDirection({key:'j'},ijkl),{delta:[0,-1],extend:false});
+  assert.equal(gridNavDirection({key:'a'},ijkl),null);
+  const altNav=normalizeGridNav({cellUp:'Alt+I',cellDown:'Alt+K',cellLeft:'Alt+J',cellRight:'Alt+L'});
+  assert.deepEqual(gridNavDirection({key:'l',altKey:true},altNav),{delta:[0,1],extend:false});
 });

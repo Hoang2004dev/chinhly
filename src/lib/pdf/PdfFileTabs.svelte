@@ -7,9 +7,14 @@
   export let activeId = '';
   export let loadingId = '';
   export let disabled = false;
+  export let syncWithSheet = false;
+  export let fileKeys = { pdfFilePrev: 'Alt+Shift+PageUp', pdfFileNext: 'Alt+Shift+PageDown' };
   export let onopenfolder = () => {};
   export let onrefresh = () => {};
   export let onselect = () => {};
+  export let onsynctoggle = () => {};
+
+  const fmtKey = (k) => String(k || '').replace('Mod', 'Ctrl');
 
   let strip;
   let lastReveal = '';
@@ -144,10 +149,23 @@
       type="button"
       class="counter-btn"
       disabled={disabled || !entries.length}
-      title={'Thư mục “' + folderName + '” · Nhấp để tìm nhanh trong ' + entries.length + ' file PDF'}
+      title={'Thư mục “' + folderName + '” · Tìm nhanh trong ' + entries.length + ' file PDF (Ctrl+Shift+G)'}
       on:click={openFinder}
     >
-      {entries.length} PDF
+      {activeIndex >= 0 ? `${activeIndex + 1}/` : ''}{entries.length} PDF
+    </button>
+    <button
+      type="button"
+      class="sync-btn"
+      class:sync-on={syncWithSheet}
+      aria-pressed={syncWithSheet}
+      disabled={disabled || !entries.length}
+      title={syncWithSheet
+        ? 'Đang tự động chuyển sang file PDF cùng tên khi đổi tab Excel / Google Sheets (nhấp để tắt)'
+        : 'Tự động chuyển sang file PDF cùng tên khi đổi tab Excel / Google Sheets'}
+      on:click={onsynctoggle}
+    >
+      Theo sheet
     </button>
     <button
       type="button"
@@ -166,7 +184,7 @@
       type="button"
       class="nav-btn"
       aria-label="File PDF trước"
-      title="File PDF trước trong thư mục"
+      title={'File PDF trước trong thư mục (' + fmtKey(fileKeys.pdfFilePrev) + ')'}
       disabled={disabled || !entries.length || activeIndex === 0}
       on:click={() => step(-1)}
     >‹</button>
@@ -211,7 +229,7 @@
       type="button"
       class="nav-btn"
       aria-label="File PDF sau"
-      title="File PDF sau trong thư mục"
+      title={'File PDF sau trong thư mục (' + fmtKey(fileKeys.pdfFileNext) + ')'}
       disabled={disabled || !entries.length || (activeIndex >= 0 && activeIndex >= entries.length - 1)}
       on:click={() => step(1)}
     >›</button>
@@ -284,6 +302,7 @@
   .folder-btn,
   .icon-btn,
   .counter-btn,
+  .sync-btn,
   .nav-btn {
     flex: none;
     height: 26px;
@@ -312,6 +331,17 @@
     color: #24577c;
     font-variant-numeric: tabular-nums;
   }
+  .sync-btn {
+    font-size: 11px;
+    color: #466070;
+    padding: 0 7px;
+  }
+  .sync-btn.sync-on {
+    background: #dff0e6;
+    border-color: #7eb297;
+    color: #1c5a44;
+    font-weight: 600;
+  }
   .folder-btn.pick-empty {
     color: #24577c;
     padding: 0 9px;
@@ -319,6 +349,7 @@
   .folder-btn:hover:enabled,
   .icon-btn:hover:enabled,
   .counter-btn:hover:enabled,
+  .sync-btn:hover:enabled,
   .nav-btn:hover:enabled {
     background: #e6f0f7;
     border-color: #8aa8bf;

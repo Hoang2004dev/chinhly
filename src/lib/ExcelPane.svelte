@@ -7,6 +7,7 @@
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
+  import { defaultGridNav, gridNavDirection } from './keys.js';
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
@@ -16,7 +17,7 @@
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, navKeys = defaultGridNav, onstate = () => {}, onoverlay = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
@@ -34,7 +35,7 @@
   let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
-  const tabPalette=[['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
+  const tabPalette=[['Đen','#000000'],['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
   $: tabReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
@@ -202,6 +203,50 @@
     await syncDraft();await tail;
     if(editMode)throw Error('Cần nhận hoặc hủy nội dung ô đang sửa trước khi lưu.');
     frozen=true;try{return await book.exportBytes(sheetId);}catch(e){frozen=false;throw e;}
+  }
+  export async function saveRemote(){
+    if(!book||frozen||typeof book.saveRemote!=='function')throw Error('Bảng tính hiện tại không hỗ trợ lưu trực tuyến.');
+    await syncDraft();await tail;
+    if(editMode)throw Error('Cần nhận hoặc hủy nội dung ô đang sửa trước khi lưu.');
+    frozen=true;
+    try{
+      const result=await book.saveRemote();
+      state(await book.markSaved(false));
+      status='Đã lưu lên Google Sheets: '+fileName;
+      return result;
+    }finally{frozen=false;}
+  }
+  export async function exportSheetsForPush(mode='active',overrideName=''){
+    if(!book||frozen)throw Error('Chưa có bảng tính nào đang mở để đẩy lên Google Sheets.');
+    await syncDraft();await tail;
+    if(editMode)throw Error('Cần nhận hoặc hủy nội dung ô đang sửa trước khi đẩy.');
+    const targets=mode==='all'?info.sheets:info.sheets.filter(s=>s.id===sheetId);
+    if(!targets.length)throw Error('Không tìm thấy sheet để đẩy.');
+    const out=[];
+    for(const s of targets){
+      const sh=s.id===sheetId&&model?model:await book.sheet(s.id);
+      const tabName=mode==='active'&&String(overrideName||'').trim()?String(overrideName).trim():sh.name;
+      out.push({
+        name:tabName,
+        color:sh.color||s.color||'',
+        maxRow:Math.max(1,sh.maxRow||1),
+        maxCol:Math.max(1,sh.maxCol||1),
+        cells:structuredClone(sh.cells||{}),
+        widths:{...(sh.widths||{})},
+        heights:{...(sh.heights||{})},
+        merges:structuredClone(sh.merges||[])
+      });
+    }
+    return out;
+  }
+  export function getActiveGid(){
+    if(!book||book.kind!=='google')return null;
+    if(typeof sheetId==='string'&&sheetId.startsWith('gid:')){
+      const n=Number(sheetId.slice(4));
+      if(Number.isInteger(n))return n;
+    }
+    const found=book.sheets?.find?.(s=>s.id===sheetId);
+    return Number.isInteger(found?.gid)?found.gid:null;
   }
   export async function markSaved(keepHistory=false,name=fileName){state(await book.markSaved(keepHistory));fileName=name;status='Đã lưu '+fileName;}
   export function finishExport(){frozen=false;}
@@ -414,19 +459,21 @@
   }
   function gridKey(e){
     if(e.target!==port||!model||editMode||e.isComposing||frozen)return;
-    const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase(),dir={arrowup:[-1,0],w:[-1,0],arrowdown:[1,0],s:[1,0],arrowleft:[0,-1],a:[0,-1],arrowright:[0,1],d:[0,1]};
+    const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase(),arrows={arrowup:[-1,0],arrowdown:[1,0],arrowleft:[0,-1],arrowright:[0,1]};
+    const nav=gridNavDirection(e,navKeys);
+    if(nav){e.preventDefault();move(...nav.delta,nav.extend);return;}
     if(e.altKey)return;
     if(mod&&k==='a'){e.preventDefault();selectAll();return;}
     if(mod&&!e.shiftKey&&k===' '){e.preventDefault();selectColumn(cell.c);return;}
     if(!mod&&e.shiftKey&&k===' '){e.preventDefault();selectRow(cell.r);return;}
     if(selectionMode==='rows'&&!mod&&e.shiftKey&&['arrowup','arrowdown'].includes(k)){
-      e.preventDefault();selectRow(clamp(cell.r+dir[k][0],1,nr),true);reveal(cell);return;
+      e.preventDefault();selectRow(clamp(cell.r+arrows[k][0],1,nr),true);reveal(cell);return;
     }
     if(selectionMode==='columns'&&!mod&&e.shiftKey&&['arrowleft','arrowright'].includes(k)){
-      e.preventDefault();selectColumn(clamp(cell.c+dir[k][1],1,nc),true);
+      e.preventDefault();selectColumn(clamp(cell.c+arrows[k][1],1,nc),true);
       revealColumn(cell.c);return;
     }
-    if(!mod&&dir[k]){e.preventDefault();move(...dir[k],e.shiftKey);return;}
+    if(!mod&&arrows[k]){e.preventDefault();move(...arrows[k],e.shiftKey);return;}
     if(mod&&['pageup','pagedown'].includes(k)){e.preventDefault();const idx=info.sheets.findIndex(s=>s.id===sheetId);changeSheet(info.sheets[clamp(idx+(k==='pagedown'?1:-1),0,info.sheets.length-1)].id);return;}
     if(mod&&['z','y','b','i','u','d'].includes(k)){e.preventDefault();if(k==='z'||k==='y')fire(history(k==='y'||e.shiftKey));
       else if(k==='d')fire(fillDown());else {const prop={b:'bold',i:'italic',u:'underline'}[k];format({[prop]:!selected.style?.[prop]});}return;}

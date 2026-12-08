@@ -1,12 +1,16 @@
+use crate::google_sheets::{
+    self, GoogleAuthState, GooglePushResult, GoogleRegistry, GoogleSaveResult, GoogleSheetGrid,
+    GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
+};
 use crate::pdf_folder::scan_pdf_folder;
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
-use crate::recent_files::{DocumentKind as Kind, RecentStore};
+use crate::recent_files::{ActiveTableKind, DocumentKind as Kind, RecentGoogleSheet, RecentStore};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
@@ -72,6 +76,7 @@ struct Saved {
 #[serde(rename_all = "camelCase")]
 struct Restored {
     excel: Option<Selected>,
+    google_sheet: Option<RecentGoogleSheet>,
     pdf: Option<Selected>,
     pdf_folder: Option<PdfFolder>,
     warnings: Vec<String>,
@@ -304,6 +309,30 @@ async fn refresh_pdf_folder(
     Ok(Some(folder))
 }
 #[tauri::command]
+async fn open_pdf_parent_folder(
+    active_pdf_id: String,
+    sessions: Sessions<'_>,
+    folder_reg: FolderSessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<PdfFolder>> {
+    let Some(active_path) = active_pdf_path(Some(active_pdf_id), &sessions) else {
+        return Ok(None);
+    };
+    let Some(parent) = active_path.parent().map(Path::to_path_buf) else {
+        return Ok(None);
+    };
+    let (canonical_dir, folder) =
+        load_pdf_folder(parent, Some(active_path), &folder_reg).await?;
+    let store = recent.inner().clone();
+    let _ = blocking(move || {
+        store
+            .remember_pdf_folder(&canonical_dir)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    Ok(Some(folder))
+}
+#[tauri::command]
 async fn open_pdf_entry(
     entry_id: String,
     folder_reg: FolderSessions<'_>,
@@ -329,7 +358,13 @@ async fn restore_documents(
     let saved = blocking(move || store.read().map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))).await?;
     let mut result = Restored::default();
     let mut restored_pdf_path = None;
-    for (kind, path) in [(Kind::Excel, saved.excel), (Kind::Pdf, saved.pdf)] {
+    let excel_to_restore = if saved.active_table == ActiveTableKind::Google {
+        result.google_sheet = saved.google_sheet;
+        None
+    } else {
+        saved.excel
+    };
+    for (kind, path) in [(Kind::Excel, excel_to_restore), (Kind::Pdf, saved.pdf)] {
         let Some(path) = path else { continue };
         let name = label(&path);
         match blocking(move || open(path, kind)).await {
@@ -482,10 +517,236 @@ async fn save_excel(
     .await
 }
 
+#[tauri::command]
+async fn gsheet_auth_status(
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<ServiceAccountStatus> {
+    let store = recent.inner().clone();
+    blocking(move || Ok(google_sheets::auth_status(&store))).await
+}
+
+#[tauri::command]
+async fn gsheet_select_service_account(
+    window: WebviewWindow,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+) -> Res<Option<ServiceAccountStatus>> {
+    let picked = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Chọn tệp khóa Google Service Account (.json)")
+        .add_filter("Service Account JSON", &["json"])
+        .pick_file()
+        .await;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.path().to_path_buf();
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    blocking(move || google_sheets::set_service_account_file(&path, &store, &auth_state).map(Some)).await
+}
+
+#[tauri::command]
+async fn gsheet_recent_list(
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Vec<RecentGoogleSheet>> {
+    let store = recent.inner().clone();
+    blocking(move || {
+        store
+            .read()
+            .map(|r| r.recent_google_sheets)
+            .map_err(|e| format!("Không đọc được danh sách Google Sheets gần đây: {e}"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_open(
+    url_or_id: String,
+    gid: Option<i64>,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleWorkbookInfo> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::open_spreadsheet(&url_or_id, gid, true, &store, &auth_state, &reg)).await
+}
+
+#[tauri::command]
+async fn gsheet_reopen(
+    session_id: String,
+    active_gid: Option<i64>,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleWorkbookInfo> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::reopen_session(&session_id, active_gid, &store, &auth_state, &reg)).await
+}
+
+#[tauri::command]
+fn gsheet_close(session_id: String, gsheets: State<'_, Arc<GoogleRegistry>>) -> Res<()> {
+    google_sheets::close_session(&session_id, gsheets.inner());
+    Ok(())
+}
+
+#[tauri::command]
+async fn gsheet_remember_tab(
+    spreadsheet_id: String,
+    gid: i64,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<()> {
+    let store = recent.inner().clone();
+    blocking(move || {
+        store
+            .remember_google_tab(&spreadsheet_id, gid)
+            .map_err(|e| format!("Không lưu được tab hiện tại: {e}"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_read_sheet(
+    session_id: String,
+    gid: i64,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleSheetGrid> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::read_sheet_grid(&session_id, gid, &store, &auth_state, &reg)).await
+}
+
+#[tauri::command]
+async fn gsheet_save(
+    session_id: String,
+    ops: Vec<GoogleSyncOp>,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleSaveResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::save_sync_ops(&session_id, ops, &store, &auth_state, &reg)).await
+}
+
+#[tauri::command]
+async fn gsheet_push_sheets(
+    target_url_or_id: String,
+    sheets: Vec<PushSheetPayload>,
+    overwrite: bool,
+    catalog_format: bool,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+) -> Res<GooglePushResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    blocking(move || {
+        google_sheets::push_sheets_to_google(
+            &target_url_or_id,
+            sheets,
+            overwrite,
+            catalog_format,
+            &store,
+            &auth_state,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_save_copy(
+    window: WebviewWindow,
+    request: Request<'_>,
+) -> Res<Option<Saved>> {
+    let raw_suggested = request
+        .headers()
+        .get("x-suggested-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("google_sheets");
+    let suggested = google_sheets::decode_uri_component(raw_suggested);
+    let clean_stem: String = suggested
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file_name = format!(
+        "{}_ban_sao.xlsx",
+        if clean_stem.trim().is_empty() {
+            "google_sheets"
+        } else {
+            clean_stem.trim()
+        }
+    );
+    let InvokeBody::Raw(raw) = request.body() else {
+        return Err("Thiếu dữ liệu Excel nhị phân.".into());
+    };
+    if raw.is_empty() || raw.len() as u64 > MAX_BOOK {
+        return Err("Kích thước workbook không hợp lệ (tối đa 256 MiB).".into());
+    }
+    let chosen = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Lưu bản sao Excel từ Google Sheets")
+        .set_file_name(file_name)
+        .add_filter("Excel", &["xlsx"])
+        .save_file()
+        .await;
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let mut target = chosen.path().to_path_buf();
+    if target.extension().is_none() {
+        target.set_extension("xlsx");
+    }
+    let bytes = raw.to_vec();
+    blocking(move || {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+            .map_err(|e| format!("Gói XLSX xuất ra không hợp lệ: {e}"))?;
+        for req_entry in ["[Content_Types].xml", "xl/workbook.xml"] {
+            archive
+                .by_name(req_entry)
+                .map_err(|_| format!("Gói XLSX thiếu thành phần bắt buộc: {req_entry}"))?;
+        }
+        let parent = target
+            .parent()
+            .ok_or("Thư mục lưu bản sao không hợp lệ.")?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| format!("Không tạo được tệp tạm: {e}"))?;
+        staged.write_all(&bytes).map_err(|e| e.to_string())?;
+        staged.flush().map_err(|e| e.to_string())?;
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|e| e.to_string())?;
+        staged
+            .persist(&target)
+            .map_err(|e| format!("Không lưu được bản sao: {}", e.error))?;
+        Ok(Some(Saved {
+            name: label(&target),
+            backup: None,
+        }))
+    })
+    .await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
         .manage(PdfFolderRegistry::default())
+        .manage(Arc::new(GoogleAuthState::default()))
+        .manage(Arc::new(GoogleRegistry::default()))
         .setup(|app| {
             let path = app.path().app_data_dir()?.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
@@ -496,6 +757,7 @@ pub fn run() {
             select_pdf,
             select_pdf_folder,
             refresh_pdf_folder,
+            open_pdf_parent_folder,
             open_pdf_entry,
             reopen_document,
             remember_document,
@@ -504,6 +766,17 @@ pub fn run() {
             read_pdf_range,
             save_excel,
             close_document,
+            gsheet_auth_status,
+            gsheet_select_service_account,
+            gsheet_recent_list,
+            gsheet_open,
+            gsheet_reopen,
+            gsheet_close,
+            gsheet_remember_tab,
+            gsheet_read_sheet,
+            gsheet_save,
+            gsheet_push_sheets,
+            gsheet_save_copy,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");

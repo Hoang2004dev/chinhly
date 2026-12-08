@@ -40,7 +40,20 @@ try {
     Run-Checked rustup.exe @('target','add',$target)
     # Reject missing or mixed source before downloading dependencies.
     Run-Checked node.exe @('scripts/check-source.mjs')
-    Run-Checked npm.cmd @('ci','--no-audit','--no-fund')
+    $requiredModules = @(
+        'node_modules\@tauri-apps\cli\package.json',
+        'node_modules\vite\package.json',
+        'node_modules\svelte\package.json',
+        'node_modules\jszip\package.json',
+        'node_modules\pdfjs-dist\package.json'
+    )
+    $needsNpm = $false
+    foreach ($modFile in $requiredModules) {
+        if (-not (Test-Path -LiteralPath (Join-Path $root $modFile))) { $needsNpm = $true; break }
+    }
+    if ($needsNpm) {
+        Run-Checked npm.cmd @('ci','--no-audit','--no-fund')
+    }
     Run-Checked npm.cmd @('test')
     Run-Checked cargo.exe @('test','--locked','--manifest-path','src-tauri/Cargo.toml','--no-default-features','--lib','--target',$target)
     $release = Join-Path $env:CARGO_TARGET_DIR "$target\release"

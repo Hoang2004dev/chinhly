@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -13,12 +14,34 @@ pub enum DocumentKind {
     Pdf,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActiveTableKind {
+    #[default]
+    None,
+    Excel,
+    Google,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecentGoogleSheet {
+    pub spreadsheet_id: String,
+    pub title: String,
+    pub url: String,
+    pub gid: Option<i64>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RecentFiles {
     pub excel: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
     pub pdf_folder: Option<PathBuf>,
+    pub service_account: Option<PathBuf>,
+    pub google_sheet: Option<RecentGoogleSheet>,
+    pub recent_google_sheets: Vec<RecentGoogleSheet>,
+    pub active_table: ActiveTableKind,
 }
 
 // Paths stay in native app data. The frontend can only remember an issued file ID.
@@ -74,13 +97,56 @@ impl RecentStore {
     }
     pub fn remember(&self, kind: DocumentKind, path: &Path) -> io::Result<()> {
         self.update(|recent| match kind {
-            DocumentKind::Excel => recent.excel = Some(path.to_owned()),
+            DocumentKind::Excel => {
+                recent.excel = Some(path.to_owned());
+                recent.active_table = ActiveTableKind::Excel;
+            }
             DocumentKind::Pdf => recent.pdf = Some(path.to_owned()),
         })
     }
     pub fn remember_pdf_folder(&self, path: &Path) -> io::Result<()> {
         self.update(|recent| {
             recent.pdf_folder = Some(path.to_owned());
+        })
+    }
+    pub fn remember_service_account(&self, path: &Path) -> io::Result<()> {
+        self.update(|recent| {
+            recent.service_account = Some(path.to_owned());
+        })
+    }
+    pub fn remember_google_sheet(&self, entry: RecentGoogleSheet, make_active: bool) -> io::Result<()> {
+        self.update(|recent| {
+            recent
+                .recent_google_sheets
+                .retain(|item| item.spreadsheet_id != entry.spreadsheet_id);
+            recent.recent_google_sheets.insert(0, entry.clone());
+            if recent.recent_google_sheets.len() > 10 {
+                recent.recent_google_sheets.truncate(10);
+            }
+            if make_active {
+                recent.google_sheet = Some(entry);
+                recent.active_table = ActiveTableKind::Google;
+            }
+        })
+    }
+    pub fn remember_google_tab(&self, spreadsheet_id: &str, gid: i64) -> io::Result<()> {
+        self.update(|recent| {
+            let url = format!(
+                "https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid={gid}"
+            );
+            if let Some(ref mut current) = recent.google_sheet {
+                if current.spreadsheet_id == spreadsheet_id {
+                    current.gid = Some(gid);
+                    current.url = url.clone();
+                }
+            }
+            for item in &mut recent.recent_google_sheets {
+                if item.spreadsheet_id == spreadsheet_id {
+                    item.gid = Some(gid);
+                    item.url = url;
+                    break;
+                }
+            }
         })
     }
 }

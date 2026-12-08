@@ -1,0 +1,678 @@
+<script>
+  import { tick } from 'svelte';
+  import {
+    gsheetAuthStatus,
+    gsheetSelectServiceAccount,
+    gsheetRecentList
+  } from './files.js';
+
+  export let hasWorkbook = false;
+  export let activeSourceKind = '';
+  export let currentGoogleUrl = '';
+  export let currentGoogleTitle = '';
+  export let activeSheetName = '';
+  export let sheetCount = 0;
+  export let workbookName = '';
+  export let onopen = async () => {};
+  export let onpush = async () => {};
+  export let onmessage = () => {};
+
+  let dialog;
+  let urlInput;
+  let targetInput;
+  let mode = 'open';
+  let auth = { configured: false, clientEmail: '', projectId: '', fileName: '', source: '', warning: '' };
+  let recent = [];
+  let openUrl = '';
+  let pushUrl = '';
+  let pushScope = 'active';
+  let pushTabName = '';
+  let overwrite = false;
+  let catalogFormat = false;
+  let busy = false;
+  let issue = '';
+  let notice = '';
+  let copiedEmail = false;
+  let copiedLink = false;
+  let lastPushResult = null;
+
+  function suggestTabName(fileName, sheetName, count) {
+    const stem = String(fileName || '').replace(/\.(?:xlsx|xlsm)$/i, '').trim();
+    if (count === 1 && stem && /^(?:sheet\d*|mục lục.*|muc luc.*)$/i.test(String(sheetName || '').trim())) {
+      return stem;
+    }
+    return sheetName || stem || 'Sheet1';
+  }
+
+  export async function showDialog(initialMode = 'open') {
+    mode = initialMode === 'push' && hasWorkbook ? 'push' : 'open';
+    issue = '';
+    notice = '';
+    lastPushResult = null;
+    copiedEmail = false;
+    copiedLink = false;
+    pushScope = 'active';
+    pushTabName = suggestTabName(workbookName, activeSheetName, sheetCount);
+    if (currentGoogleUrl && !openUrl) openUrl = currentGoogleUrl;
+    if (currentGoogleUrl && !pushUrl) pushUrl = currentGoogleUrl;
+    if (!dialog.open) dialog.showModal();
+    await refreshMeta();
+    await tick();
+    if (mode === 'open') {
+      urlInput?.focus();
+      urlInput?.select();
+    } else {
+      targetInput?.focus();
+      targetInput?.select();
+    }
+  }
+
+  async function refreshMeta() {
+    try {
+      const [st, list] = await Promise.all([
+        gsheetAuthStatus(),
+        gsheetRecentList().catch(() => [])
+      ]);
+      auth = st || auth;
+      recent = Array.isArray(list) ? list : [];
+      if (!pushUrl && recent.length) {
+        pushUrl = recent[0].url || recent[0].spreadsheetId;
+      }
+    } catch (e) {
+      issue = String(e?.message || e);
+    }
+  }
+
+  async function pickServiceAccount() {
+    if (busy) return;
+    busy = true;
+    issue = '';
+    notice = '';
+    try {
+      const next = await gsheetSelectServiceAccount();
+      if (next) {
+        auth = next;
+        notice = 'Đã cập nhật Service Account: ' + next.clientEmail;
+        onmessage(notice);
+      }
+    } catch (e) {
+      issue = String(e?.message || e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function copyText(text, kind) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (kind === 'email') {
+        copiedEmail = true;
+        setTimeout(() => { copiedEmail = false; }, 1800);
+      } else {
+        copiedLink = true;
+        setTimeout(() => { copiedLink = false; }, 1800);
+      }
+    } catch {
+      notice = text;
+    }
+  }
+
+  async function submitOpen(target = openUrl) {
+    const link = String(target || '').trim();
+    if (!link) {
+      issue = 'Hãy dán liên kết hoặc mã ID bảng tính Google Sheets.';
+      return;
+    }
+    if (!auth.configured) {
+      issue = 'Chưa có tệp khóa Service Account (.json). Hãy bấm “Chọn file JSON…” ở khung phía trên.';
+      return;
+    }
+    busy = true;
+    issue = '';
+    notice = '';
+    try {
+      await onopen(link);
+      dialog.close();
+    } catch (e) {
+      issue = String(e?.message || e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitPush() {
+    const link = String(pushUrl || '').trim();
+    if (!link) {
+      issue = 'Hãy nhập liên kết hoặc chọn bảng tính Google Sheets đích.';
+      return;
+    }
+    if (!auth.configured) {
+      issue = 'Chưa có tệp khóa Service Account (.json). Hãy bấm “Chọn file JSON…” ở khung phía trên.';
+      return;
+    }
+    if (pushScope === 'active' && !String(pushTabName || '').trim()) {
+      issue = 'Hãy nhập tên tab đích trên Google Sheets.';
+      return;
+    }
+    busy = true;
+    issue = '';
+    notice = '';
+    lastPushResult = null;
+    try {
+      const res = await onpush({
+        targetUrlOrId: link,
+        scope: pushScope,
+        tabName: String(pushTabName || '').trim(),
+        overwrite,
+        catalogFormat
+      });
+      if (res) {
+        lastPushResult = res;
+        notice = `Đã đẩy ${res.pushedTabs.length} tab (${res.pushedTabs.join(', ')}) lên “${res.spreadsheetTitle}”.`;
+        recent = await gsheetRecentList().catch(() => recent);
+      }
+    } catch (e) {
+      issue = String(e?.message || e);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<dialog bind:this={dialog} class="gsheets-dialog" aria-labelledby="gsheets-dialog-title">
+  <div class="dlg-head">
+    <h2 id="gsheets-dialog-title">Google Sheets</h2>
+    <button type="button" class="close-x" disabled={busy} aria-label="Đóng hộp thoại" on:click={() => dialog.close()}>✕</button>
+  </div>
+
+  <section class="sa-box" class:sa-missing={!auth.configured} aria-label="Tài khoản Service Account">
+    <div class="sa-info">
+      <div class="sa-title">
+        <span class="dot" class:ok={auth.configured}></span>
+        <strong>{auth.configured ? 'Service Account đã sẵn sàng' : 'Chưa cấu hình Service Account JSON'}</strong>
+        {#if auth.fileName}<span class="sa-file">({auth.fileName})</span>{/if}
+      </div>
+      {#if auth.configured}
+        <div class="sa-email-row">
+          <code title="Chia sẻ bảng tính Google Sheets cho địa chỉ này">{auth.clientEmail}</code>
+          <button type="button" class="mini" on:click={() => copyText(auth.clientEmail, 'email')}>
+            {copiedEmail ? '✓ Đã chép' : 'Sao chép email'}
+          </button>
+        </div>
+        <small>Chia sẻ bảng tính Google Sheets cho email trên với quyền <b>Người chỉnh sửa</b> để xem, sửa và lưu trực tiếp.</small>
+      {:else}
+        <small>Chọn tệp khóa <code>.json</code> của Google Cloud Service Account để kết nối trực tiếp không cần đăng nhập trình duyệt.</small>
+      {/if}
+      {#if auth.warning}<small class="warn-text">{auth.warning}</small>{/if}
+    </div>
+    <button type="button" disabled={busy} on:click={pickServiceAccount}>
+      {auth.configured ? 'Đổi file JSON…' : 'Chọn file JSON…'}
+    </button>
+  </section>
+
+  <div class="mode-tabs" role="tablist" aria-label="Chế độ thao tác Google Sheets">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={mode === 'open'}
+      class:active={mode === 'open'}
+      disabled={busy}
+      on:click={() => { mode = 'open'; issue = ''; notice = ''; }}>
+      Mở &amp; Sửa Google Sheets
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={mode === 'push'}
+      class:active={mode === 'push'}
+      disabled={busy || !hasWorkbook}
+      title={hasWorkbook ? 'Đẩy dữ liệu từ bảng đang mở lên Google Sheets' : 'Mở một file Excel hoặc bảng tính trước khi đẩy'}
+      on:click={() => { mode = 'push'; issue = ''; notice = ''; }}>
+      Đẩy bảng đang mở lên Sheets
+    </button>
+  </div>
+
+  {#if mode === 'open'}
+    <form class="panel" on:submit|preventDefault={() => submitOpen(openUrl)}>
+      <label class="field-label" for="gsheet-open-url">Liên kết hoặc mã ID bảng tính Google Sheets</label>
+      <div class="url-row">
+        <input
+          id="gsheet-open-url"
+          bind:this={urlInput}
+          bind:value={openUrl}
+          disabled={busy}
+          placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=..."
+          autocomplete="off"
+        />
+        <button type="submit" class="primary" disabled={busy}>
+          {busy ? 'Đang mở…' : 'Mở bảng tính'}
+        </button>
+      </div>
+      <small class="hint">Nếu liên kết có <code>#gid=...</code>, ứng dụng sẽ tự động mở đúng tab đó. Sửa ô trên bảng hoặc bằng <b>Chữ nổi</b> rồi nhấn <kbd>Ctrl+S</kbd> để lưu trực tiếp lên Google Sheets.</small>
+
+      {#if activeSourceKind === 'google' && currentGoogleUrl}
+        <div class="current-banner">
+          <span>Đang mở: <strong>{currentGoogleTitle || 'Google Sheets'}</strong></span>
+          <button type="button" class="mini" on:click={() => copyText(currentGoogleUrl, 'link')}>
+            {copiedLink ? '✓ Đã chép link' : 'Chép link tab đang xem'}
+          </button>
+        </div>
+      {/if}
+
+      {#if recent.length}
+        <div class="recent-section">
+          <div class="recent-title">Bảng tính Google Sheets gần đây</div>
+          <div class="recent-list">
+            {#each recent as item (item.spreadsheetId)}
+              <div class="recent-item">
+                <div class="recent-meta">
+                  <strong title={item.title}>{item.title || item.spreadsheetId}</strong>
+                  <small title={item.url}>{item.spreadsheetId}{item.gid !== null && item.gid !== undefined ? ` · gid=${item.gid}` : ''}</small>
+                </div>
+                <button type="button" disabled={busy} on:click={() => { openUrl = item.url || item.spreadsheetId; submitOpen(openUrl); }}>
+                  Mở
+                </button>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </form>
+  {:else}
+    <form class="panel" on:submit|preventDefault={submitPush}>
+      <p class="source-note">Nguồn đang mở: <strong>{workbookName || 'Bảng tính'}</strong> ({sheetCount} sheet · đang xem tab <strong>{activeSheetName}</strong>)</p>
+
+      <label class="field-label" for="gsheet-push-url">Bảng tính Google Sheets đích (liên kết hoặc ID)</label>
+      <input
+        id="gsheet-push-url"
+        bind:this={targetInput}
+        bind:value={pushUrl}
+        disabled={busy}
+        placeholder="https://docs.google.com/spreadsheets/d/..."
+        autocomplete="off"
+      />
+
+      {#if recent.length}
+        <div class="quick-chips" aria-label="Chọn nhanh bảng đích gần đây">
+          {#each recent.slice(0, 5) as item (item.spreadsheetId)}
+            <button
+              type="button"
+              class="chip"
+              class:selected={pushUrl.includes(item.spreadsheetId)}
+              disabled={busy}
+              on:click={() => { pushUrl = item.url || item.spreadsheetId; }}>
+              {item.title || item.spreadsheetId.slice(0, 12)}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      <fieldset class="scope-group" disabled={busy}>
+        <legend>Phạm vi đẩy</legend>
+        <label class="radio-row">
+          <input type="radio" bind:group={pushScope} value="active" />
+          <span>Chỉ sheet đang xem (<strong>{activeSheetName}</strong>)</span>
+        </label>
+        {#if pushScope === 'active'}
+          <div class="sub-field">
+            <label for="gsheet-push-tabname">Tên tab tạo/cập nhật trên Google Sheets:</label>
+            <input id="gsheet-push-tabname" bind:value={pushTabName} maxlength="100" required />
+          </div>
+        {/if}
+        <label class="radio-row">
+          <input type="radio" bind:group={pushScope} value="all" />
+          <span>Toàn bộ các sheet đang mở ({sheetCount} tab, giữ nguyên tên từng tab)</span>
+        </label>
+      </fieldset>
+
+      <div class="checks">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={overwrite} disabled={busy} />
+          <span>Ghi đè nếu tab cùng tên đã tồn tại trên bảng tính đích</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={catalogFormat} disabled={busy} />
+          <span>Áp dụng định dạng chuẩn mục lục (cột A–G chuẩn px, Times New Roman 15, kẻ khung từ hàng 4, ẩn cột H)</span>
+        </label>
+      </div>
+
+      <div class="push-actions">
+        <button type="submit" class="primary" disabled={busy}>
+          {busy ? 'Đang đẩy dữ liệu…' : 'Đẩy lên Google Sheets'}
+        </button>
+      </div>
+
+      {#if lastPushResult}
+        <div class="push-done">
+          <div class="push-done-actions">
+            <button type="button" class="primary" disabled={busy} on:click={() => submitOpen(lastPushResult.url)}>
+              Mở bảng Google Sheets này ngay
+            </button>
+            <button type="button" disabled={busy} on:click={() => copyText(lastPushResult.url, 'link')}>
+              {copiedLink ? '✓ Đã chép liên kết' : 'Sao chép liên kết'}
+            </button>
+          </div>
+        </div>
+      {/if}
+    </form>
+  {/if}
+
+  {#if issue}<p class="alert-err" role="alert">{issue}</p>{/if}
+  {#if notice}<p class="alert-ok" role="status">{notice}</p>{/if}
+
+  <div class="dlg-foot">
+    <button type="button" disabled={busy} on:click={() => dialog.close()}>Đóng</button>
+  </div>
+</dialog>
+
+<style>
+  .gsheets-dialog {
+    width: min(680px, 95vw);
+    max-width: 95vw;
+    max-height: 90dvh;
+    overflow: auto;
+    padding: 18px 20px;
+  }
+  .dlg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .dlg-head h2 {
+    margin: 0;
+    font-size: 18px;
+    color: #1f3b2e;
+  }
+  .close-x {
+    min-width: 28px;
+    height: 28px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    font-size: 15px;
+  }
+  .sa-box {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: #eef6f2;
+    border: 1px solid #bcd6c8;
+    margin-bottom: 14px;
+  }
+  .sa-box.sa-missing {
+    background: #fff7e6;
+    border-color: #e6cb94;
+  }
+  .sa-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .sa-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+  }
+  .sa-file {
+    color: #556b79;
+    font-size: 12px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #d08728;
+    flex: none;
+  }
+  .dot.ok {
+    background: #237a57;
+  }
+  .sa-email-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 6px 0 4px;
+  }
+  .sa-email-row code {
+    font-size: 12px;
+    padding: 2px 6px;
+    background: #fff;
+    border: 1px solid #c9dad1;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .sa-info small {
+    display: block;
+    color: #4b6170;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .warn-text {
+    color: #a63a22 !important;
+    margin-top: 3px;
+  }
+  .mini {
+    font-size: 11.5px;
+    padding: 2px 8px;
+    height: 24px;
+  }
+  .mode-tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid #d4dfe5;
+    margin-bottom: 14px;
+  }
+  .mode-tabs button {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    border-bottom: 2px solid transparent;
+    background: #f5f8fa;
+    color: #435867;
+    padding: 6px 12px;
+    font-weight: 500;
+  }
+  .mode-tabs button.active {
+    background: #fff;
+    color: #1f5c46;
+    border-color: #cbd8df;
+    border-bottom-color: #236b50;
+    font-weight: 650;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .field-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #293e4d;
+  }
+  .url-row {
+    display: flex;
+    gap: 8px;
+  }
+  .url-row input,
+  .panel > input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 9px;
+    height: 32px;
+  }
+  .hint {
+    color: #566b7a;
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .current-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    background: #f1f6f9;
+    border: 1px solid #d2dfe7;
+    font-size: 12.5px;
+  }
+  .recent-section {
+    margin-top: 6px;
+  }
+  .recent-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #4d6272;
+    margin-bottom: 5px;
+  }
+  .recent-list {
+    max-height: 185px;
+    overflow: auto;
+    border: 1px solid #d9e3e8;
+    border-radius: 6px;
+    divide-y: 1px solid #e7eef2;
+  }
+  .recent-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid #ebf0f3;
+  }
+  .recent-item:last-child {
+    border-bottom: 0;
+  }
+  .recent-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .recent-meta strong {
+    display: block;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .recent-meta small {
+    display: block;
+    color: #667b8a;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .source-note {
+    margin: 0 0 4px;
+    padding: 7px 10px;
+    background: #f4f7f9;
+    border: 1px solid #dae4ea;
+    border-radius: 5px;
+    font-size: 12.5px;
+  }
+  .quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .chip {
+    font-size: 11.5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #f3f7f9;
+  }
+  .chip.selected {
+    background: #dff0e6;
+    border-color: #8bb5a0;
+    color: #1f5c46;
+    font-weight: 600;
+  }
+  .scope-group {
+    border: 1px solid #d7e1e7;
+    border-radius: 6px;
+    padding: 8px 11px 10px;
+    margin: 4px 0 2px;
+  }
+  .scope-group legend {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 0 5px;
+    color: #3e5565;
+  }
+  .radio-row,
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    margin: 5px 0;
+    cursor: pointer;
+  }
+  .sub-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 5px 0 7px 22px;
+    font-size: 12px;
+  }
+  .sub-field input {
+    flex: 1;
+    min-width: 140px;
+    padding: 4px 8px;
+    height: 28px;
+  }
+  .checks {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .push-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 4px;
+  }
+  .push-done {
+    padding: 9px 11px;
+    background: #eaf6ef;
+    border: 1px solid #a9d1ba;
+    border-radius: 6px;
+  }
+  .push-done-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .alert-err {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #b42318;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .alert-ok {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background: #ecfdf3;
+    border: 1px solid #abefc6;
+    color: #166534;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .dlg-foot {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px solid #e1e9ee;
+  }
+</style>

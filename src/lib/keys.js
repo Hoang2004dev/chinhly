@@ -1,9 +1,11 @@
 export const defaultScroll = {excelUp:'Alt+ArrowUp', excelDown:'Alt+ArrowDown',
   pdfUp:'Mod+Alt+ArrowUp',pdfDown:'Mod+Alt+ArrowDown'};
 export const defaultPdfPages = {pdfPrev:'Alt+PageUp',pdfNext:'Alt+PageDown',pdfFirst:'Alt+Home',pdfLast:'Alt+End'};
+export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown'};
 export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
-export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultOverlayRow};
-export const reservedKeys = new Set(['Mod+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+H',
+export const defaultGridNav = {cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'};
+export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfFiles,...defaultOverlayRow};
+export const reservedKeys = new Set(['Mod+O','Mod+Alt+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+Shift+G','Mod+H',
   'Mod+C','Mod+X','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z','Mod+D','Mod+A','Mod+PageUp','Mod+PageDown',
   'Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
   'Alt+F4','Alt+Tab','Alt+ArrowLeft','Alt+ArrowRight',
@@ -41,7 +43,7 @@ export function normalizeKeymap(saved={}) {
   }
   for(const id of ids){
     if(result[id])continue;
-    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown']
+    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+1','Alt+Shift+2']
       .find(value=>!used.has(value));
     result[id]=key;used.add(key);
   }
@@ -54,8 +56,41 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   const action=Object.keys(defaultKeys).find(id=>keymap[id]===code)||'';
   // Plain/reserved bindings still keep Excel grid, inputs and button actions intact when focused there.
   if(protectedFocus&&!validScroll(code))return '';
-  if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible||action.startsWith('overlay')&&!pdfVisible)return '';
+  if(action.startsWith('pdfFile')){if(!pdfVisible)return '';}
+  else if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible||action.startsWith('overlay')&&!pdfVisible)return '';
   return action;
+}
+export function normalizeGridNav(saved) {
+  const result={},used=new Set(),ids=Object.keys(defaultGridNav);
+  const hasSaved=saved&&typeof saved==='object';
+  for(const id of ids){
+    if(hasSaved&&Object.hasOwn(saved,id)){
+      const raw=saved[id];
+      if(raw===''){result[id]='';continue;}
+      if(validRecordedKey(raw)&&!used.has(raw)){result[id]=raw;used.add(raw);continue;}
+    }
+    const fallback=defaultGridNav[id];
+    result[id]=used.has(fallback)?'':fallback;
+    if(result[id])used.add(result[id]);
+  }
+  return result;
+}
+const navDeltas={cellUp:[-1,0],cellDown:[1,0],cellLeft:[0,-1],cellRight:[0,1]};
+export function gridNavDirection(e,navKeys=defaultGridNav){
+  const code=chord(e);
+  if(!code)return null;
+  for(const [id,delta] of Object.entries(navDeltas)){
+    if(navKeys?.[id]&&navKeys[id]===code)return {delta,extend:false};
+  }
+  if(e.shiftKey){
+    const withoutShift=code.replace(/(^|\+)Shift\+/,'$1');
+    if(withoutShift&&withoutShift!==code){
+      for(const [id,delta] of Object.entries(navDeltas)){
+        if(navKeys?.[id]&&navKeys[id]===withoutShift)return {delta,extend:true};
+      }
+    }
+  }
+  return null;
 }
 export function stepValue(text,fallback) {
   const n=Number(String(text).trim().replace(',','.'));

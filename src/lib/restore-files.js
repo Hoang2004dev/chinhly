@@ -1,7 +1,14 @@
-// Load the two remembered documents independently: a missing or invalid file must
-// never stop the other pane from opening, or leave its failed native handle open.
+// Load the remembered table (local Excel or Google Sheet) and PDF independently:
+// a missing or offline resource must never stop the other pane from opening.
 export async function loadRememberedDocuments({restore,load,close,onPdfFolder}){
   const saved=await restore(),loaded=[],warnings=[...(saved.warnings||[])];
+  if(saved.googleSheet&&!saved.excel){
+    const gs=saved.googleSheet;
+    try{await load('google',gs);loaded.push('google');}
+    catch(e){
+      warnings.push('Không mở lại được Google Sheets '+(gs.title||gs.spreadsheetId||'đã nhớ')+': '+String(e?.message||e));
+    }
+  }
   for(const kind of ['excel','pdf']){
     const file=saved[kind];
     if(!file)continue;

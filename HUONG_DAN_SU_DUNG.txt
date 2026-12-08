@@ -3,8 +3,14 @@
 Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
 Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
 
-1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
-   App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
+1. Mở Excel (.xlsx/.xlsm), Google Sheets và PDF trên thanh công cụ.
+   Với Google Sheets: bấm “Google Sheets” (Ctrl+Alt+O), dùng tệp Service Account JSON
+   (chia sẻ bảng tính cho client_email của Service Account với quyền Người chỉnh sửa),
+   dán liên kết https://docs.google.com/spreadsheets/d/... (hỗ trợ #gid=... để mở đúng tab).
+   Sửa ô trên bảng hoặc bằng Chữ nổi trên PDF, nhấn Ctrl+S để lưu thẳng lên Google Sheets,
+   Ctrl+Shift+S để xuất bản sao .xlsx về máy, hoặc chọn tab “Đẩy bảng đang mở lên Sheets”
+   để đẩy 1 sheet hoặc toàn bộ workbook Excel lên bảng tính Google Sheets đích.
+   App nhớ đường dẫn Excel/Google Sheets/PDF mở thành công gần nhất và tự mở lại khi khởi động.
    Nếu tệp đã bị chuyển, xóa hoặc không đọc được, app báo và vẫn mở tệp còn lại.
    Chọn lại bằng nút Mở/Đổi để cập nhật tệp dùng cho lần khởi động tiếp theo.
 2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
