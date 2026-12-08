@@ -70,12 +70,6 @@ export function assertOverlayEdit(target,snapshot){
   if(cell.formula||(m.merges||[]).some(v=>v.r1<=target.row&&target.row<=v.r2&&v.c1<=target.col&&target.col<=v.c2)||String(cell.raw??'')!==target.raw)
     throw Error('Ô đã thay đổi, là ô công thức hoặc ô gộp. Hãy kiểm tra lại.');
 }
-// Allow even the final short page to reach the same top anchor as earlier pages.
-export function overlaySurfaceHeight(layout,viewHeight,enabled){
-  const last=layout.pages.at(-1);
-  return enabled&&last?Math.max(layout.height,last.y-12+viewHeight):layout.height;
-}
-
 // Layout preferences are page-relative, not Excel data. One reusable template per column.
 export function normalizePositions(value){
   const out={};

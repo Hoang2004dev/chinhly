@@ -46,6 +46,6 @@ test('pane controls keep the workbook and PDF mounted, retain sheet navigation a
  assert.match(app,/if\(!\(kind==='excel'\?excelFile:pdfFile\)\)await open\(kind\)/);assert.match(app,/revealPane\(kind\);\n      marks=\[\]/);
  assert.match(app,/setPaneMode\(normalizePaneMode\(s.paneMode\)\)/);assert.match(app,/if\(overlayOn\)revealPane\('pdf'\)/);
  assert.match(app,/if\(paneVisible\(paneMode,which\)\)/);
- assert.match(pdf,/if\(paneActive\)planPages/);assert.match(pdf,/capturePageAnchor\(layout.pages,top,oldProbe\)/);
+ assert.match(pdf,/if\(paneActive\)planPages/);assert.match(pdf,/capturePageAnchor\(layout.pages,node.scrollTop,pageProbe\)/);
  assert.doesNotMatch(excel,/aria-label="Sheet hiện tại"|onsave/);assert.match(excel,/stepSheet\(-1\)/);assert.match(excel,/stepSheet\(1\)/);
 });
