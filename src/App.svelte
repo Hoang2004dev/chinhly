@@ -18,7 +18,7 @@
   const integrationHub=createIntegrationHub();
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', syncPdfWithSheet=false, pdfSwitchSerial=0, lastSyncedSheet='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
-  let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, gridNav={...defaultGridNav}, editTools=true;
+  let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, gridNav={...defaultGridNav}, gsheetRealtime=true, editTools=true;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
   let paneMode='both', excelSlot, pdfSlot;
@@ -83,7 +83,7 @@
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
-  let windowApi, closeListener, closing=false, alive=true, nativeFullscreen=false;
+  let windowApi, closeListener, resizeListener, closing=false, alive=true, nativeFullscreen=false, chromeHidden=false;
   let marksDialog, marks=[];
   let positionPresets, gsheetsDialog;
   function showGoogleSheets(mode='open'){
@@ -401,11 +401,22 @@
       tell('Đã đến '+m.sheet+' · '+m.cell+' ↔ trang '+m.page)}catch(e){error(e);markError=String(e?.message||e)}
   }
   let markError='';
-  async function fullscreen(){
-    menu=false;
+  async function setFullscreen(next){
+    menu=false;viewMenu=false;settingsMenu=false;
     try{
-      const w=(await import('@tauri-apps/api/window')).getCurrentWindow();nativeFullscreen=!await w.isFullscreen();await w.setFullscreen(nativeFullscreen);
+      const w=windowApi||(await import('@tauri-apps/api/window')).getCurrentWindow();
+      const target=typeof next==='boolean'?next:!await w.isFullscreen();
+      await w.setFullscreen(target);
+      nativeFullscreen=await w.isFullscreen().catch(()=>target);
+      if(!nativeFullscreen)chromeHidden=false;
+      tell(nativeFullscreen?'Đã bật chế độ toàn màn hình (F11 hoặc Esc để thoát).':'Đã thoát chế độ toàn màn hình.');
     }catch(e){error(e)}
+  }
+  function fullscreen(){return setFullscreen();}
+  function toggleChrome(){
+    menu=false;viewMenu=false;settingsMenu=false;
+    chromeHidden=!chromeHidden;
+    tell(chromeHidden?'Đã ẩn thanh công cụ (Shift+F11 hoặc Esc để hiện lại).':'Đã hiện lại thanh công cụ.');
   }
   function reset(){
     overlayOn=false;setPaneMode('both');overlaySettings={...defaultOverlay};swapped=false;split=50;steps={excel:80,pdf:160};
@@ -418,6 +429,11 @@
   }
   function endSplit(){if(dragging){dragging=false;remember()}}
   function toggleTools(){editTools=!editTools;excel?.setEditTools(editTools);remember();menu=false}
+  function toggleGsheetRealtime(){
+    gsheetRealtime=!gsheetRealtime;
+    try{localStorage.setItem('doi-chieu.gsheetRealtime.v1',gsheetRealtime?'1':'0');}catch{}
+    tell(gsheetRealtime?'Đã bật đồng bộ trực tiếp Google Sheets (tự lưu & cập nhật mỗi 5 giây).':'Đã tắt đồng bộ trực tiếp Google Sheets (nhấn Ctrl+S để lưu thủ công).');
+  }
   function menuAction(fn){menu=false;viewMenu=false;settingsMenu=false;fn()}
   function toggleSettingsMenu(e){
     if(settingsMenu){settingsMenu=false;return;}
@@ -471,7 +487,12 @@
       else if(paneVisible(paneMode,which))(which==='pdf'?pdf:excel)?.scrollByPx(steps[which]*(scrollKey.endsWith('Up')?-1:1));
       return;
     }
-    if(nativeFullscreen&&!input&&e.key==='Escape'){e.preventDefault();fullscreen();return}
+    if((nativeFullscreen||chromeHidden)&&!input&&e.key==='Escape'){
+      e.preventDefault();
+      if(nativeFullscreen)setFullscreen(false);
+      else toggleChrome();
+      return;
+    }
     if((menu||viewMenu||settingsMenu)&&e.key==='Escape'){menu=false;viewMenu=false;settingsMenu=false;e.preventDefault();return}
     if(code==='Mod+A'&&!input&&!busy&&excelFile&&e.target?.closest?.('.excel-slot')){
       e.preventDefault();e.stopPropagation();excel.selectAll();excel.focusGrid();return;
@@ -479,8 +500,8 @@
     const fn={
       'Mod+O':()=>open('excel'),'Mod+Alt+O':()=>showGoogleSheets('open'),'Mod+Shift+O':()=>open('pdf'),'Mod+S':()=>run(()=>save(false)),
       'Mod+Shift+S':()=>run(()=>save(true)),'Mod+F':()=>findExcel(false),'Mod+H':()=>findExcel(true),
-      'Mod+G':()=>excel?.findSheet(),'Mod+Shift+G':openQuickPdfFinder,'F5':()=>open('excel',true),'Shift+F5':()=>open('pdf',true),
-      'Mod+Shift+R':reset,'F11':fullscreen,'F1':()=>show(help)
+      'Mod+G':()=>excel?.findSheet(),'Mod+Shift+G':openQuickPdfFinder,'Mod+Alt+M':()=>excel?.openComments(),'F5':()=>open('excel',true),'Shift+F5':()=>open('pdf',true),
+      'Mod+Shift+R':reset,'F11':fullscreen,'Shift+F11':toggleChrome,'F1':()=>show(help)
     }[code];
     if(fn){e.preventDefault();e.stopPropagation();if(!busy)fn();}
   }
@@ -491,6 +512,7 @@
       keymap=normalizeKeymap(s.keymap);
       split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;
       syncPdfWithSheet=localStorage.getItem('doi-chieu.pdfSync.v1')==='1';
+      gsheetRealtime=localStorage.getItem('doi-chieu.gsheetRealtime.v1')!=='0';
       try{gridNav=normalizeGridNav(JSON.parse(localStorage.getItem('doi-chieu.gridNav.v1')||'null'));}catch{gridNav={...defaultGridNav};}
       overlaySettings=normalizeOverlay(s.overlaySettings);
       excel.setEditTools?.(editTools);
@@ -520,6 +542,15 @@
       try {
         const {getCurrentWindow}=await import('@tauri-apps/api/window');if(!alive)return;
         windowApi=getCurrentWindow();
+        nativeFullscreen=await windowApi.isFullscreen().catch(()=>false);
+        const unlistenResize=await windowApi.onResized(async()=>{
+          if(!alive||!windowApi)return;
+          try{
+            const fs=await windowApi.isFullscreen();
+            if(fs!==nativeFullscreen){nativeFullscreen=fs;if(!fs)chromeHidden=false;}
+          }catch{}
+        });
+        if(alive)resizeListener=unlistenResize;else unlistenResize();
         const unlisten=await windowApi.onCloseRequested(async e=>{
           e.preventDefault();if(closing||busy||dialogOpen())return;if(overlayEditTarget){tell('Nhận sửa hoặc hủy ô chữ nổi trước khi đóng.');return;}
           closing=true;busy=true;try{if(await guard('đóng ứng dụng'))await windowApi.destroy()}catch(err){error(err)}finally{closing=false;busy=false}
@@ -527,13 +558,21 @@
         if(alive)closeListener=unlisten;else unlisten();
       }catch(err){error(err)}
     })();
-    return ()=>{alive=false;disposeTools();closeListener?.();document.removeEventListener('keydown',handleKey,true)};
+    return ()=>{alive=false;disposeTools();closeListener?.();resizeListener?.();document.removeEventListener('keydown',handleKey,true)};
   });
   $: document.title=(unsaved?'● ':'')+(excelFile?(excelFile.kind==='google'?'[Sheets] '+excelFile.name:excelFile.name):'Đối chiếu Excel')+' · '+(pdfFile?.name||'PDF');
 </script>
 
 <svelte:window on:blur={endSplit} on:pointerdown={e=>{if(menu&&!e.target.closest('.options'))menu=false;if(viewMenu&&!e.target.closest('.view-menu-wrap'))viewMenu=false;if(settingsMenu&&!e.target.closest('.settings-menu-wrap'))settingsMenu=false;}}/>
-<main>
+<main class:chrome-hidden={chromeHidden} class:is-fullscreen={nativeFullscreen}>
+  {#if chromeHidden}
+    <div class="fullscreen-float" role="toolbar" aria-label="Điều khiển toàn màn hình" inert={!!overlayEditTarget}>
+      <button on:click={toggleChrome} title="Hiện lại thanh công cụ (Shift+F11)">Hiện thanh công cụ</button>
+      {#if nativeFullscreen}
+        <button on:click={()=>setFullscreen(false)} title="Thoát toàn màn hình (F11 / Esc)">Thoát toàn màn hình</button>
+      {/if}
+    </div>
+  {/if}
   <nav class="global" aria-label="Thanh công cụ chính" inert={!!overlayEditTarget}>
     {#each ['excel','pdf'] as kind}
       {@const name=kind==='excel'?'Excel':'PDF'}
@@ -559,6 +598,13 @@
             <span>{shown?'Ẩn '+name:file?'Hiện '+name:'Mở '+name}</span><span>{shown?'✓':''}</span>
           </button>
         {/each}
+        <hr/>
+        <button aria-pressed={nativeFullscreen} on:click={fullscreen}>
+          <span>{nativeFullscreen?'Thoát toàn màn hình':'Toàn màn hình'}</span><kbd>F11</kbd>
+        </button>
+        <button aria-pressed={chromeHidden} on:click={toggleChrome}>
+          <span>{chromeHidden?'Hiện thanh công cụ':'Ẩn thanh công cụ'}</span><kbd>Shift+F11</kbd>
+        </button>
       </div>{/if}
     </div>
     <i></i><button class="icon-tool" class:dirty-save={unsaved} on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
@@ -593,7 +639,7 @@
           <button on:click={()=>{split=50;remember();menu=false}}>Chia đều hai khung</button>
         {/if}
         <button disabled={busy} on:click={reset}>Đặt lại bố cục và chữ nổi</button>
-        <button on:click={fullscreen}>Toàn màn hình <kbd>F11</kbd></button>
+        <button on:click={fullscreen}>{nativeFullscreen?'Thoát toàn màn hình':'Toàn màn hình'} <kbd>F11</kbd></button>
         <hr/><button disabled={!excelFile||busy} on:click={()=>open('excel',true)}>Tải lại {excelFile?.kind==='google'?'Google Sheets':'Excel'} <kbd>F5</kbd></button>
         <button disabled={!pdfFile||busy} on:click={()=>open('pdf',true)}>Tải lại PDF <kbd>Shift+F5</kbd></button>
         <button on:click={()=>show(help)}>Hướng dẫn <kbd>F1</kbd></button><button on:click={()=>show(about)}>Thông tin phiên bản</button>
@@ -621,6 +667,20 @@
         </div>
       {/if}
     </div>
+    <button class="icon-tool" class:view-active={nativeFullscreen} on:click={fullscreen}
+      title={nativeFullscreen?'Thoát toàn màn hình (F11 / Esc)':'Toàn màn hình (F11)'}
+      aria-label={nativeFullscreen?'Thoát toàn màn hình':'Toàn màn hình'}
+      aria-pressed={nativeFullscreen}>
+      {#if nativeFullscreen}
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 2.5V6H2.5M10 2.5V6H13.5M6 13.5V10H2.5M10 13.5V10H13.5"/>
+        </svg>
+      {:else}
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10V13.5H6M13.5 10V13.5H10"/>
+        </svg>
+      {/if}
+    </button>
   </nav>
   {#if restoreNotice}<div class="restore-notice" role="status"><span>{restoreNotice}</span><button aria-label="Đóng thông báo mở lại tệp" on:click={()=>restoreNotice=''}>Đóng</button></div>{/if}
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
@@ -631,7 +691,7 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
@@ -665,7 +725,7 @@
 <dialog bind:this={help}><h2>Đối chiếu Excel và PDF</h2>
   <p>Mở Excel và PDF. Nút Ẩn/Hiện riêng từng khung cho phép xem một hoặc cả hai tài liệu; khung còn lại tự mở rộng. Nếu chưa mở tệp, nút Mở sẽ cho chọn tệp. Ẩn không đóng tài liệu. Tên sheet và số trang chọn độc lập.</p>
   <p>Ứng dụng nhớ tệp Excel và PDF được mở thành công gần nhất, tự mở lại khi khởi động. Nếu tệp đã chuyển hoặc xóa, chọn lại tệp bằng nút Mở/Đổi.</p>
-  <dl><dt>{mod}+O / {mod}+Alt+O / {mod}+Shift+O</dt><dd>Mở Excel / mở Google Sheets / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu trực tiếp (file gốc hoặc Google Sheets) / lưu bản sao .xlsx</dd></dl>
+  <dl><dt>{mod}+O / {mod}+Alt+O / {mod}+Shift+O</dt><dd>Mở Excel / mở Google Sheets / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu trực tiếp (file gốc hoặc Google Sheets) / lưu bản sao .xlsx</dd><dt>F11 / Shift+F11</dt><dd>Bật/tắt toàn màn hình (Esc để thoát) / ẩn hoặc hiện thanh công cụ</dd></dl>
   <p>Google Sheets: bấm “Google Sheets” trên thanh công cụ để kết nối qua tệp khóa Service Account (.json), dán liên kết Google Sheets (hỗ trợ mở thẳng tab theo #gid=...), xem/sửa kèm Chữ nổi trên PDF, lưu trực tiếp bằng Ctrl+S hoặc đẩy sheet từ Excel đang mở lên Google Sheets.</p>
   <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Cuộn PDF để đổi nội dung chữ; nhấp đúp chữ để sửa ô tương ứng.</p>
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
@@ -709,7 +769,11 @@
   .icon-tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:27px;padding:0}
   .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:#ca8b27}
   .view-menu-wrap,.settings-menu-wrap{position:relative}
-  .view-menulist{left:0;right:auto;width:185px}
+  .view-menulist{left:0;right:auto;width:215px}
+  .chrome-hidden>.global,.chrome-hidden>footer{display:none}
+  .fullscreen-float{position:fixed;top:6px;right:10px;z-index:80;display:flex;gap:5px;padding:4px 6px;background:rgba(241,245,247,.92);border:1px solid #b7c6d1;border-radius:6px;box-shadow:0 3px 14px rgba(24,57,75,.18);opacity:.48;transition:opacity .15s ease}
+  .fullscreen-float:hover,.fullscreen-float:focus-within{opacity:1}
+  .fullscreen-float button{font-size:12px;padding:2px 8px}
   .settings-menulist{left:0;right:auto;width:210px;padding:6px}
   .settings-menulist.align-right{left:auto;right:0}
   .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}

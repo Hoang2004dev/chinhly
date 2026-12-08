@@ -26,9 +26,10 @@ use uuid::Uuid;
 
 type Res<T> = Result<T, String>;
 
-const SHEETS_SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
+const SHEETS_SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
+const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
 const MAX_KEY_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Deserialize)]
@@ -138,6 +139,8 @@ pub struct GoogleCellView {
     pub raw: String,
     pub formula: bool,
     pub style: GoogleCellStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +182,34 @@ pub struct GoogleCellPatch {
     pub formula: bool,
     #[serde(default)]
     pub format: Option<GoogleCellStyle>,
+    #[serde(default)]
+    pub has_note: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCommentReply {
+    pub id: String,
+    pub author: String,
+    pub text: String,
+    pub time: String,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCommentItem {
+    pub id: String,
+    pub author: String,
+    pub text: String,
+    pub time: String,
+    pub resolved: bool,
+    pub sheet: String,
+    pub cell: String,
+    pub quoted: String,
+    pub replies: Vec<GoogleCommentReply>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -764,6 +795,33 @@ fn api_post(url: &str, token: &str, client_email: &str, payload: &Value) -> Res<
     }
 }
 
+fn api_delete(url: &str, token: &str, client_email: &str) -> Res<()> {
+    match http_agent()?
+        .delete(url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            Err(format_google_api_error(code, &text, client_email))
+        }
+        Err(ureq::Error::Transport(t)) => {
+            Err(format!("Mất kết nối khi xóa trên Google Drive: {t}"))
+        }
+    }
+}
+
+fn format_drive_comment_error(err: String) -> String {
+    if err.contains("Google Drive API has not been used")
+        || err.contains("drive.googleapis.com")
+        || err.contains("accessNotConfigured")
+    {
+        return "Chưa bật Google Drive API cho dự án Service Account. Vào Google Cloud Console → APIs & Services → Enable Google Drive API để dùng Nhận xét trực tuyến (Ghi chú ô vẫn hoạt động bình thường).".into();
+    }
+    err
+}
+
 fn rgb_to_hex(rgb: &Value) -> Option<String> {
     // Google Sheets API uses Proto3 JSON, which omits zero-valued fields.
     // Therefore pure black (#000000) is serialized as an empty object `{}`.
@@ -1126,7 +1184,13 @@ fn parse_cell_from_google(val: &Value) -> Option<GoogleCellView> {
         }
     }
 
-    if !has_user_val && text.is_empty() && !has_notable_fill {
+    let note = val
+        .get("note")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if !has_user_val && text.is_empty() && !has_notable_fill && note.is_none() {
         return None;
     }
 
@@ -1135,6 +1199,7 @@ fn parse_cell_from_google(val: &Value) -> Option<GoogleCellView> {
         raw,
         formula,
         style,
+        note,
     })
 }
 
@@ -1194,7 +1259,7 @@ pub fn read_sheet_grid(
 
     let range_param = encode_uri_component(&quote_a1_sheet(&title));
     let fields = encode_uri_component(
-        "properties(spreadsheetTheme.themeColors),sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges,data(startRow,startColumn,rowData(values(formattedValue,userEnteredValue,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy))),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))",
+        "properties(spreadsheetTheme.themeColors),sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges,data(startRow,startColumn,rowData(values(formattedValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy))),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))",
     );
     let url = format!(
         "{SHEETS_API_BASE}/{}?ranges={range_param}&includeGridData=true&fields={fields}",
@@ -1407,6 +1472,11 @@ fn build_cell_patch_request(gid: i64, patch: &GoogleCellPatch) -> Option<Value> 
         if let Some(ev) = to_extended_value(&patch.value, patch.formula) {
             cell_data.insert("userEnteredValue".into(), ev);
         }
+    }
+
+    if patch.has_note {
+        fields.push("note");
+        cell_data.insert("note".into(), json!(patch.note));
     }
 
     if let Some(ref fmt) = patch.format {
@@ -1904,6 +1974,11 @@ fn build_full_cell_value(cell: Option<&GoogleCellView>) -> Value {
     if !fmt.is_empty() {
         obj.insert("userEnteredFormat".into(), Value::Object(fmt));
     }
+    if let Some(ref note_text) = c.note {
+        if !note_text.is_empty() {
+            obj.insert("note".into(), json!(note_text));
+        }
+    }
     Value::Object(obj)
 }
 
@@ -2081,7 +2156,7 @@ pub fn push_sheets_to_google(
                         "endColumnIndex": max_c,
                     },
                     "rows": rows_json,
-                    "fields": "userEnteredValue,userEnteredFormat(textFormat,backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy)",
+                    "fields": "userEnteredValue,note,userEnteredFormat(textFormat,backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy)",
                 }
             });
             api_post(&batch_url, &token, &email, &json!({ "requests": [req] }))?;
@@ -2284,6 +2359,237 @@ pub fn push_sheets_to_google(
     })
 }
 
+fn parse_comment_cell_tag(content: &str) -> (String, String, String) {
+    // Recognizes an optional "[SheetName!A1] " prefix created by this app to anchor comments to a cell.
+    let trimmed = content.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            let tag = &rest[..close];
+            if let Some(bang) = tag.rfind('!') {
+                let sheet = tag[..bang].trim();
+                let cell = tag[bang + 1..].trim().to_ascii_uppercase();
+                if !sheet.is_empty() && parse_cell_addr(&cell).is_some() {
+                    let body = rest[close + 1..].trim_start().to_string();
+                    return (sheet.to_string(), cell, body);
+                }
+            }
+        }
+    }
+    (String::new(), String::new(), content.to_string())
+}
+
+fn parse_drive_comment(val: &Value) -> GoogleCommentItem {
+    let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let author = val
+        .get("author")
+        .and_then(|a| a.get("displayName").or_else(|| a.get("emailAddress")))
+        .and_then(Value::as_str)
+        .unwrap_or("Người dùng")
+        .to_string();
+    let raw_content = val.get("content").and_then(Value::as_str).unwrap_or("");
+    let (sheet, cell, text) = parse_comment_cell_tag(raw_content);
+    let time = val
+        .get("modifiedTime")
+        .or_else(|| val.get("createdTime"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let resolved = val.get("resolved").and_then(Value::as_bool).unwrap_or(false);
+    let quoted = val
+        .get("quotedFileContent")
+        .and_then(|q| q.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let replies = val
+        .get("replies")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|r| r.get("deleted").and_then(Value::as_bool) != Some(true))
+                .map(|r| GoogleCommentReply {
+                    id: r.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                    author: r
+                        .get("author")
+                        .and_then(|a| a.get("displayName").or_else(|| a.get("emailAddress")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Người dùng")
+                        .to_string(),
+                    text: r.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+                    time: r
+                        .get("modifiedTime")
+                        .or_else(|| r.get("createdTime"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    action: r.get("action").and_then(Value::as_str).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    GoogleCommentItem {
+        id,
+        author,
+        text,
+        time,
+        resolved,
+        sheet,
+        cell,
+        quoted,
+        replies,
+    }
+}
+
+fn session_spreadsheet_id(session_id: &str, registry: &GoogleRegistry) -> Res<String> {
+    let guard = registry
+        .0
+        .lock()
+        .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+    guard
+        .get(session_id)
+        .map(|s| s.spreadsheet_id.clone())
+        .ok_or_else(|| "Phiên Google Sheets đã đóng hoặc không hợp lệ.".to_string())
+}
+
+pub fn list_comments(
+    session_id: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<Vec<GoogleCommentItem>> {
+    let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let fields = encode_uri_component(
+        "comments(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,resolved,quotedFileContent,replies(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,action))",
+    );
+    let url = format!("{DRIVE_API_BASE}/{spreadsheet_id}/comments?includeDeleted=false&pageSize=100&fields={fields}");
+    let resp = api_get(&url, &token, &email).map_err(format_drive_comment_error)?;
+    let items = resp
+        .get("comments")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|c| c.get("deleted").and_then(Value::as_bool) != Some(true))
+                .map(parse_drive_comment)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+pub fn add_comment(
+    session_id: &str,
+    content: &str,
+    sheet_name: &str,
+    cell_addr_str: &str,
+    quoted_text: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleCommentItem> {
+    let body_text = content.trim();
+    if body_text.is_empty() {
+        return Err("Hãy nhập nội dung nhận xét.".into());
+    }
+    let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let tagged = if !sheet_name.trim().is_empty() && parse_cell_addr(cell_addr_str.trim()).is_some() {
+        format!("[{}!{}] {body_text}", sheet_name.trim(), cell_addr_str.trim().to_ascii_uppercase())
+    } else {
+        body_text.to_string()
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert("content".into(), json!(tagged));
+    if !quoted_text.trim().is_empty() {
+        payload.insert(
+            "quotedFileContent".into(),
+            json!({ "mimeType": "text/plain", "value": quoted_text.trim() }),
+        );
+    }
+    let fields = encode_uri_component(
+        "id,content,author(displayName,emailAddress),createdTime,modifiedTime,resolved,quotedFileContent,replies(id,content,author(displayName,emailAddress),createdTime,modifiedTime,action)",
+    );
+    let url = format!("{DRIVE_API_BASE}/{spreadsheet_id}/comments?fields={fields}");
+    let resp = api_post(&url, &token, &email, &Value::Object(payload))
+        .map_err(format_drive_comment_error)?;
+    Ok(parse_drive_comment(&resp))
+}
+
+pub fn reply_comment(
+    session_id: &str,
+    comment_id: &str,
+    content: &str,
+    action: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleCommentReply> {
+    let cid = comment_id.trim();
+    if cid.is_empty() {
+        return Err("Thiếu mã nhận xét.".into());
+    }
+    let act = action.trim();
+    let body_text = content.trim();
+    if body_text.is_empty() && act != "resolve" && act != "reopen" {
+        return Err("Hãy nhập nội dung trả lời.".into());
+    }
+    let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let mut payload = serde_json::Map::new();
+    if !body_text.is_empty() {
+        payload.insert("content".into(), json!(body_text));
+    }
+    if act == "resolve" || act == "reopen" {
+        payload.insert("action".into(), json!(act));
+    }
+    let fields = encode_uri_component(
+        "id,content,author(displayName,emailAddress),createdTime,modifiedTime,action",
+    );
+    let url = format!(
+        "{DRIVE_API_BASE}/{spreadsheet_id}/comments/{}/replies?fields={fields}",
+        encode_uri_component(cid)
+    );
+    let resp = api_post(&url, &token, &email, &Value::Object(payload))
+        .map_err(format_drive_comment_error)?;
+    Ok(GoogleCommentReply {
+        id: resp.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+        author: resp
+            .get("author")
+            .and_then(|a| a.get("displayName").or_else(|| a.get("emailAddress")))
+            .and_then(Value::as_str)
+            .unwrap_or("Người dùng")
+            .to_string(),
+        text: resp.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+        time: resp
+            .get("modifiedTime")
+            .or_else(|| resp.get("createdTime"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        action: resp.get("action").and_then(Value::as_str).unwrap_or(act).to_string(),
+    })
+}
+
+pub fn delete_comment(
+    session_id: &str,
+    comment_id: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<()> {
+    let cid = comment_id.trim();
+    if cid.is_empty() {
+        return Err("Thiếu mã nhận xét cần xóa.".into());
+    }
+    let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let url = format!(
+        "{DRIVE_API_BASE}/{spreadsheet_id}/comments/{}",
+        encode_uri_component(cid)
+    );
+    api_delete(&url, &token, &email).map_err(format_drive_comment_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2405,5 +2711,34 @@ mod tests {
 
         let rgb = hex_to_rgb_json("#ffff00").unwrap();
         assert_eq!(rgb_to_hex(&rgb).as_deref(), Some("#ffff00"));
+    }
+
+    #[test]
+    fn parses_and_patches_cell_notes_and_drive_comment_tags() {
+        let cell = parse_cell_from_google(&json!({ "note": "Kiểm tra số tờ" })).unwrap();
+        assert_eq!(cell.note.as_deref(), Some("Kiểm tra số tờ"));
+        assert_eq!(cell.text, "");
+
+        let req = build_cell_patch_request(
+            123,
+            &GoogleCellPatch {
+                r: 5,
+                c: 4,
+                has_value: false,
+                value: String::new(),
+                formula: false,
+                format: None,
+                has_note: true,
+                note: "Ghi chú mới".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(req["updateCells"]["fields"], "note");
+        assert_eq!(req["updateCells"]["rows"][0]["values"][0]["note"], "Ghi chú mới");
+
+        let (sh, addr_s, body) = parse_comment_cell_tag("[1-1!D5] Cần kiểm tra lại ngày ký");
+        assert_eq!(sh, "1-1");
+        assert_eq!(addr_s, "D5");
+        assert_eq!(body, "Cần kiểm tra lại ngày ký");
     }
 }

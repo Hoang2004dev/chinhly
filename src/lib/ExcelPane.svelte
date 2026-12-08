@@ -5,6 +5,7 @@
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
+  import CellAnnotationUI from './excel/CellAnnotationUI.svelte';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
   import { defaultGridNav, gridNavDirection } from './keys.js';
@@ -17,7 +18,7 @@
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, navKeys = defaultGridNav, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
@@ -39,7 +40,21 @@
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
   $: tabReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
-  $: if(!model||frozen)axisMenu=null;
+  let noteOpen=false, noteTarget=null, noteDraft='', noteBusy=false, noteError='';
+  let commentsOpen=false, comments=[], commentsLoading=false, commentsError='';
+  let hoverNote=null;
+  let syncState='idle', syncError='', lastSyncAt='', syncInFlight=false, pushTimer=null, pollTimer=null, pollDelay=5000, pollTicks=0;
+  $: isGoogleBook=book?.kind==='google';
+  $: if(!isGoogleBook){stopRealtimeTimers();syncState='idle';syncError='';lastSyncAt='';}
+  $: if(isGoogleBook&&realtimeSync&&dirty&&!editMode&&!frozen&&!working){scheduleAutoPush();}
+  $: if(isGoogleBook&&realtimeSync){ensurePollScheduled();}else{clearPollTimer();}
+  $: if(!model||frozen){axisMenu=null;hoverNote=null;}
+  $: commentCells=new Set(
+    (comments||[])
+      .filter(c=>!c.resolved&&c.cell&&(!c.sheet||c.sheet.trim().toLowerCase()===String(model?.name||'').trim().toLowerCase()))
+      .map(c=>c.cell.toUpperCase())
+  );
+  $: openCommentCount=(comments||[]).filter(c=>!c.resolved).length;
   $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
@@ -169,7 +184,11 @@
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;state({});
-      await setSheet(id,first,false);old?.close();hits=[];return true;
+      stopRealtimeTimers();syncState=candidate.kind==='google'?'synced':'idle';syncError='';lastSyncAt='';pollDelay=5000;pollTicks=0;
+      comments=[];commentsError='';noteOpen=false;commentsOpen=false;hoverNote=null;
+      await setSheet(id,first,false);old?.close();hits=[];
+      fire(loadComments(true));
+      return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
   export function getSnapshot(){
@@ -274,13 +293,109 @@
     });
   }
   export function focusGrid(){port?.focus({preventScroll:true});}
+  export function openComments(){if(model&&!frozen)fire(openCommentsPanel());}
+  export function openNote(){if(model&&!frozen)fire(openNoteEditor());}
   export function setEditTools(value){fire(syncDraft());tools=!!value;}
   export function scrollByPx(d){if(port)port.scrollTop+=d;}
   export function fitWidth(){setZoomPercent(100);}
   export function zoomBy(f){if(Number.isFinite(f)&&f>0){zoom=clamp(scale*f,.25,5);}}
   export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);}}
   export function resetView(){setZoomPercent(100);if(port){port.scrollTop=0;port.scrollLeft=0;}}
-  onDestroy(()=>{book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
+  function formatClock(){
+    const d=new Date();
+    return [d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,'0')).join(':');
+  }
+  function clearPushTimer(){if(pushTimer){clearTimeout(pushTimer);pushTimer=null;}}
+  function clearPollTimer(){if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}}
+  function stopRealtimeTimers(){clearPushTimer();clearPollTimer();}
+  function scheduleAutoPush(delay=1000){
+    clearPushTimer();
+    if(!book||book.kind!=='google'||!realtimeSync)return;
+    pushTimer=setTimeout(()=>{pushTimer=null;fire(runAutoPush());},delay);
+  }
+  function ensurePollScheduled(){
+    if(pollTimer||!book||book.kind!=='google'||!realtimeSync)return;
+    pollTimer=setTimeout(()=>{pollTimer=null;fire(runAutoPoll());},pollDelay);
+  }
+  async function runAutoPush(){
+    const currentBook=book;
+    if(!currentBook||currentBook.kind!=='google'||!realtimeSync||!dirty||editMode||frozen||working||syncInFlight)return;
+    syncInFlight=true;syncState='saving';syncError='';
+    try{
+      await tail;
+      if(book!==currentBook||!realtimeSync||editMode||frozen)return;
+      const res=await currentBook.flushRemote();
+      if(book!==currentBook)return;
+      state(res);
+      lastSyncAt=formatClock();
+      pollDelay=5000;
+      syncState='synced';
+      if(res.remaining>0&&realtimeSync)scheduleAutoPush(600);
+    }catch(e){
+      if(book!==currentBook)return;
+      syncState='error';
+      syncError=e?.message||String(e);
+      if(syncError.includes('429'))pollDelay=Math.min(30000,pollDelay*2);
+    }finally{
+      syncInFlight=false;
+    }
+  }
+  async function runAutoPoll(force=false){
+    const currentBook=book, currentSheetId=sheetId;
+    if(!currentBook||currentBook.kind!=='google'||(!realtimeSync&&!force)){return;}
+    const blocked=!force&&(document.hidden||syncInFlight||dirty||pending>0||!!editMode||frozen||working||!!drag||noteOpen||!currentSheetId);
+    if(blocked){
+      if(realtimeSync)ensurePollScheduled();
+      return;
+    }
+    if(syncInFlight){if(realtimeSync)ensurePollScheduled();return;}
+    syncInFlight=true;
+    if(force)syncState='pulling';
+    try{
+      if(dirty&&typeof currentBook.flushRemote==='function'){
+        const pushed=await currentBook.flushRemote();
+        if(book!==currentBook)return;
+        state(pushed);
+      }
+      if(!dirty&&currentSheetId&&typeof currentBook.refreshSheetFromRemote==='function'){
+        const res=await currentBook.refreshSheetFromRemote(currentSheetId);
+        if(book!==currentBook)return;
+        if(res.changed&&res.sheet&&sheetId===currentSheetId){
+          model=res.sheet;
+          if(res.info)info=res.info;
+          cell={r:clamp(cell.r,1,model.maxRow),c:clamp(cell.c,1,model.maxCol)};
+          anchor={r:clamp(anchor.r,1,model.maxRow),c:clamp(anchor.c,1,model.maxCol)};
+          lastSyncAt=formatClock();
+          status='Đã cập nhật thay đổi từ Google Sheets ('+lastSyncAt+').';
+        }else if(!res.skipped){
+          lastSyncAt=formatClock();
+        }
+      }
+      pollTicks++;
+      if((force||(commentsOpen&&pollTicks%3===0))&&book===currentBook){
+        fire(loadComments(true));
+      }
+      pollDelay=5000;
+      syncState='synced';
+      syncError='';
+    }catch(e){
+      if(book!==currentBook)return;
+      syncState='error';
+      syncError=e?.message||String(e);
+      pollDelay=Math.min(30000,pollDelay*2);
+    }finally{
+      syncInFlight=false;
+      if(book===currentBook&&realtimeSync)ensurePollScheduled();
+    }
+  }
+  export function syncNow(){if(book?.kind==='google')fire(runAutoPoll(true));}
+  function onWindowFocus(){
+    if(book?.kind==='google'&&realtimeSync&&!document.hidden&&!syncInFlight&&!editMode){
+      clearPollTimer();
+      pollTimer=setTimeout(()=>{pollTimer=null;fire(runAutoPoll(false));},350);
+    }
+  }
+  onDestroy(()=>{stopRealtimeTimers();book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
 
   export function selectSheet(id){changeSheet(id,false);}
   export function sheetMenu(id){fire(openTabMenu(id));}
@@ -462,7 +577,9 @@
     const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase(),arrows={arrowup:[-1,0],arrowdown:[1,0],arrowleft:[0,-1],arrowright:[0,1]};
     const nav=gridNavDirection(e,navKeys);
     if(nav){e.preventDefault();move(...nav.delta,nav.extend);return;}
+    if(mod&&e.altKey&&k==='m'){e.preventDefault();openCommentsPanel();return;}
     if(e.altKey)return;
+    if(!mod&&e.shiftKey&&k==='f2'){e.preventDefault();openNoteEditor();return;}
     if(mod&&k==='a'){e.preventDefault();selectAll();return;}
     if(mod&&!e.shiftKey&&k===' '){e.preventDefault();selectColumn(cell.c);return;}
     if(!mod&&e.shiftKey&&k===' '){e.preventDefault();selectRow(cell.r);return;}
@@ -726,7 +843,7 @@
     const vals={};for(const p of points())vals[kind==='rows'?p.r:p.c]=n;
     await serial(async()=>{state(await book.layout(sheetId,{[kind]:vals}));model=await book.sheet(sheetId);});
   }
-  async function showAxisMenu(kind,e){
+  async function showAxisMenu(kind,e,isCell=false){
     if(!model||frozen)return;
     const cls=kind==='col'?'.col-menu-trigger':'.row-menu-trigger';
     const trigger=e?.currentTarget?.closest?.(cls);
@@ -736,8 +853,155 @@
     formatBar?.closePopups();
     await syncDraft();rowError='';
     const reason=kind==='col'?colReason:rowReason;
-    const pos=clampMenuPosition(rawX,rawY,220,reason?176:146,window.innerWidth,window.innerHeight,6);
-    axisMenu={kind,...pos};
+    const menuH=(isCell?(selected.note?132:102):0)+(reason?176:146);
+    const pos=clampMenuPosition(rawX,rawY,250,menuH,window.innerWidth,window.innerHeight,6);
+    axisMenu={kind,cell:isCell,...pos};
+  }
+  async function loadComments(silent=false){
+    if(!book||typeof book.listComments!=='function'){comments=[];return;}
+    const currentBook=book;
+    if(!silent){commentsLoading=true;commentsError='';}
+    try{
+      const list=await currentBook.listComments();
+      if(book===currentBook)comments=Array.isArray(list)?list:[];
+    }catch(e){
+      if(!silent&&book===currentBook)commentsError=e?.message||String(e);
+    }finally{
+      if(!silent&&book===currentBook)commentsLoading=false;
+    }
+  }
+  async function openNoteEditor(){
+    if(!model||frozen)return;
+    axisMenu=null;hoverNote=null;
+    await syncDraft();
+    const p=canonical(cell.r,cell.c);
+    const cur=model.cells[addr(p.r,p.c)]||{};
+    noteTarget={r:p.r,c:p.c,address:addr(p.r,p.c),hasExisting:!!cur.note};
+    noteDraft=cur.note||'';
+    noteError='';
+    noteOpen=true;
+  }
+  async function saveNote(text){
+    if(!noteTarget||!ready())return;
+    noteBusy=true;noteError='';
+    const clean=String(text??'').trimEnd();
+    try{
+      await queueEdit(sheetId,[{r:noteTarget.r,c:noteTarget.c,note:clean}]);
+      status=(clean?'Đã lưu ghi chú ô ':'Đã xóa ghi chú ô ')+noteTarget.address+'.';
+      noteOpen=false;noteTarget=null;focusGrid();
+    }catch(e){
+      noteError=e?.message||String(e);
+    }finally{
+      noteBusy=false;
+    }
+  }
+  async function deleteCellNote(){
+    if(!model||frozen||!ready())return;
+    axisMenu=null;hoverNote=null;
+    const target=noteTarget||{...canonical(cell.r,cell.c),address:addr(cell.r,cell.c)};
+    noteBusy=true;noteError='';
+    try{
+      await queueEdit(sheetId,[{r:target.r,c:target.c,note:''}]);
+      status='Đã xóa ghi chú ô '+target.address+'.';
+      noteOpen=false;noteTarget=null;focusGrid();
+    }catch(e){
+      noteError=e?.message||String(e);
+      if(!noteOpen)brief(e);
+    }finally{
+      noteBusy=false;
+    }
+  }
+  async function openCommentsPanel(){
+    if(!model||frozen)return;
+    axisMenu=null;hoverNote=null;
+    await syncDraft();
+    commentsOpen=true;
+    await loadComments(false);
+  }
+  async function handleAddComment(payload){
+    if(!book||!model)return false;
+    commentsError='';
+    try{
+      if(book.kind==='google'){
+        const created=await book.addComment(payload);
+        if(created)comments=[created,...comments];
+        status='Đã thêm nhận xét cho ô '+payload.cell+'.';
+      }else{
+        const res=await book.commentAction(sheetId,{action:'add',...payload});
+        state(res);
+        comments=res.comments||[];
+        status='Đã thêm nhận xét cho ô '+payload.cell+' (Ctrl+S để lưu Excel).';
+      }
+      return true;
+    }catch(e){
+      commentsError=e?.message||String(e);
+      return false;
+    }
+  }
+  async function handleReplyComment({commentId,content,action}){
+    if(!book||!model)return false;
+    commentsError='';
+    try{
+      if(book.kind==='google'){
+        const rep=await book.replyComment({commentId,content,action:action==='reply'?'':action});
+        comments=comments.map(c=>{
+          if(c.id!==commentId)return c;
+          const nextReplies=rep?[...(c.replies||[]),rep]:(c.replies||[]);
+          const nextResolved=action==='resolve'?true:action==='reopen'?false:c.resolved;
+          return {...c,resolved:nextResolved,replies:nextReplies};
+        });
+      }else{
+        const target=comments.find(c=>c.id===commentId);
+        const targetSheetId=target?.sheetId||sheetId;
+        const res=await book.commentAction(targetSheetId,{action,commentId,content});
+        state(res);
+        comments=res.comments||[];
+      }
+      return true;
+    }catch(e){
+      commentsError=e?.message||String(e);
+      return false;
+    }
+  }
+  async function handleDeleteComment(commentId){
+    if(!book||!model)return false;
+    commentsError='';
+    try{
+      if(book.kind==='google'){
+        await book.deleteComment(commentId);
+        comments=comments.filter(c=>c.id!==commentId);
+      }else{
+        const target=comments.find(c=>c.id===commentId);
+        const targetSheetId=target?.sheetId||sheetId;
+        const res=await book.commentAction(targetSheetId,{action:'delete',commentId});
+        state(res);
+        comments=res.comments||[];
+      }
+      status='Đã xóa nhận xét.';
+      return true;
+    }catch(e){
+      commentsError=e?.message||String(e);
+      return false;
+    }
+  }
+  async function handleJumpComment(item){
+    if(!item?.cell)return;
+    const p=position(item.cell);
+    if(!p)return;
+    const targetSheet=item.sheetId
+      ? info.sheets.find(s=>s.id===item.sheetId)
+      : item.sheet
+        ? info.sheets.find(s=>s.name.trim().toLowerCase()===item.sheet.trim().toLowerCase())
+        : info.sheets.find(s=>s.id===sheetId);
+    if(targetSheet&&targetSheet.id!==sheetId){
+      remember();
+      await setSheet(targetSheet.id);
+    }
+    select(canonical(clamp(p.r,1,model.maxRow),clamp(p.c,1,model.maxCol)));
+    await tick();
+    reveal(cell);
+    commentsOpen=false;
+    focusGrid();
   }
   function gridContext(e){
     const target=e.target.closest('.colhead,.rowhead,.data');
@@ -746,18 +1010,25 @@
     if(target.classList.contains('colhead')){
       const c=Number(target.dataset.col);
       if(!(selectionMode==='columns'&&c>=region.c1&&c<=region.c2))selectColumn(c);
-      fire(showAxisMenu('col',e));
+      fire(showAxisMenu('col',e,false));
       return;
     }
     const r=Number(target.dataset.row||target.getAttribute('aria-rowindex'));
     const c=Number(target.getAttribute('aria-colindex'));
-    if(target.classList.contains('data')&&selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
-      fire(showAxisMenu('col',e));
+    if(target.classList.contains('data')){
+      if(selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
+        fire(showAxisMenu('col',e,false));
+        return;
+      }
+      if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)||
+        (selectionMode==='cells'&&!extras.length&&c&&inside(region,r,c)))){
+        select(canonical(r,c));
+      }
+      fire(showAxisMenu('row',e,true));
       return;
     }
-    if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)||
-      (selectionMode==='cells'&&!extras.length&&c&&inside(region,r,c))))selectRow(r);
-    fire(showAxisMenu('row',e));
+    if(!(selectionMode==='rows'&&r>=region.r1&&r<=region.r2))selectRow(r);
+    fire(showAxisMenu('row',e,false));
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -797,11 +1068,50 @@
   }
 </script>
 
-<svelte:window on:pointerdown={e=>{if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;}} on:keydown={e=>{if(e.key==='Escape'&&axisMenu){axisMenu=null;e.stopPropagation();}}} on:blur={()=>{axisMenu=null;}}/>
+<svelte:window on:focus={onWindowFocus} on:pointerdown={e=>{if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;}} on:keydown={e=>{if(e.key==='Escape'&&axisMenu){axisMenu=null;e.stopPropagation();}}} on:blur={()=>{axisMenu=null;}}/>
 
 <section class="excel-pane" aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
     <strong title={fileName}>{fileName||'EXCEL'}</strong>
+    {#if isGoogleBook}
+      <div class="live-wrap">
+        <button
+          type="button"
+          class="live-pill"
+          class:live-on={realtimeSync && syncState !== 'error'}
+          class:live-busy={realtimeSync && (syncState === 'saving' || syncState === 'pulling')}
+          class:live-err={syncState === 'error'}
+          aria-pressed={realtimeSync}
+          title={syncState === 'error'
+            ? 'Lỗi đồng bộ: ' + syncError + ' · Bấm để bật/tắt trực tiếp'
+            : realtimeSync
+              ? 'Đồng bộ trực tiếp Google Sheets đang bật (tự lưu & cập nhật mỗi 5s' + (lastSyncAt ? ' · Lần cuối ' + lastSyncAt : '') + '). Bấm để tắt.'
+              : 'Đồng bộ trực tiếp đang tắt. Bấm để bật tự lưu và cập nhật trực tiếp.'}
+          on:click={onrealtimetoggle}
+        >
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>
+            {syncState === 'error'
+              ? 'Lỗi đồng bộ'
+              : !realtimeSync
+                ? 'Trực tiếp: Tắt'
+                : syncState === 'saving'
+                  ? 'Đang lưu…'
+                  : syncState === 'pulling'
+                    ? 'Đang tải…'
+                    : 'Trực tiếp'}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="live-refresh"
+          disabled={syncInFlight || frozen}
+          title="Đồng bộ Google Sheets ngay"
+          aria-label="Đồng bộ Google Sheets ngay"
+          on:click={() => syncNow()}
+        >↻</button>
+      </div>
+    {/if}
   </header>
   {#if tools}
     <ExcelFormatBar
@@ -817,6 +1127,8 @@
       {canUndo}
       {canRedo}
       axisMenuKind={axisMenu?.kind||''}
+      hasNote={!!selected.note}
+      {openCommentCount}
       {scale}
       {zoomPresets}
       onformat={format}
@@ -828,6 +1140,8 @@
       onundo={()=>fire(undo())}
       onredo={()=>fire(redo())}
       onaxismenu={(kind,e)=>fire(showAxisMenu(kind,e))}
+      oncomment={()=>fire(openCommentsPanel())}
+      onnote={()=>fire(openNoteEditor())}
       onzoompercent={pct=>setZoomPercent(pct)}
       onfocusgrid={focusGrid}
     />
@@ -856,15 +1170,19 @@
       {#if model}
         <div class="space" style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
-            {@const value=model.cells[addr(p.r,p.c)]}
+            {@const cellKey=addr(p.r,p.c)}
+            {@const value=model.cells[cellKey]}
             {@const active=cell.r===p.r&&cell.c===p.c}
-            {@const extra=extraKeys.has(addr(p.r,p.c))}
+            {@const extra=extraKeys.has(cellKey)}
             {@const chosen=inside(region,p.r,p.c)||extra}
-            {@const wrapMode=value?.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(p.r,p.c))||'')}
-            <div role="gridcell" id={'dc-'+addr(p.r,p.c)} aria-rowindex={p.r} aria-colindex={p.c}
+            {@const wrapMode=value?.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+cellKey)||'')}
+            {@const hasComment=commentCells.has(cellKey)}
+            <div role="gridcell" tabindex="-1" id={'dc-'+cellKey} aria-rowindex={p.r} aria-colindex={p.c}
               aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
-              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text)}><span class="cell-value">{value?.text??''}</span></div>
+              on:pointerenter={e=>{if(value?.note&&!drag&&!editMode){const b=e.currentTarget.getBoundingClientRect();const pos=clampMenuPosition(b.right+6,b.top,260,120,window.innerWidth,window.innerHeight,8);hoverNote={address:cellKey,text:value.note,...pos};}}}
+              on:pointerleave={()=>{if(hoverNote?.address===cellKey)hoverNote=null;}}
+              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text)}><span class="cell-value">{value?.text??''}</span>{#if hasComment}<span class="comment-mark" title="Ô có nhận xét (Ctrl+Alt+M)" aria-hidden="true"></span>{:else if value?.note}<span class="note-mark" aria-hidden="true"></span>{/if}{#if hasComment&&value?.note}<span class="note-dot" aria-hidden="true"></span>{/if}</div>
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
@@ -903,7 +1221,47 @@
   {rowError}
   {status}
   {working}
+  hasNote={!!selected.note}
+  cellAddr={model?addr(cell.r,cell.c):''}
+  canAnnotate={!!model&&!frozen&&!info.readOnly&&!model.protected}
   onaction={(kind,action)=>fire(changeAxis(kind,action))}
+  oncomment={()=>fire(openCommentsPanel())}
+  onnote={()=>fire(openNoteEditor())}
+  ondeletenote={()=>fire(deleteCellNote())}
+/>
+
+{#if hoverNote&&!noteOpen&&!commentsOpen&&!axisMenu}
+  <div class="note-preview" role="tooltip" style:left={hoverNote.x+'px'} style:top={hoverNote.y+'px'}>
+    <div class="note-preview-head">Ghi chú · {hoverNote.address}</div>
+    <div class="note-preview-body">{hoverNote.text}</div>
+  </div>
+{/if}
+
+<CellAnnotationUI
+  {noteOpen}
+  noteCell={noteTarget?.address||''}
+  bind:noteDraft
+  noteHasExisting={!!noteTarget?.hasExisting}
+  {noteBusy}
+  {noteError}
+  {commentsOpen}
+  {comments}
+  {commentsLoading}
+  {commentsError}
+  sheetName={model?.name||''}
+  cellAddr={model?addr(cell.r,cell.c):''}
+  cellText={selected.text||''}
+  readOnly={!!(info.readOnly||model?.protected)}
+  isGoogle={book?.kind==='google'}
+  onclosenote={()=>{noteOpen=false;noteTarget=null;focusGrid();}}
+  oncommitnote={text=>fire(saveNote(text))}
+  ondeletenote={()=>fire(deleteCellNote())}
+  onclosecomments={()=>{commentsOpen=false;focusGrid();}}
+  onrefreshcomments={()=>fire(loadComments(false))}
+  onaddcomment={handleAddComment}
+  onreplycomment={handleReplyComment}
+  ondeletecomment={handleDeleteComment}
+  onjumpcomment={item=>fire(handleJumpComment(item))}
 />
 
 <ExcelDialogs
@@ -944,6 +1302,17 @@
   .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:#203246;background:#fbfcfd;font:13px system-ui,sans-serif}
   .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid #dce3ea;background:#f8fafc;flex:none}
   .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#365276}
+  .live-wrap{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
+  .live-pill{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#52667a}
+  .live-pill.live-on{background:#e7f6ee;border-color:#96cfb1;color:#1b6142}
+  .live-pill.live-busy{background:#e8f2fb;border-color:#99c2e6;color:#1b5583}
+  .live-pill.live-err{background:#fef2f2;border-color:#f5b5b5;color:#a6261b}
+  .live-dot{width:7px;height:7px;border-radius:50%;background:#9aa9b8;flex:none}
+  .live-on .live-dot{background:#1d9b5f}
+  .live-busy .live-dot{background:#2474b5;animation:live-pulse 1s ease-in-out infinite}
+  .live-err .live-dot{background:#c53030}
+  .live-refresh{height:22px;width:24px;padding:0;font-size:12px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center}
+  @keyframes live-pulse{0%,100%{opacity:1}50%{opacity:.35}}
   button,input,textarea{font:inherit;color:inherit;box-sizing:border-box}
   button,.formula input{min-width:0;background:white;border:1px solid #cbd5de;border-radius:4px;padding:3px 7px;height:27px}
   button{cursor:pointer;white-space:nowrap}
@@ -953,6 +1322,13 @@
   .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
   .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
   .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .note-mark,.comment-mark{position:absolute;top:0;right:0;width:0;height:0;border-style:solid;border-width:0 8px 8px 0;pointer-events:none}
+  .note-mark{border-color:transparent #1e293b transparent transparent}
+  .comment-mark{border-color:transparent #f59e0b transparent transparent}
+  .note-dot{position:absolute;top:9px;right:1px;width:4px;height:4px;border-radius:50%;background:#1e293b;pointer-events:none}
+  .note-preview{position:fixed;z-index:70;max-width:280px;max-height:220px;overflow:auto;padding:7px 9px;background:#fffdf0;border:1px solid #d7c78a;border-radius:6px;box-shadow:0 6px 20px rgba(24,42,58,.18);pointer-events:none;font:12px/1.4 "Segoe UI",system-ui,sans-serif;color:#233547}
+  .note-preview-head{font-size:11px;font-weight:700;color:#6b5c22;margin-bottom:3px}
+  .note-preview-body{white-space:pre-wrap;overflow-wrap:anywhere}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}

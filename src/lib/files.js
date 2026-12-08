@@ -35,3 +35,13 @@ export async function gsheetPushSheets(targetUrlOrId,sheets,overwrite=false,cata
 export async function gsheetSaveCopy(suggestedName,bytes){
   return invoke('gsheet_save_copy',bytes,{headers:{'x-suggested-name':encodeURIComponent(suggestedName||'google_sheets')}});
 }
+export async function gsheetListComments(sessionId){return invoke('gsheet_list_comments',{sessionId});}
+export async function gsheetAddComment(sessionId,content,sheetName='',cellAddr='',quotedText=''){
+  return invoke('gsheet_add_comment',{sessionId,content,sheetName,cellAddr,quotedText});
+}
+export async function gsheetReplyComment(sessionId,commentId,content='',action=''){
+  return invoke('gsheet_reply_comment',{sessionId,commentId,content,action});
+}
+export async function gsheetDeleteComment(sessionId,commentId){
+  return invoke('gsheet_delete_comment',{sessionId,commentId});
+}

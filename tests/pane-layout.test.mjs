@@ -49,3 +49,10 @@ test('pane controls keep the workbook and PDF mounted, retain sheet navigation a
  assert.match(pdf,/if\(paneActive\)planPages/);assert.match(pdf,/capturePageAnchor\(layout.pages,top,oldProbe\)/);
  assert.doesNotMatch(excel,/aria-label="Sheet hiện tại"|onsave/);assert.match(excel,/stepSheet\(-1\)/);assert.match(excel,/stepSheet\(1\)/);
 });
+test('fullscreen mode wires toolbar button, View menu, Shift+F11 chrome toggle and Tauri permissions',()=>{
+ const app=read('src/App.svelte'),caps=read('src-tauri/capabilities/main.json');
+ assert.match(caps,/core:window:allow-set-fullscreen/);assert.match(caps,/core:window:allow-is-fullscreen/);
+ assert.match(app,/'F11':fullscreen/);assert.match(app,/'Shift\+F11':toggleChrome/);
+ assert.match(app,/aria-pressed=\{nativeFullscreen\}/);assert.match(app,/class="fullscreen-float"/);
+ assert.match(app,/windowApi\.onResized/);
+});

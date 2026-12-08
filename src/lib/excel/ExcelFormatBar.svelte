@@ -14,6 +14,8 @@
   export let canUndo = false;
   export let canRedo = false;
   export let axisMenuKind = '';
+  export let hasNote = false;
+  export let openCommentCount = 0;
   export let scale = 1;
   export let zoomPresets = [25, 50, 75, 90, 100, 125, 200, 500];
 
@@ -26,6 +28,8 @@
   export let onundo = () => {};
   export let onredo = () => {};
   export let onaxismenu = () => {};
+  export let oncomment = () => {};
+  export let onnote = () => {};
   export let onzoompercent = () => {};
   export let onfocusgrid = () => {};
 
@@ -378,6 +382,37 @@
     </button>
   </div>
 
+  <div class="group icon-group">
+    <button
+      type="button"
+      class="comment-btn"
+      class:pressed={openCommentCount > 0}
+      title="Nhận xét (Ctrl+Alt+M)"
+      aria-label="Nhận xét"
+      on:click={oncomment}
+      {disabled}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 3.5A1 1 0 0 1 3.5 2.5H12.5A1 1 0 0 1 13.5 3.5V10.5A1 1 0 0 1 12.5 11.5H6L3 14V11.5H3.5A1 1 0 0 1 2.5 10.5Z" />
+        <path d="M8 5V9M6 7H10" />
+      </svg>
+      {#if openCommentCount > 0}<span class="badge">{openCommentCount}</span>{/if}
+    </button>
+    <button
+      type="button"
+      class:pressed={hasNote}
+      title={hasNote ? 'Sửa ghi chú ô (Shift+F2)' : 'Chèn ghi chú ô (Shift+F2)'}
+      aria-label="Ghi chú ô"
+      on:click={onnote}
+      {disabled}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 2.5H13V10.2L10.2 13.5H3Z" />
+        <path d="M10 13.5V10.5H13M5.5 6H10.5M5.5 8.5H8.5" />
+      </svg>
+    </button>
+  </div>
+
   <button
     class="row-menu-trigger"
     class:pressed={axisMenuKind === 'row'}
@@ -448,6 +483,17 @@
   button {
     cursor: pointer;
     white-space: nowrap;
+  }
+
+  .comment-btn {
+    position: relative;
+  }
+
+  .comment-btn .badge {
+    margin-left: 2px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #9b5900;
   }
 
   button:hover:not(:disabled),

@@ -83,7 +83,7 @@ export function normalizePositions(value){
   for(const [key,p] of Object.entries(value)){
     if(!/^[1-9][0-9]{0,2}$/.test(key)||Number(key)>512||!p||typeof p!=='object')continue;
     if(typeof p.x!=='number'||typeof p.y!=='number'||!Number.isFinite(p.x)||!Number.isFinite(p.y))continue;
-    out[key]={x:Math.min(95,Math.max(0,p.x)),y:Math.min(95,Math.max(0,p.y))};
+    out[key]={x:Math.min(100,Math.max(0,p.x)),y:Math.min(100,Math.max(0,p.y))};
   }
   return out;
 }
@@ -97,16 +97,19 @@ export function overlayCells(snapshot,pageInfo,settings){
       :[root.col];
   return cols.map((col,i)=>{
     const target=overlayTarget(snapshot,pageInfo,{...prefs,column:col});
-    const point=prefs.positions[col]||{x:prefs.x,y:Math.min(95,prefs.y+(cols.length>1?i*7:0))};
+    const point=prefs.positions[col]||{x:prefs.x,y:Math.min(100,prefs.y+(cols.length>1?i*7:0))};
     return {...target,point};
   });
 }
-// Clamp the group as a unit, retaining its relative offsets.
-export function moveOverlayCells(cells,columns,dx,dy){
+// Clamp the group as a unit, retaining its relative offsets. `limits[col]` gives the largest
+// x/y (percent) that keeps that cell fully inside the page, so cells can reach every corner.
+export function moveOverlayCells(cells,columns,dx,dy,limits={}){
   const group=cells.filter(c=>columns.includes(c.col));
   if(!group.length||!Number.isFinite(dx)||!Number.isFinite(dy))return {};
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
-  dx=clamp(dx,-Math.min(...group.map(c=>c.point.x)),95-Math.max(...group.map(c=>c.point.x)));
-  dy=clamp(dy,-Math.min(...group.map(c=>c.point.y)),95-Math.max(...group.map(c=>c.point.y)));
+  const maxX=c=>Math.min(100,Number.isFinite(limits?.[c.col]?.x)?limits[c.col].x:100);
+  const maxY=c=>Math.min(100,Number.isFinite(limits?.[c.col]?.y)?limits[c.col].y:100);
+  dx=clamp(dx,-Math.min(...group.map(c=>c.point.x)),Math.min(...group.map(c=>maxX(c)-c.point.x)));
+  dy=clamp(dy,-Math.min(...group.map(c=>c.point.y)),Math.min(...group.map(c=>maxY(c)-c.point.y)));
   return Object.fromEntries(group.map(c=>[c.col,{x:Math.round((c.point.x+dx)*100)/100,y:Math.round((c.point.y+dy)*100)/100}]));
 }

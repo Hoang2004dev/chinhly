@@ -26,8 +26,8 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Chuyển sheet không tự đổi PDF đang mở.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
-   Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
-   Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
+   Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền.
+   Kéo trực tiếp khung chữ nổi (từng ô hoặc cả hàng); tọa độ tự lưu theo cột, kéo được tới sát mọi góc trang.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
    Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
    Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.
@@ -39,7 +39,7 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Kiểm tra cảnh báo khi số dòng và số trang không khớp.
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
    App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
-   F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
+   F5 tải lại Excel; Shift+F5 tải lại PDF; F11 bật/tắt toàn màn hình (hoặc nút góc trên phải, Esc để thoát); Shift+F11 ẩn/hiện thanh công cụ.
    Alt+PageUp / Alt+PageDown: trang PDF trước / sau.
    Trong Phím tắt… → Dùng F7 / F8 → Lưu phím: F7 lùi một trang, F8 tiến một trang.
    Các lệnh chuyển trang nhận mọi phím ứng dụng đọc được: chữ, số, dấu câu,

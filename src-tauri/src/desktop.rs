@@ -741,6 +741,78 @@ async fn gsheet_save_copy(
     .await
 }
 
+#[tauri::command]
+async fn gsheet_list_comments(
+    session_id: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    g_reg: State<'_, Arc<GoogleRegistry>>,
+) -> Res<Vec<google_sheets::GoogleCommentItem>> {
+    let store = recent.inner().clone();
+    let auth_st = auth.inner().clone();
+    let reg = g_reg.inner().clone();
+    blocking(move || google_sheets::list_comments(&session_id, &store, &auth_st, &reg)).await
+}
+#[tauri::command]
+async fn gsheet_add_comment(
+    session_id: String,
+    content: String,
+    sheet_name: String,
+    cell_addr: String,
+    quoted_text: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    g_reg: State<'_, Arc<GoogleRegistry>>,
+) -> Res<google_sheets::GoogleCommentItem> {
+    let store = recent.inner().clone();
+    let auth_st = auth.inner().clone();
+    let reg = g_reg.inner().clone();
+    blocking(move || {
+        google_sheets::add_comment(
+            &session_id,
+            &content,
+            &sheet_name,
+            &cell_addr,
+            &quoted_text,
+            &store,
+            &auth_st,
+            &reg,
+        )
+    })
+    .await
+}
+#[tauri::command]
+async fn gsheet_reply_comment(
+    session_id: String,
+    comment_id: String,
+    content: String,
+    action: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    g_reg: State<'_, Arc<GoogleRegistry>>,
+) -> Res<google_sheets::GoogleCommentReply> {
+    let store = recent.inner().clone();
+    let auth_st = auth.inner().clone();
+    let reg = g_reg.inner().clone();
+    blocking(move || {
+        google_sheets::reply_comment(&session_id, &comment_id, &content, &action, &store, &auth_st, &reg)
+    })
+    .await
+}
+#[tauri::command]
+async fn gsheet_delete_comment(
+    session_id: String,
+    comment_id: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    g_reg: State<'_, Arc<GoogleRegistry>>,
+) -> Res<()> {
+    let store = recent.inner().clone();
+    let auth_st = auth.inner().clone();
+    let reg = g_reg.inner().clone();
+    blocking(move || google_sheets::delete_comment(&session_id, &comment_id, &store, &auth_st, &reg)).await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
@@ -777,6 +849,10 @@ pub fn run() {
             gsheet_save,
             gsheet_push_sheets,
             gsheet_save_copy,
+            gsheet_list_comments,
+            gsheet_add_comment,
+            gsheet_reply_comment,
+            gsheet_delete_comment,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");

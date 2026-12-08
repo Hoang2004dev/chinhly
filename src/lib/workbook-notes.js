@@ -1,11 +1,16 @@
 import {drawingTarget} from './workbook-drawings.js';
-import {kids,local,one,parseXml,pos,ref,relFile,remove,resolvePart,text,xmlBytes} from './workbook-xml.js';
+import {element,kids,local,one,parseXml,pos,ref,relFile,remove,resolvePart,rich,text,xmlBytes} from './workbook-xml.js';
 
 const office='http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const strict='http://purl.oclc.org/ooxml/officeDocument/relationships/';
 const threaded='http://schemas.microsoft.com/office/2017/10/relationships/threadedComment';
+const personRelType='http://schemas.microsoft.com/office/2017/10/relationships/person';
 const taskType='http://schemas.microsoft.com/office/2019/04/relationships/documenttask';
 const noteTypes=new Set([office+'comments',strict+'comments',threaded,taskType]);
+const NS_MAIN='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const NS_REL='http://schemas.openxmlformats.org/package/2006/relationships';
+const NS_R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const NS_TC='http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
 const elements=node=>node.children.filter(n=>n?.name);
 function unsupported(reason,op){throw Error('Chưa thể chèn/xóa '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');}
 function moved(n,{start,count,action}){
@@ -143,4 +148,277 @@ export async function prepareNotes(model,sheet,root,relationships,op){
     parts.set(p,kids(doc.root,'Relationship').length?xmlBytes(doc):null);
   }
   return parts.size?parts:sheet.noteParts;
+}
+
+function relTargetFrom(fromPath,toPath){
+  const fromDir=fromPath.split('/').slice(0,-1);
+  const toParts=toPath.split('/');
+  let i=0;
+  while(i<fromDir.length&&i<toParts.length&&fromDir[i]===toParts[i])i++;
+  return '../'.repeat(fromDir.length-i)+toParts.slice(i).join('/');
+}
+
+function freePartPath(zip,prefix,ext){
+  for(let n=1;n<10000;n++){
+    const candidate=prefix+n+ext;
+    if(!zip.file(candidate))return candidate;
+  }
+  throw Error('Không tìm được tên tệp ghi chú trống trong workbook.');
+}
+
+function nextRelId(relsRoot){
+  const used=new Set(kids(relsRoot,'Relationship').map(r=>r.attrs.Id));
+  for(let n=1;n<100000;n++){
+    const id='rId'+n;
+    if(!used.has(id))return id;
+  }
+  return 'rId'+Date.now();
+}
+
+function ensureContentType(typesRoot,partName,contentType){
+  const normalized=partName.startsWith('/')?partName:'/'+partName;
+  if(kids(typesRoot,'Override').some(n=>n.attrs.PartName===normalized))return false;
+  typesRoot.children.push(element(typesRoot,'Override',{PartName:normalized,ContentType:contentType}));
+  return true;
+}
+
+function ensureDefaultType(typesRoot,extension,contentType){
+  if(kids(typesRoot,'Default').some(n=>n.attrs.Extension?.toLowerCase()===extension.toLowerCase()))return false;
+  typesRoot.children.unshift(element(typesRoot,'Default',{Extension:extension,ContentType:contentType}));
+  return true;
+}
+
+function buildVmlBytes(refs){
+  const shapes=refs.map((addrStr,i)=>{
+    const [r,c]=pos(addrStr);
+    const r0=Math.max(0,r-1), c0=Math.max(0,c-1);
+    const anchor=`${c0+1}, 15, ${r0}, 10, ${c0+3}, 15, ${r0+4}, 4`;
+    return `<v:shape id="_x0000_s${1025+i}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i+1};visibility:hidden" fillcolor="infoBackground [80]" strokecolor="none [81]" o:insetmode="auto"><v:fill color2="infoBackground [80]"/><v:shadow color="none [81]" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${anchor}</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${r0}</x:Row><x:Column>${c0}</x:Column></x:ClientData></v:shape>`;
+  }).join('');
+  const xml=`<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>${shapes}</xml>`;
+  return new TextEncoder().encode(xml);
+}
+
+async function readPersonsMap(model){
+  const map=new Map();
+  const rels=model.links?Array.from(model.links.values()):[];
+  const pRel=rels.find(r=>r.attrs.Type===personRelType&&r.attrs.TargetMode!=='External');
+  if(!pRel)return map;
+  const pPath=resolvePart(model.bookPath,pRel.attrs.Target);
+  if(!model.zip.file(pPath))return map;
+  try{
+    const doc=await model.xml(pPath);
+    for(const p of kids(doc.root,'person')){
+      if(p.attrs.id)map.set(p.attrs.id,p.attrs.displayName||p.attrs.userId||'Người dùng');
+    }
+  }catch{}
+  return map;
+}
+
+export async function readSheetAnnotations(model,sheet){
+  const notes=Object.create(null);
+  const comments=[];
+  const rPath=relFile(sheet.path);
+  const readPart=async p=>{
+    if(sheet.noteParts?.has(p)){
+      const raw=sheet.noteParts.get(p);
+      return raw?parseXml(raw):null;
+    }
+    if(!model.zip.file(p))return null;
+    return model.xml(p);
+  };
+  const relDoc=await readPart(rPath);
+  if(!relDoc)return {notes,comments};
+  const links=kids(relDoc.root,'Relationship');
+  const tcLink=links.find(l=>l.attrs.Type===threaded&&l.attrs.TargetMode!=='External');
+  const threadedRefs=new Set();
+  if(tcLink){
+    const tcPath=resolvePart(sheet.path,tcLink.attrs.Target);
+    const tcDoc=await readPart(tcPath);
+    if(tcDoc){
+      const persons=await readPersonsMap(model);
+      const byId=new Map();
+      const rawItems=kids(tcDoc.root,'threadedComment');
+      for(const item of rawItems){
+        const id=item.attrs.id||('tc-'+Math.random().toString(36).slice(2,10));
+        const cellRef=(item.attrs.ref||'').toUpperCase();
+        const author=persons.get(item.attrs.personId)||item.attrs.author||'Người dùng';
+        const body=text(one(item,'text'));
+        const time=item.attrs.dT||'';
+        const resolved=item.attrs.done==='1'||item.attrs.done==='true';
+        const parentId=item.attrs.parentId||'';
+        if(!parentId&&cellRef){
+          threadedRefs.add(cellRef);
+          const entry={id,sheet:sheet.name,sheetId:sheet.id,cell:cellRef,author,text:body,time,resolved,quoted:'',replies:[]};
+          byId.set(id,entry);
+          comments.push(entry);
+        }else if(parentId){
+          const parent=byId.get(parentId);
+          if(parent)parent.replies.push({id,author,text:body,time,action:''});
+        }
+      }
+    }
+  }
+  const cLink=links.find(l=>(l.attrs.Type===office+'comments'||l.attrs.Type===strict+'comments')&&l.attrs.TargetMode!=='External');
+  if(cLink){
+    const cPath=resolvePart(sheet.path,cLink.attrs.Target);
+    const cDoc=await readPart(cPath);
+    if(cDoc){
+      const list=one(cDoc.root,'commentList');
+      for(const item of kids(list,'comment')){
+        const cellRef=(item.attrs.ref||'').toUpperCase();
+        if(!cellRef)continue;
+        const body=rich(one(item,'text'));
+        if(!body)continue;
+        if(threadedRefs.has(cellRef)&&body.startsWith('[Threaded comment]'))continue;
+        notes[cellRef]=body;
+      }
+    }
+  }
+  return {notes,comments};
+}
+
+const makeXmlDoc=root=>({document:{name:'',children:[root]},root});
+
+export async function writeSheetAnnotations(model,sheet,sheetRoot,wbRelDoc,typesRoot){
+  let wbRelsChanged=false, ctChanged=false, sheetXmlChanged=false;
+  const rPath=relFile(sheet.path);
+  let relDoc=sheet.noteParts?.has(rPath)&&sheet.noteParts.get(rPath)
+    ?parseXml(sheet.noteParts.get(rPath))
+    :model.zip.file(rPath)?await model.xml(rPath)
+    :makeXmlDoc({name:'Relationships',attrs:{xmlns:NS_REL},children:[]});
+  let relsChanged=false;
+  const links=()=>kids(relDoc.root,'Relationship');
+
+  if(sheet.noteEdits?.size){
+    const mergedNotes=Object.create(null);
+    for(const [k,v] of Object.entries(sheet.base?.notes||{}))if(v)mergedNotes[k]=v;
+    for(const [k,v] of sheet.noteEdits){if(v)mergedNotes[k]=v;else delete mergedNotes[k];}
+    const entries=Object.entries(mergedNotes).sort((a,b)=>a[0].localeCompare(b[0]));
+    const cLink=links().find(l=>(l.attrs.Type===office+'comments'||l.attrs.Type===strict+'comments')&&l.attrs.TargetMode!=='External');
+    const vLink=links().find(l=>(l.attrs.Type===office+'vmlDrawing'||l.attrs.Type===strict+'vmlDrawing')&&l.attrs.TargetMode!=='External');
+    if(!entries.length){
+      if(cLink){
+        const cPath=resolvePart(sheet.path,cLink.attrs.Target);
+        model.zip.remove(cPath);
+        remove(relDoc.root,cLink);relsChanged=true;
+        for(const ct of kids(typesRoot,'Override'))if(ct.attrs.PartName==='/'+cPath){remove(typesRoot,ct);ctChanged=true;}
+      }
+      if(vLink){
+        const vPath=resolvePart(sheet.path,vLink.attrs.Target);
+        model.zip.remove(vPath);
+        remove(relDoc.root,vLink);relsChanged=true;
+        for(const ld of kids(sheetRoot,'legacyDrawing')){remove(sheetRoot,ld);sheetXmlChanged=true;}
+      }
+    }else{
+      let cPath;
+      if(cLink)cPath=resolvePart(sheet.path,cLink.attrs.Target);
+      else{
+        cPath=freePartPath(model.zip,'xl/comments','.xml');
+        const id=nextRelId(relDoc.root);
+        relDoc.root.children.push(element(relDoc.root,'Relationship',{Id:id,Type:office+'comments',Target:relTargetFrom(sheet.path,cPath)}));
+        relsChanged=true;
+      }
+      const cRoot={name:'comments',attrs:{xmlns:NS_MAIN},children:[]};
+      const authors=element(cRoot,'authors');
+      authors.children.push(element(authors,'author',{},['Người dùng']));
+      cRoot.children.push(authors);
+      const list=element(cRoot,'commentList');
+      for(const [cellRef,body] of entries){
+        const item=element(list,'comment',{ref:cellRef,authorId:'0'});
+        const tWrap=element(item,'text');
+        const rNode=element(tWrap,'r');
+        rNode.children.push(element(rNode,'t',{'xml:space':'preserve'},[body]));
+        tWrap.children.push(rNode);
+        item.children.push(tWrap);
+        list.children.push(item);
+      }
+      cRoot.children.push(list);
+      model.zip.file(cPath,xmlBytes(makeXmlDoc(cRoot)));
+      if(ensureContentType(typesRoot,cPath,'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml'))ctChanged=true;
+
+      let vPath, vRelId;
+      if(vLink){
+        vPath=resolvePart(sheet.path,vLink.attrs.Target);
+        vRelId=vLink.attrs.Id;
+      }else{
+        vPath=freePartPath(model.zip,'xl/drawings/vmlDrawing','.vml');
+        vRelId=nextRelId(relDoc.root);
+        relDoc.root.children.push(element(relDoc.root,'Relationship',{Id:vRelId,Type:office+'vmlDrawing',Target:relTargetFrom(sheet.path,vPath)}));
+        relsChanged=true;
+      }
+      model.zip.file(vPath,buildVmlBytes(entries.map(([k])=>k)));
+      if(ensureDefaultType(typesRoot,'vml','application/vnd.openxmlformats-officedocument.vmlDrawing'))ctChanged=true;
+      if(!kids(sheetRoot,'legacyDrawing').some(ld=>Object.values(ld.attrs).includes(vRelId))){
+        const rPrefix=Object.keys(sheetRoot.attrs).find(k=>sheetRoot.attrs[k]===NS_R)?.split(':')[1]||'r';
+        if(!Object.values(sheetRoot.attrs).includes(NS_R))sheetRoot.attrs['xmlns:'+rPrefix]=NS_R;
+        const ld=element(sheetRoot,'legacyDrawing',{[rPrefix+':id']:vRelId});
+        const extIdx=sheetRoot.children.findIndex(n=>local(n)==='extLst');
+        if(extIdx>=0)sheetRoot.children.splice(extIdx,0,ld);else sheetRoot.children.push(ld);
+        sheetXmlChanged=true;
+      }
+    }
+  }
+
+  if(sheet.commentsDirty){
+    const list=sheet.comments||[];
+    const tcLink=links().find(l=>l.attrs.Type===threaded&&l.attrs.TargetMode!=='External');
+    if(!list.length){
+      if(tcLink){
+        const tcPath=resolvePart(sheet.path,tcLink.attrs.Target);
+        model.zip.remove(tcPath);
+        remove(relDoc.root,tcLink);relsChanged=true;
+        for(const ct of kids(typesRoot,'Override'))if(ct.attrs.PartName==='/'+tcPath){remove(typesRoot,ct);ctChanged=true;}
+      }
+    }else{
+      let tcPath;
+      if(tcLink)tcPath=resolvePart(sheet.path,tcLink.attrs.Target);
+      else{
+        tcPath=freePartPath(model.zip,'xl/threadedComments/threadedComment','.xml');
+        const id=nextRelId(relDoc.root);
+        relDoc.root.children.push(element(relDoc.root,'Relationship',{Id:id,Type:threaded,Target:relTargetFrom(sheet.path,tcPath)}));
+        relsChanged=true;
+      }
+      const authorIds=new Map();
+      const getPersonId=name=>{
+        const clean=String(name||'Người dùng').trim()||'Người dùng';
+        if(!authorIds.has(clean))authorIds.set(clean,'{00000000-0000-0000-0000-'+String(authorIds.size+1).padStart(12,'0')+'}');
+        return authorIds.get(clean);
+      };
+      const tcRoot={name:'ThreadedComments',attrs:{xmlns:NS_TC},children:[]};
+      for(const c of list){
+        const rootAttrs={ref:c.cell,dT:c.time||new Date().toISOString(),personId:getPersonId(c.author),id:c.id};
+        if(c.resolved)rootAttrs.done='1';
+        const node=element(tcRoot,'threadedComment',rootAttrs);
+        node.children.push(element(node,'text',{},[c.text||'']));
+        tcRoot.children.push(node);
+        for(const rep of c.replies||[]){
+          const repNode=element(tcRoot,'threadedComment',{ref:c.cell,dT:rep.time||new Date().toISOString(),personId:getPersonId(rep.author),id:rep.id,parentId:c.id});
+          repNode.children.push(element(repNode,'text',{},[rep.text||'']));
+          tcRoot.children.push(repNode);
+        }
+      }
+      model.zip.file(tcPath,xmlBytes(makeXmlDoc(tcRoot)));
+      if(ensureContentType(typesRoot,tcPath,'application/vnd.ms-excel.threadedcomments+xml'))ctChanged=true;
+
+      const pLink=kids(wbRelDoc.root,'Relationship').find(l=>l.attrs.Type===personRelType&&l.attrs.TargetMode!=='External');
+      const pPath=pLink?resolvePart(model.bookPath,pLink.attrs.Target):'xl/persons/person.xml';
+      if(!pLink){
+        wbRelDoc.root.children.push(element(wbRelDoc.root,'Relationship',{Id:nextRelId(wbRelDoc.root),Type:personRelType,Target:relTargetFrom(model.bookPath,pPath)}));
+        wbRelsChanged=true;
+      }
+      const pRoot={name:'personList',attrs:{xmlns:NS_TC},children:[]};
+      for(const [displayName,id] of authorIds){
+        pRoot.children.push(element(pRoot,'person',{displayName,id,userId:displayName,providerId:'None'}));
+      }
+      model.zip.file(pPath,xmlBytes(makeXmlDoc(pRoot)));
+      if(ensureContentType(typesRoot,pPath,'application/vnd.ms-excel.person+xml'))ctChanged=true;
+    }
+  }
+
+  if(relsChanged){
+    if(kids(relDoc.root,'Relationship').length)model.zip.file(rPath,xmlBytes(relDoc));
+    else model.zip.remove(rPath);
+  }
+  return {wbRelsChanged,ctChanged,sheetXmlChanged};
 }

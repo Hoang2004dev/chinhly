@@ -302,7 +302,6 @@
           <label class="pop-slider"><span>Độ trắng nền</span><input aria-label="Độ trắng nền chữ" type="range" min="0" max="100" value={overlaySettings.backgroundOpacity} disabled={!overlaySettings.backgroundEnabled} on:input={e=>onoverlaychange({backgroundOpacity:Number(e.currentTarget.value)})}/><output>{overlaySettings.backgroundOpacity}%</output></label>
           <div class="pop-actions">
             <label class="check"><input type="checkbox" checked={overlaySettings.pageStep} on:change={e=>onoverlaychange({pageStep:e.currentTarget.checked})}/> Cuộn từng trang</label>
-            <label class="check"><input type="checkbox" checked={overlaySettings.labels} on:change={e=>onoverlaychange({labels:e.currentTarget.checked})}/> Hiện địa chỉ ô</label>
             <button type="button" class="pop-reset" on:click={()=>onoverlaychange({...defaultOverlay})}>Đặt lại</button>
           </div>
         </div>{/if}
@@ -327,7 +326,7 @@
         <span>Đang sửa {editTarget.sheet} · {editTarget.address} · PDF {editTarget.page}</span>
         <button disabled={saving} on:click={onapply}>Nhận sửa</button><button disabled={saving} on:click={oncancel}>Hủy (Esc)</button>
         {#if editError}<span role="alert">{editError}</span>{/if}
-      {:else}<span>✥ Kéo chữ · Nhấp đúp để sửa · Tọa độ tự lưu</span>{/if}
+      {:else}<span>Kéo chính khung chữ để di chuyển · Nhấp đúp để sửa · Tọa độ tự lưu</span>{/if}
     </div>
   {/if}
   <div class="pdf-stage" class:overlay-active={overlayOn} use:wheel>

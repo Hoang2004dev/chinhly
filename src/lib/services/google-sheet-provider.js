@@ -6,7 +6,11 @@ import {
   gsheetReadSheet,
   gsheetSave,
   gsheetClose,
-  gsheetRememberTab
+  gsheetRememberTab,
+  gsheetListComments,
+  gsheetAddComment,
+  gsheetReplyComment,
+  gsheetDeleteComment
 } from '../files.js';
 
 const MAX_ROWS = 100000;
@@ -29,15 +33,25 @@ function normalizeCellInput(input) {
   return { raw: v, text: shown, formula };
 }
 
+function normalizeNoteInput(input) {
+  const v = String(input ?? '').replace(/\r\n?/g, '\n');
+  if (v.length > 32767 || invalidText.test(v)) {
+    throw Error('Ghi chú có ký tự không hợp lệ hoặc vượt giới hạn 32.767 ký tự.');
+  }
+  return v;
+}
+
 function cloneSheetData(data) {
   const cells = Object.create(null);
   for (const [k, v] of Object.entries(data.cells || {})) {
-    cells[k] = {
+    const entry = {
       text: v.text ?? '',
       raw: v.raw ?? '',
       formula: Boolean(v.formula),
       style: v.style ? { ...v.style } : {}
     };
+    if (v.note) entry.note = String(v.note);
+    cells[k] = entry;
   }
   return {
     maxRow: Math.max(1, data.maxRow || 1),
@@ -56,7 +70,11 @@ function defaultApi() {
     readSheet: gsheetReadSheet,
     save: gsheetSave,
     close: gsheetClose,
-    rememberTab: gsheetRememberTab
+    rememberTab: gsheetRememberTab,
+    listComments: gsheetListComments,
+    addComment: gsheetAddComment,
+    replyComment: gsheetReplyComment,
+    deleteComment: gsheetDeleteComment
   };
 }
 
@@ -293,7 +311,7 @@ export class GoogleSheetProvider {
           ? { ...data.cells[key], style: { ...(data.cells[key].style || {}) } }
           : { text: '', raw: '', formula: false, style: {} };
 
-      const existingPatch = patches.get(key) || { r, c, hasValue: false, value: '', formula: false, format: null };
+      const existingPatch = patches.get(key) || { r, c, hasValue: false, value: '', formula: false, format: null, hasNote: false, note: '' };
       let touched = false;
 
       if ('value' in change) {
@@ -308,6 +326,17 @@ export class GoogleSheetProvider {
           touched = true;
         }
       }
+      if ('note' in change) {
+        const nextNote = normalizeNoteInput(change.note);
+        const curNote = base.note || '';
+        if (curNote !== nextNote) {
+          if (nextNote) base.note = nextNote;
+          else delete base.note;
+          existingPatch.hasNote = true;
+          existingPatch.note = nextNote;
+          touched = true;
+        }
+      }
       if (change.format) {
         validateFormat(change.format);
         base.style = { ...base.style, ...change.format };
@@ -316,7 +345,7 @@ export class GoogleSheetProvider {
       }
 
       if (touched) {
-        const isEmpty = !base.raw && !base.text && (!base.style || !Object.keys(base.style).length);
+        const isEmpty = !base.raw && !base.text && !base.note && (!base.style || !Object.keys(base.style).length);
         afterCells.set(key, isEmpty ? undefined : base);
         patches.set(key, existingPatch);
         nextMaxRow = Math.max(nextMaxRow, r);
@@ -924,19 +953,84 @@ export class GoogleSheetProvider {
       this.exported = this.version;
       return { spreadsheetId: this.spreadsheetId, title: this.title, appliedRequests: 0 };
     }
-    const result = await this.api.save(this.sessionId, this.pendingOps);
+    const batchLen = this.pendingOps.length;
+    const ops = this.pendingOps.slice(0, batchLen);
+    const result = await this.api.save(this.sessionId, ops);
     if (result?.newGids) {
       for (const [tempId, realGid] of Object.entries(result.newGids)) {
+        const realId = `gid:${realGid}`;
         const match = this.sheets.find(s => s.remoteId === tempId || s.id === tempId);
         if (match) {
           match.gid = Number(realGid);
-          match.remoteId = `gid:${realGid}`;
+          match.remoteId = realId;
+        }
+        // Rewrite any ops queued while saveRemote was in flight that still referenced tempId.
+        for (let i = batchLen; i < this.pendingOps.length; i++) {
+          const op = this.pendingOps[i];
+          if (op.sheetId === tempId) op.sheetId = realId;
+          if (op.sourceSheetId === tempId) op.sourceSheetId = realId;
         }
       }
     }
-    this.pendingOps = [];
-    this.exported = this.version;
+    this.pendingOps.splice(0, batchLen);
+    if (!this.pendingOps.length) {
+      this.exported = this.version;
+    }
     return result;
+  }
+
+  async flushRemote() {
+    const result = await this.saveRemote();
+    if (!this.pendingOps.length) {
+      this.saved = this.version;
+      this.exported = this.version;
+    }
+    return { ...this.status(), result, remaining: this.pendingOps.length };
+  }
+
+  async refreshSheetFromRemote(id) {
+    if (!this.sessionId || this.pendingOps.length > 0) {
+      return { changed: false, skipped: true };
+    }
+    const entry = this._getEntry(id);
+    if (entry.gid === null || entry.gid === undefined) {
+      return { changed: false, skipped: true };
+    }
+    const grid = await this.api.readSheet(this.sessionId, entry.gid);
+    // Abort apply if user edited or closed session while the network fetch was in flight.
+    if (!this.sessionId || this.pendingOps.length > 0) {
+      return { changed: false, skipped: true };
+    }
+    const widths = {};
+    for (const [k, v] of Object.entries(grid.widths || {})) widths[Number(k)] = Number(v);
+    const heights = {};
+    for (const [k, v] of Object.entries(grid.heights || {})) heights[Number(k)] = Number(v);
+    const nextData = cloneSheetData({
+      maxRow: Math.max(1, grid.maxRow || 1),
+      maxCol: Math.max(1, grid.maxCol || 1),
+      cells: grid.cells || {},
+      widths,
+      heights,
+      merges: grid.merges || [],
+      protected: Boolean(grid.protected)
+    });
+    const nextName = grid.name || entry.name;
+    const nextColor = grid.color ?? entry.color ?? '';
+    const sig = (d, n, c) =>
+      JSON.stringify([n, c, d?.maxRow, d?.maxCol, d?.protected, d?.widths, d?.heights, d?.merges, d?.cells]);
+    if (entry.loaded && entry.data && sig(entry.data, entry.name, entry.color || '') === sig(nextData, nextName, nextColor)) {
+      return { changed: false, skipped: false };
+    }
+    entry.data = nextData;
+    entry.name = nextName;
+    entry.color = nextColor;
+    entry.loaded = true;
+    return {
+      changed: true,
+      skipped: false,
+      sheet: await this.sheet(id),
+      info: this.info()
+    };
   }
 
   async exportBytes(currentSheet) {
@@ -970,6 +1064,32 @@ export class GoogleSheetProvider {
       this.redos = [];
     }
     return this.status();
+  }
+
+  async listComments() {
+    if (!this.sessionId || typeof this.api.listComments !== 'function') return [];
+    return this.api.listComments(this.sessionId);
+  }
+
+  async addComment({ content, sheet = '', cell = '', quoted = '' }) {
+    if (!this.sessionId || typeof this.api.addComment !== 'function') {
+      throw Error('Phiên Google Sheets chưa sẵn sàng để thêm nhận xét.');
+    }
+    return this.api.addComment(this.sessionId, content, sheet, cell, quoted);
+  }
+
+  async replyComment({ commentId, content = '', action = '' }) {
+    if (!this.sessionId || typeof this.api.replyComment !== 'function') {
+      throw Error('Phiên Google Sheets chưa sẵn sàng để trả lời nhận xét.');
+    }
+    return this.api.replyComment(this.sessionId, commentId, content, action);
+  }
+
+  async deleteComment(commentId) {
+    if (!this.sessionId || typeof this.api.deleteComment !== 'function') {
+      throw Error('Phiên Google Sheets chưa sẵn sàng để xóa nhận xét.');
+    }
+    return this.api.deleteComment(this.sessionId, commentId);
   }
 
   close() {

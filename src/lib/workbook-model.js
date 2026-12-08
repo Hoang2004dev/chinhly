@@ -3,6 +3,7 @@ import {colorPalette,loadTabColors,tabColor,xmlDecoder} from './tab-colors.js';
 import {tabReferences,deleteCandidates,pruneSheetParts} from './workbook-tabs.js';
 import {prepareClone,writeCloneTypes} from './workbook-clone.js';
 import {prepareRows,prepareCols} from './workbook-rows.js';
+import {readSheetAnnotations,writeSheetAnnotations} from './workbook-notes.js';
 import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
 
@@ -87,7 +88,7 @@ export class WorkbookModel {
       if (!rel || !id || this.sheets.some(s=>s.id===id)) throw Error('Liên kết sheet thiếu hoặc trùng.');
       const path=resolvePart(this.bookPath,rel.attrs.Target);
       this.sheets.push({id,name:n.attrs.name,originalName:n.attrs.name,visible:!['hidden','veryHidden'].includes(n.attrs.state),
-        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),sizes:new Map(),color:null,merges:null});
+        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),noteEdits:new Map(),comments:null,commentsDirty:false,sizes:new Map(),color:null,merges:null});
     }
     this.originalSheets=[...this.sheets];
     const visible=this.sheets.filter(s=>s.visible && s.worksheet);
@@ -105,7 +106,12 @@ export class WorkbookModel {
   async load(s) {
     if (s.base)return s.base;
     const {root}=s.rowXml?parseXml(s.rowXml):await this.xml(s.source);
-    s.base=this.readBase(root);return s.base;
+    s.base=this.readBase(root);
+    const ann=await readSheetAnnotations(this,s);
+    s.base.notes=ann.notes;
+    s.base.comments=ann.comments;
+    if(s.comments===null)s.comments=structuredClone(ann.comments);
+    return s.base;
   }
   readBase(root) {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
@@ -151,13 +157,18 @@ export class WorkbookModel {
   cell(s,a) {
     const orig=s.base.cells[a], patch=s.edits.get(a), style=this.styles.display(orig?.styleIndex??0);
     const content=patch?.value;
-    return {text:content?.value??orig?.text??'',raw:content?.value??orig?.raw??'',formula:content?.formula??orig?.formula??false,
+    const note=s.noteEdits?.has(a)?s.noteEdits.get(a):(s.base.notes?.[a]||'');
+    const out={text:content?.value??orig?.text??'',raw:content?.value??orig?.raw??'',formula:content?.formula??orig?.formula??false,
       style:patch?.format?{...style,...patch.format}:style};
+    if(note)out.note=note;
+    return out;
   }
   async sheet(id) {
     const s=this.get(id),b=await this.load(s),cells=Object.create(null);
     for(const a of Object.keys(b.cells))cells[a]=this.cell(s,a);
+    for(const a of Object.keys(b.notes||{}))if(!cells[a])cells[a]=this.cell(s,a);
     for(const a of s.edits.keys())if(!cells[a])cells[a]=this.cell(s,a);
+    for(const a of s.noteEdits?.keys()||[])if(!cells[a])cells[a]=this.cell(s,a);
     const widths={...b.widths},heights={...b.heights};
     for(const [key,v] of s.sizes)(key[0]==='r'?heights:widths)[key.slice(1)]=v;
     return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:s.merges??b.merges,protected:b.protected || this.readOnly};
@@ -175,7 +186,8 @@ export class WorkbookModel {
     return s;
   }
   async prepareEdit(id,changes) {
-    const s=await this.editable(id),b=s.base,delta=new Map(),previous=new Map();
+    const s=await this.editable(id),b=s.base,delta=new Map(),previous=new Map(),noteDelta=new Map(),notePrev=new Map();
+    if(!s.noteEdits)s.noteEdits=new Map();
     if(!Array.isArray(changes) || changes.length>MAX_CHANGES)throw Error('Mỗi lần sửa tối đa 50.000 ô.');
     for(const change of changes) {
       let {r,c}=change;
@@ -188,17 +200,30 @@ export class WorkbookModel {
         const current=this.cell(s,a);
         if(current.raw!==v.value || current.formula!==v.formula)patch.value=v;
       }
+      if('note' in change){
+        const nextNote=String(change.note??'').replace(/\r\n?/g,'\n');
+        if(nextNote.length>32767||invalidText.test(nextNote))throw Error('Ghi chú có ký tự không hợp lệ hoặc vượt giới hạn 32.767 ký tự.');
+        const curNote=noteDelta.has(a)?noteDelta.get(a):(s.noteEdits.has(a)?s.noteEdits.get(a):(s.base.notes?.[a]||''));
+        if(curNote!==nextNote){
+          if(!notePrev.has(a))notePrev.set(a,s.noteEdits.has(a)?s.noteEdits.get(a):undefined);
+          noteDelta.set(a,nextNote);
+        }
+      }
       if(change.format){validateFormat(change.format);if(!this.styles.xfs.length)throw Error('Workbook thiếu định dạng chuẩn.');
         patch.format={...patch.format,...change.format};}
       if('value' in patch || 'format' in patch){previous.set(a,old);delta.set(a,patch);}
     }
-    const put=map=>{for(const [a,v] of map){if(v===undefined)s.edits.delete(a);else s.edits.set(a,v);}};
-    return {s,delta,previous,put};
+    const put=(map,nMap)=>{
+      for(const [a,v] of map){if(v===undefined)s.edits.delete(a);else s.edits.set(a,v);}
+      for(const [a,v] of nMap){if(v===undefined)s.noteEdits.delete(a);else s.noteEdits.set(a,v);}
+    };
+    return {s,delta,previous,noteDelta,notePrev,put};
   }
   async edit(id,changes) {
-    const {s,delta,previous,put}=await this.prepareEdit(id,changes);
-    if(delta.size)this.txn(()=>put(delta),()=>put(previous));
-    const cells=Object.fromEntries(Array.from(delta.keys(),a=>[a,this.cell(s,a)]));
+    const {s,delta,previous,noteDelta,notePrev,put}=await this.prepareEdit(id,changes);
+    if(delta.size||noteDelta.size)this.txn(()=>put(delta,noteDelta),()=>put(previous,notePrev));
+    const touched=new Set([...delta.keys(),...noteDelta.keys()]);
+    const cells=Object.fromEntries(Array.from(touched,a=>[a,this.cell(s,a)]));
     return {...this.status(),cells};
   }
   async editMany(batches) {
@@ -208,10 +233,52 @@ export class WorkbookModel {
     const prepared=[];
     for(const b of batches){
       const patch=await this.prepareEdit(b.id,b.changes);
-      if(patch.delta.size)prepared.push(patch);
+      if(patch.delta.size||patch.noteDelta.size)prepared.push(patch);
     }
-    if(prepared.length)this.txn(()=>prepared.forEach(p=>p.put(p.delta)),()=>prepared.forEach(p=>p.put(p.previous)));
+    if(prepared.length)this.txn(()=>prepared.forEach(p=>p.put(p.delta,p.noteDelta)),()=>prepared.forEach(p=>p.put(p.previous,p.notePrev)));
     return this.status();
+  }
+  async listComments() {
+    const out=[];
+    for(const s of this.sheets.filter(sh=>sh.visible&&sh.worksheet)){
+      await this.load(s);
+      for(const c of s.comments||[])out.push({...structuredClone(c),sheet:s.name,sheetId:s.id});
+    }
+    return out;
+  }
+  async commentAction(id,op) {
+    const s=await this.editable(id);
+    const before=structuredClone(s.comments||[]);
+    const beforeDirty=s.commentsDirty;
+    const next=structuredClone(before);
+    const kind=op?.action;
+    const now=new Date().toISOString();
+    const makeId=()=>'{'+crypto.randomUUID().toUpperCase()+'}';
+    let item=null;
+    if(kind==='add'){
+      const body=String(op.content||'').trim();
+      if(!body)throw Error('Hãy nhập nội dung nhận xét.');
+      const cellRef=String(op.cell||'A1').trim().toUpperCase();
+      item={id:makeId(),sheet:s.name,sheetId:s.id,cell:cellRef,author:op.author||'Người dùng',text:body,time:now,resolved:false,quoted:String(op.quoted||''),replies:[]};
+      next.unshift(item);
+    }else if(kind==='reply'||kind==='resolve'||kind==='reopen'){
+      const target=next.find(c=>c.id===op.commentId);
+      if(!target)throw Error('Không tìm thấy nhận xét.');
+      const body=String(op.content||'').trim();
+      if(kind==='reply'&&!body)throw Error('Hãy nhập nội dung trả lời.');
+      if(body)target.replies.push({id:makeId(),author:op.author||'Người dùng',text:body,time:now,action:kind==='reply'?'':kind});
+      if(kind==='resolve')target.resolved=true;
+      if(kind==='reopen')target.resolved=false;
+      item=structuredClone(target);
+    }else if(kind==='delete'){
+      const idx=next.findIndex(c=>c.id===op.commentId);
+      if(idx<0)throw Error('Không tìm thấy nhận xét cần xóa.');
+      next.splice(idx,1);
+    }else{
+      throw Error('Thao tác nhận xét không hợp lệ.');
+    }
+    this.txn(()=>{s.comments=structuredClone(next);s.commentsDirty=true;},()=>{s.comments=structuredClone(before);s.commentsDirty=beforeDirty;});
+    return {...this.status(),item,comments:await this.listComments()};
   }
   async rows(id,options) {return prepareRows(this,id,options);}
   async cols(id,options) {return prepareCols(this,id,options);}
@@ -410,6 +477,13 @@ export class WorkbookModel {
           this.zip.remove(path);
           for(const ct of kids(types.root,'Override'))if(ct.attrs.PartName==='/'+path){remove(types.root,ct);ctChanged=true;}
         }
+      }
+      for(const s of this.sheets)if(s.noteEdits?.size||s.commentsDirty){
+        const sheetXml=await this.xml(s.path);
+        const res=await writeSheetAnnotations(this,s,sheetXml.root,relDoc,types.root);
+        if(res.sheetXmlChanged)this.zip.file(s.path,xmlBytes(sheetXml));
+        if(res.wbRelsChanged)relsChanged=true;
+        if(res.ctChanged)ctChanged=true;
       }
       if(stylesDoc && styles.cache.size)this.zip.file(this.stylesPath,xmlBytes(stylesDoc));
       if(structural){

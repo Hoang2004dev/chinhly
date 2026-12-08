@@ -9,17 +9,27 @@
   $: canDrag=settings.dragMode!=='off'&&!blocked&&!editTarget;
   $: if(editTarget&&editTarget.page===page&&editTarget!==focusedTarget){focusedTarget=editTarget;tick().then(()=>editor?.focus());}
   $: if(!editTarget)focusedTarget=null;
+  // Largest x/y (percent of the page) that keeps each cell fully visible, measured from the DOM.
+  function limitsFor(){
+    const lb=layer?.getBoundingClientRect(),out={};
+    if(!lb||!lb.width||!lb.height)return out;
+    for(const el of layer.querySelectorAll('.floating-cell[data-col]')){
+      const r=el.getBoundingClientRect();
+      out[Number(el.dataset.col)]={x:Math.max(0,100-r.width*100/lb.width),y:Math.max(0,100-r.height*100/lb.height)};
+    }
+    return out;
+  }
   function start(e,cell){
     if(blocked||editTarget||settings.dragMode==='off'||e.button!==0||!e.isPrimary||drag)return;
     const b=layer.getBoundingClientRect();if(!b.width||!b.height)return;
     e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);
     drag={pointer:e.pointerId,node:e.currentTarget,x:e.clientX,y:e.clientY,width:b.width,height:b.height,
-      cells,columns:settings.dragMode==='row'?cells.map(c=>c.col):[cell.col]};
+      cells,limits:limitsFor(),columns:settings.dragMode==='row'?cells.map(c=>c.col):[cell.col]};
     preview={};
   }
   function move(e){
     if(!drag||drag.pointer!==e.pointerId)return;
-    preview=moveOverlayCells(drag.cells,drag.columns,(e.clientX-drag.x)*100/drag.width,(e.clientY-drag.y)*100/drag.height);
+    preview=moveOverlayCells(drag.cells,drag.columns,(e.clientX-drag.x)*100/drag.width,(e.clientY-drag.y)*100/drag.height,drag.limits);
   }
   function finish(e,cancel=false){
     if(!drag||drag.pointer!==e.pointerId)return;
@@ -32,7 +42,7 @@
     if(blocked||editTarget||settings.dragMode==='off')return;
     const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
     if(!delta)return;e.preventDefault();e.stopPropagation();const f=e.shiftKey?5:1;
-    onmove(moveOverlayCells(cells,settings.dragMode==='row'?cells.map(c=>c.col):[c.col],delta[0]*f,delta[1]*f));
+    onmove(moveOverlayCells(cells,settings.dragMode==='row'?cells.map(c=>c.col):[c.col],delta[0]*f,delta[1]*f,limitsFor()));
   }
   function editKey(e){
     if(e.isComposing||e.keyCode===229)return;
@@ -44,7 +54,7 @@
   {#each cells as c (c.col)}
     {@const point=preview[c.col]||c.point}
     {@const editing=editTarget?.page===page&&editTarget?.address===c.address}
-    <div class="floating-cell" class:editing style:left={(editing?Math.min(55,point.x):point.x)+'%'} style:top={(editing?Math.min(65,point.y):point.y)+'%'} style:max-width={(100-(editing?Math.min(55,point.x):point.x))+'%'} style:max-height={(100-(editing?Math.min(65,point.y):point.y))+'%'}>
+    <div class="floating-cell" class:editing data-col={c.col} style:left={(editing?Math.min(55,point.x):point.x)+'%'} style:top={(editing?Math.min(65,point.y):point.y)+'%'} style:max-width={editing?(100-Math.min(55,point.x))+'%':'100%'} style:max-height={editing?(100-Math.min(65,point.y))+'%':'100%'}>
       {#if editing}
         <div class="inline-editor">
           <label class="editor-caption" for={'overlay-editor-'+page}>{c.sheet} · {c.address} · PDF {page}</label>
@@ -53,14 +63,10 @@
           <div class="actions"><button disabled={saving} on:click={oncancel}>Hủy</button><button class="primary" disabled={saving} on:click={onapply}>Nhận sửa</button></div>
         </div>
       {:else}
-        <div class="cell-tools">
-          <!-- Keep the grip in layout when locked: removing it shifts the value upward. -->
-          <button class="grip" class:grip-hidden={!canDrag} disabled={!canDrag} aria-label={'Kéo '+(settings.dragMode==='row'?'cả hàng':'ô '+c.address)} title="Kéo để đặt vị trí; phím mũi tên để chỉnh nhẹ" on:pointerdown={e=>start(e,c)} on:pointermove={move} on:pointerup={e=>finish(e)} on:pointercancel={e=>finish(e,true)} on:lostpointercapture={e=>finish(e,true)} on:keydown={e=>nudge(e,c)}>✥</button>
-          {#if settings.labels}<span class="caption" style:opacity={settings.textOpacity/100}>{c.address}</span>{/if}
-        </div>
+        <!-- The text box itself is the drag handle: no grip button and no cell-address caption to get in the way. -->
         {#if c.editable&&!blocked&&!editTarget}
-          <button class="value" class:backed={backing.padded} style:background-color={backing.color} title="Nhấp đúp hoặc Enter để sửa trực tiếp" on:dblclick={()=>onedit(c)} on:keydown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onedit(c)}}}><span style:opacity={settings.textOpacity/100}>{c.text||'∅'}</span></button>
-        {:else}<div class="value readonly" class:backed={backing.padded} style:background-color={backing.color} title={c.reason}><span style:opacity={settings.textOpacity/100}>{c.text||'∅'}</span></div>{/if}
+          <button class="value" class:backed={backing.padded} class:draggable={canDrag} class:dragging={drag&&drag.columns.includes(c.col)} style:background-color={backing.color} title={(canDrag?'Kéo để di chuyển · ':'')+'Nhấp đúp hoặc Enter để sửa '+c.address} on:pointerdown={e=>start(e,c)} on:pointermove={move} on:pointerup={e=>finish(e)} on:pointercancel={e=>finish(e,true)} on:lostpointercapture={e=>finish(e,true)} on:dblclick={()=>onedit(c)} on:keydown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onedit(c)}else nudge(e,c)}}><span style:opacity={settings.textOpacity/100}>{c.text||'∅'}</span></button>
+        {:else}<div class="value readonly" role="presentation" class:backed={backing.padded} class:draggable={canDrag} class:dragging={drag&&drag.columns.includes(c.col)} style:background-color={backing.color} title={c.reason} on:pointerdown={e=>start(e,c)} on:pointermove={move} on:pointerup={e=>finish(e)} on:pointercancel={e=>finish(e,true)} on:lostpointercapture={e=>finish(e,true)}><span style:opacity={settings.textOpacity/100}>{c.text||'∅'}</span></div>{/if}
       {/if}
     </div>
   {/each}
@@ -69,8 +75,6 @@
 .layer{position:absolute;inset:0;pointer-events:none;z-index:2;font-family:"Segoe UI",Arial,sans-serif;font-weight:600;line-height:1.25}
 .floating-cell{position:absolute;min-width:0;overflow:hidden;overflow-wrap:anywhere;white-space:pre-wrap;pointer-events:none}
 .floating-cell.editing{z-index:5;overflow:auto;pointer-events:auto;width:min(430px,95%);min-width:0;overscroll-behavior:contain}
-.cell-tools{display:flex;align-items:center;gap:4px;height:auto;line-height:1.1}.caption{font-size:11px;font-weight:500}
-.grip,.grip:hover:enabled,.grip:active:enabled{font:14px/1 sans-serif;padding:2px 4px;border:1px solid currentColor;border-radius:3px;background:transparent;color:inherit;cursor:grab;touch-action:none;pointer-events:auto;user-select:none}.grip:active{cursor:grabbing}.grip.grip-hidden{visibility:hidden;pointer-events:none}
-.value,.value:hover:enabled,.value:active:enabled{display:block;width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;pointer-events:auto;cursor:text}.value.backed,.value.backed:hover:enabled,.value.backed:active:enabled{padding:2px 4px;border-radius:3px}.value.readonly{pointer-events:none}
+.value,.value:hover:enabled,.value:active:enabled{display:block;width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;pointer-events:auto;cursor:text}.value.backed,.value.backed:hover:enabled,.value.backed:active:enabled{padding:2px 4px;border-radius:3px}.value.draggable{cursor:grab;touch-action:none;user-select:none}.value.dragging{cursor:grabbing}.value.readonly{pointer-events:none}.value.readonly.draggable{pointer-events:auto}
 .inline-editor{background:#fff;border:1px solid #92aca1;border-radius:5px;padding:6px;color:#213444;font:12px/1.4 "Segoe UI",sans-serif;white-space:normal;box-shadow:0 2px 7px #0002}.inline-editor textarea{display:block;width:100%;min-width:0;resize:vertical;font:inherit;font-size:15px;margin:4px 0;padding:4px}.editor-caption{font-weight:600;overflow-wrap:anywhere}.error{color:#9e261c}.actions{display:flex;justify-content:flex-end;gap:4px;margin-top:5px}
 </style>

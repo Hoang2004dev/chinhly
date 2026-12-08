@@ -4,13 +4,14 @@ import {readFileSync} from 'node:fs';
 import {normalizeOverlay,overlayCells,moveOverlayCells} from '../src/lib/text-overlay.js';
 const source=readFileSync(new URL('../src/lib/PageOverlay.svelte',import.meta.url),'utf8');
 const snapshot={model:{name:'test',maxRow:6,maxCol:8,merges:[],cells:{H5:{text:'1,TLKS'},H6:{text:'2,3'}}},editable:true,sheetId:'s',workbook:{}};
-test('grip remains in layout and is hidden and disabled rather than removed when locked or busy',()=>{
+test('the text box itself is the drag handle; grip button and address caption are gone and locking disables dragging',()=>{
  assert.match(source,/\$: canDrag=settings\.dragMode!==\x27off\x27&&!blocked&&!editTarget/);
- const tools=source.slice(source.indexOf('<div class="cell-tools">'),source.indexOf('{#if c.editable'));
- assert.match(tools,/<button class="grip" class:grip-hidden=\{!canDrag\} disabled=\{!canDrag\}/);
- assert.doesNotMatch(tools.slice(0,tools.indexOf('<button')), /\{#if/);
- assert.match(source,/\.grip\.grip-hidden\{visibility:hidden;pointer-events:none\}/);
- assert.doesNotMatch(source,/\.grip\.grip-hidden\{[^}]*display\s*:/);
+ assert.doesNotMatch(source,/class="grip"|cell-tools|class="caption"/);
+ const values=source.split(/(?=<(?:button|div) class="value)/).slice(1).map(s=>s.slice(0,s.indexOf('</span>')));
+ assert.equal(values.length,2);
+ for(const v of values){assert.match(v,/class:draggable=\{canDrag\}/);assert.match(v,/on:pointerdown=\{e=>start\(e,c\)\}/);assert.match(v,/on:lostpointercapture/);}
+ assert.match(source,/\.value\.draggable\{[^}]*cursor:grab[^}]*touch-action:none/);
+ assert.match(source,/\.value\.readonly\.draggable\{pointer-events:auto\}/);
 });
 test('changing lock mode keeps every dragged point and mapped cell across anchors, labels and stored settings',()=>{
  for(const anchor of ['page','screen'])for(const labels of [true,false])for(const column of [8,-1]){

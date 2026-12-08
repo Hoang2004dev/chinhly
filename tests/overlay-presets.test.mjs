@@ -63,7 +63,7 @@ test('invalid saved records are filtered and coordinates normalized before use',
   const p={id:'a',name:'Valid',savedAt:NaN,layout:{x:999,anchor:'bad',positions:{8:{x:500,y:-3},999:{x:2,y:3}}}};
   const list=normalizePresets([null,{},p,p,{id:'b',name:'No layout'},{id:'c',name:' ',layout:{}}]);
   assert.equal(list.length,1);assert.equal(list[0].savedAt,0);assert.equal(list[0].layout.x,85);
-  assert.equal(list[0].layout.anchor,'page');assert.deepEqual(list[0].layout.positions,{8:{x:95,y:0}});
+  assert.equal(list[0].layout.anchor,'page');assert.deepEqual(list[0].layout.positions,{8:{x:100,y:0}});
 });
 
 test('storage failures report errors without claiming a save or destroying existing entries',()=>{
