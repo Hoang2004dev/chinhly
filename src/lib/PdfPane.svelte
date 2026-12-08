@@ -1,6 +1,5 @@
 <script>
   import {tick, onDestroy} from 'svelte';
-  import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
   import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
   import {readRange} from './files.js';
   import {RenderCache,pageKey} from './pdf-cache.js';
@@ -14,7 +13,6 @@
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import { shouldAlignRight } from './ui/popover.js';
   import { defaultKeys } from './keys.js';
-  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
   export let pdfPagePosition=null, onpositionchange=()=>true;
@@ -56,6 +54,7 @@
   let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
   let rotation=0, zoom='fit', loading=false, issue='', pageInput='', pageTyping=false;
   let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='';
+  let dpr=window.devicePixelRatio||1;
   const speed=turboSettings(navigator.deviceMemory);
   let renderedSinceCleanup=0;
   const releaseCanvas=canvas=>{canvas.width=0;canvas.height=0;};
@@ -78,25 +77,27 @@
   })();
   $: if (!pageTyping) pageInput=currentPage?String(currentPage):'';
   $: if (!paneActive||overlayBusy||editTarget) positionOpen=false;
-  $: visible=visiblePages(layout.pages,top,viewHeight,editTarget);
+  $: firstVisible=pageAt(layout.pages,top);
+  $: lastVisible=pageAt(layout.pages,top+viewHeight);
+  $: editedPage=editTarget?.page;
+  $: visible=visiblePages(layout.pages,firstVisible,lastVisible,editedPage);
   function pageNumberAt(pages,y,probe){return pages.length?pageAt(pages,y+probe)+1:0;}
-  function visiblePages(pages,y,h,target){
-    const shown=pages.slice(Math.max(0,pageAt(pages,y)-1),pageAt(pages,y+h)+2);
-    const pinned=target&&pages[target.page-1];
+  function visiblePages(pages,start,end,editPage){
+    const shown=pages.slice(Math.max(0,start-1),end+2);
+    const pinned=editPage&&pages[editPage-1];
     return pinned&&!shown.some(p=>p.n===pinned.n)?[...shown,pinned].sort((a,b)=>a.n-b.n):shown;
   }
-  $: if(paneActive)planPages(pdf,layout.pages,top,viewHeight,rotation,direction,editTarget);
+  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,editedPage);
   else {lastPlan='';cache.clear();}
-  function planPages(doc,pages,y,h,angle,dir,target){
+  function planPages(doc,pages,start,end,angle,dir,dpr,editPage){
     if(!doc||!pages.length)return;
-    const start=pageAt(pages,y),end=pageAt(pages,y+h);
-    const {items,pinned}=turboPlan(pages,start,end,dir,angle,speed,window.devicePixelRatio||1,target?.page);
+    const {items,pinned}=turboPlan(pages,start,end,dir,angle,speed,dpr,editPage);
     const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle}}));
     const signature=plan.map(x=>x.key+(x.urgent?'!':'')).join('|')+';'+pinned.join('|');
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
   }
-  function onScroll(){const next=host.scrollTop;if(next!==lastTop)direction=next>lastTop?1:-1;lastTop=next;top=next;}
+  function onScroll(){const next=host.scrollTop;if(next!==lastTop)direction=next>lastTop?1:-1;lastTop=next;top=next;dpr=window.devicePixelRatio||1;}
 
 
   export async function load(file) {
@@ -113,14 +114,19 @@
       const options={isEvalSupported:false,cMapUrl:assets+'cmaps/',cMapPacked:true,wasmUrl:assets+'wasm/',standardFontDataUrl:assets+'standard_fonts/',iccUrl:assets+'iccs/'};
       const read=(start,end)=>readRange(file.id,start,end);
       const readBytes=(start,end,check)=>readPdfBytes(read,start,end,{alive:check});
-      if(file.size<=speed.fullReadBytes){
+      const fullRead=file.size<=speed.fullReadBytes;
+      const [pdfjs, data]=await Promise.all([
+        import('pdfjs-dist/legacy/build/pdf.mjs'),
+        readBytes(0,fullRead?file.size:chunk,()=>token===serial)
+      ]);
+      if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
+      pdfjs.GlobalWorkerOptions.workerSrc=workerUrl;
+      if(fullRead){
         // Small files: one contiguous buffer transferred to the PDF worker.
-        const data=await readBytes(0,file.size,()=>token===serial);
         task=pdfjs.getDocument({...options,data});
       }else{
         // Fetch larger files on demand instead of warming the entire PDF.
-        const head=await readBytes(0,Math.min(chunk,file.size),()=>token===serial);
-        transport=new pdfjs.PDFDataRangeTransport(file.size,head,true,file.name);
+        transport=new pdfjs.PDFDataRangeTransport(file.size,data,true,file.name);
         transport.abort=()=>{alive=false};
         transport.requestDataRange=(begin,end)=>{
           readBytes(begin,end,()=>alive).then(data=>{
@@ -211,6 +217,7 @@
   }
   function resize(node){
     const ro=new ResizeObserver(async()=>{
+      dpr=window.devicePixelRatio||1;
       const w=node.clientWidth,h=node.clientHeight;
       if(w<=0||h<=0||(w===viewWidth&&h===viewHeight))return;
       const token=++resizeSerial,doc=pdf;

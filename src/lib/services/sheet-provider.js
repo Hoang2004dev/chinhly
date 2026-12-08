@@ -53,7 +53,7 @@ export class LocalWorkbookProvider {
     this.client = client;
   }
 
-  open(bytes) { return this.client.open(bytes); }
+  open(bytes, options) { return this.client.open(bytes, options); }
   info() { return this.client.info(); }
   sheet(id) { return this.client.sheet(id); }
   edit(id, changes) { return this.client.edit(id, changes); }

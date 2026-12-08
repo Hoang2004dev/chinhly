@@ -6,6 +6,7 @@ import {
   LocalWorkbookProvider
 } from '../src/lib/services/sheet-provider.js';
 import { WorkspaceBridge } from '../src/lib/services/workspace-bridge.js';
+import { WorkbookClient } from '../src/lib/workbook-client.js';
 import {
   CONNECTOR_KINDS,
   ConnectorRegistry,
@@ -41,6 +42,32 @@ test('SheetProvider contract validates backends and LocalWorkbookProvider delega
   provider.merge('s1', { r1: 1, c1: 1, r2: 2, c2: 2 }, 'merge');
   provider.close('done');
   assert.deepEqual(calls.map(([m]) => m), ['edit', 'merge', 'close']);
+});
+
+test('Opening a local workbook transfers only a complete, explicitly owned buffer', async (t) => {
+  const originalWorker = globalThis.Worker;
+  t.after(() => {
+    if (originalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = originalWorker;
+  });
+  globalThis.Worker = class {
+    postMessage(message, transfer) {
+      const { key, args } = structuredClone(message, { transfer });
+      this.onmessage({ data: { key, result: [...args[0]] } });
+    }
+    terminate() {}
+  };
+
+  const provider = new LocalWorkbookProvider(new WorkbookClient());
+  const owned = Uint8Array.of(1, 2, 3);
+  assert.deepEqual(await provider.open(owned, { transferSource: true }), [1, 2, 3]);
+  assert.equal(owned.byteLength, 0);
+
+  const retained = Uint8Array.of(4, 5, 6);
+  assert.deepEqual(await provider.open(retained), [4, 5, 6]);
+  assert.deepEqual(await provider.open(retained.subarray(1), { transferSource: true }), [5, 6]);
+  assert.equal(retained.byteLength, 3);
+  provider.close();
 });
 
 test('WorkspaceBridge registers tools, exposes schemas, executes actions and isolates subscriber errors', async () => {

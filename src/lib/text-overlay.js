@@ -29,9 +29,8 @@ export function overlayColumn(model,column){
   const n=model?.maxCol||0;
   return n>=8?8:n===2?2:n>=4?4:Math.max(1,n);
 }
-export function overlayTarget(snapshot,pageInfo,settings){
-  const m=snapshot?.model, page=pageInfo?.page||0,total=pageInfo?.total||0;
-  const prefs=normalizeOverlay(settings),row=prefs.firstRow+page-1;
+function overlayContext(m,pageInfo,prefs){
+  const page=pageInfo?.page||0,total=pageInfo?.total||0,row=prefs.firstRow+page-1;
   const col=overlayColumn(m,prefs.column);
   const base={page,total,row,col,ready:false,editable:false,text:'',address:'',warning:'',reason:''};
   if(!m||!page||page>total)return {...base,reason:'Mở cả Excel và PDF để hiển thị chữ.'};
@@ -40,6 +39,12 @@ export function overlayTarget(snapshot,pageInfo,settings){
   const info={...base,sheet:m.name,warning,count};
   if(row<1||row>m.maxRow)return {...info,reason:'Trang này không có dòng Excel tương ứng.'};
   if(col>m.maxCol)return {...info,reason:'Cột đã chọn không có trong sheet.'};
+  return info;
+}
+export function overlayTarget(snapshot,pageInfo,settings){
+  const m=snapshot?.model,prefs=normalizeOverlay(settings),info=overlayContext(m,pageInfo,prefs);
+  if(info.reason)return info;
+  const {row,col}=info;
   if(col===-1){
     const last=Math.min(m.maxCol,8);
     const values=Array.from({length:last},(_,i)=>String(m.cells[addr(row,i+1)]?.text??'')).filter(Boolean);
@@ -47,16 +52,20 @@ export function overlayTarget(snapshot,pageInfo,settings){
   }
   if(col===-2){
     if(!prefs.columns.length)return {...info,reason:'Chọn ít nhất một cột trong mục Cột.'};
-    const picked=prefs.columns.filter(c=>c>=1&&c<=m.maxCol);
+    const picked=prefs.columns.filter(c=>c<=m.maxCol);
     if(!picked.length)return {...info,reason:'Các cột đã chọn không có trong sheet.'};
-    if(picked.length===1)return overlayTarget(snapshot,pageInfo,{...prefs,column:picked[0]});
+    if(picked.length===1)return overlayCell(snapshot,info,picked[0]);
     const values=picked.map(c=>String(m.cells[addr(row,c)]?.text??'')).filter(Boolean);
     return {...info,ready:true,text:values.join('\n'),address:picked.map(c=>addr(row,c)).join(', '),reason:'Nhấp đúp từng ô chữ nổi trên PDF để sửa.'};
   }
+  return overlayCell(snapshot,info,col);
+}
+function overlayCell(snapshot,info,col){
+  const {model:m}=snapshot,{row}=info;
   const address=addr(row,col),cell=m.cells[address]||{};
   const merged=(m.merges||[]).some(v=>v.r1<=row&&row<=v.r2&&v.c1<=col&&col<=v.c2);
   const editable=Boolean(snapshot.editable&&!cell.formula&&!merged);
-  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,
+  return {...info,col,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,
     reason:editable?'':cell.formula?'Ô công thức chỉ xem.':merged?'Ô gộp chỉ xem.':'Excel đang bận hoặc chỉ đọc.',
     workbook:snapshot.workbook,model:m,sheetId:snapshot.sheetId};
 }
@@ -82,15 +91,15 @@ export function normalizePositions(value){
   return out;
 }
 export function overlayCells(snapshot,pageInfo,settings){
-  const prefs=normalizeOverlay(settings), root=overlayTarget(snapshot,pageInfo,prefs);
-  if(!root.ready)return [];
-  const cols=root.col===-1
+  const prefs=normalizeOverlay(settings),info=overlayContext(snapshot?.model,pageInfo,prefs);
+  if(info.reason)return [];
+  const cols=info.col===-1
     ?Array.from({length:Math.min(8,snapshot.model.maxCol)},(_,i)=>i+1)
-    :root.col===-2
-      ?prefs.columns.filter(c=>c>=1&&c<=snapshot.model.maxCol)
-      :[root.col];
+    :info.col===-2
+      ?prefs.columns.filter(c=>c<=snapshot.model.maxCol)
+      :[info.col];
   return cols.map((col,i)=>{
-    const target=overlayTarget(snapshot,pageInfo,{...prefs,column:col});
+    const target=overlayCell(snapshot,info,col);
     const point=prefs.positions[col]||{x:prefs.x,y:Math.min(95,prefs.y+(cols.length>1?i*7:0))};
     return {...target,point};
   });

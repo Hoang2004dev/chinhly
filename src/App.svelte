@@ -145,7 +145,7 @@
   async function loadFile(kind,file){
     if(kind==='excel'){
       const bytes=await readExcel(file.id);
-      await excel.load(bytes,file.name,file.workbookKey);
+      await excel.load(bytes,file.name,file.workbookKey,{transferSource:true});
       excelFile=file;tell('Đã mở '+file.name);
       integrationHub.bridge.emit('excel:loaded',{name:file.name});
     }else{await pdf.load(file);pdfFile=file;integrationHub.bridge.emit('pdf:loaded',{name:file.name});}

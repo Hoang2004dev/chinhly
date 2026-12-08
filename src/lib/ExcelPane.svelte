@@ -157,15 +157,15 @@
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
     rememberWorkbookSheet(workbookKey,id,next.name);
   }
-  export async function load(bytes,name,key='') {
-    return loadProvider(assertSheetProvider(providerFactory()),name,bytes,key);
+  export async function load(bytes,name,key='',openOptions) {
+    return loadProvider(providerFactory(),name,bytes,key,openOptions);
   }
-  export async function loadProvider(provider,name,source=undefined,key='') {
-    await tail;
+  export async function loadProvider(provider,name,source=undefined,key='',openOptions) {
     const candidate=assertSheetProvider(provider);
+    await tail;
     frozen=true;
     try{
-      const data=source!==undefined?await candidate.open(source):await candidate.info();
+      const data=source===undefined?await candidate.info():await candidate.open(source,openOptions);
       const id=workbookStartSheet(data,key);
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
