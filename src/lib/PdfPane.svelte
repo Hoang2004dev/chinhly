@@ -22,7 +22,7 @@
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
   export let onpresets=()=>{};
-  export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
+  export let overlaySnapshot=null, overlayBusy=false, editTarget=null, saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
   export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{};
@@ -222,6 +222,7 @@
     });ro.observe(node);return {destroy:()=>{resizeSerial++;ro.disconnect()}};
   }
   export function scrollByPx(delta){host?.scrollBy({top:delta})}
+  export function focusViewer(){host?.focus({preventScroll:true});}
   export function currentNumber(){return pageNumberAt(layout.pages,host?.scrollTop??top,pageProbe);}
   export function getSnapshot(){
     return {title,loaded:!!pdf,page:currentNumber(),total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100)};
@@ -239,7 +240,7 @@
     if(e.isComposing||e.keyCode===229||!['Enter','Escape'].includes(e.key))return;
     e.preventDefault();
     if(e.key==='Enter'&&/^\d+$/.test(pageInput.trim()))goPage(pageInput);
-    host.focus({preventScroll:true});
+    focusViewer();
   }
   function cancelPageInput(){
     pageTyping=false;
@@ -256,7 +257,7 @@
     const position=reset?null:normalizePagePosition(anchor.fraction);
     const saved=onpositionchange(position);
     positionOpen=false;
-    host.focus({preventScroll:true});
+    focusViewer();
     const message=reset?'Sẽ dừng ở đầu trang khi chuyển trang PDF.':`Đã đặt vị trí dừng PDF ở ${Math.round(position*100)}% chiều cao trang.`;
     onmessage(saved?message:message+' Chưa lưu được cài đặt cho lần mở sau.');
   }
@@ -421,7 +422,7 @@
             use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
             </div>
           {/if}
         {/each}
@@ -442,7 +443,7 @@
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
     <div class="screen-layer">
-      <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
     </div>
   {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}

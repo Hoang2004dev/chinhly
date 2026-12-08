@@ -879,6 +879,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "uuid",
+ "webkit2gtk",
  "zip",
 ]
 

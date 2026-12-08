@@ -1,14 +1,14 @@
 <script>
   import {tick} from 'svelte';
   import {moveOverlayCells,overlayBackground} from './text-overlay.js';
-  export let cells=[], settings, page, blocked=false, editTarget=null, draft='', saving=false, error='';
+  export let cells=[], settings, page, blocked=false, editTarget=null, saving=false, error='';
   export let onmove=()=>{}, onedit=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   let layer, editor, drag=null, preview={};
-  let focusedTarget=null;
+  let focusedTarget=null, composing=false;
   $: backing=overlayBackground(settings);
   $: canDrag=settings.dragMode!=='off'&&!blocked&&!editTarget;
   $: if(editTarget&&editTarget.page===page&&editTarget!==focusedTarget){focusedTarget=editTarget;tick().then(()=>editor?.focus());}
-  $: if(!editTarget)focusedTarget=null;
+  $: if(!editTarget){focusedTarget=null;composing=false;}
   function start(e,cell){
     if(blocked||editTarget||settings.dragMode==='off'||e.button!==0||!e.isPrimary||drag)return;
     const b=layer.getBoundingClientRect();if(!b.width||!b.height)return;
@@ -34,10 +34,14 @@
     if(!delta)return;e.preventDefault();e.stopPropagation();const f=e.shiftKey?5:1;
     onmove(moveOverlayCells(cells,settings.dragMode==='row'?cells.map(c=>c.col):[c.col],delta[0]*f,delta[1]*f));
   }
+  function updateDraft(e){ondraft(e.currentTarget.value);}
+  function finishComposition(e){composing=false;updateDraft(e);}
   function editKey(e){
-    if(e.isComposing||e.keyCode===229)return;
+    if(composing||e.isComposing||e.keyCode===229)return;
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();oncancel();}
-    else if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();e.stopPropagation();onapply();}
+    else if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+      e.preventDefault();e.stopPropagation();updateDraft(e);onapply();
+    }
   }
 </script>
 <div class="layer" bind:this={layer} style:color={settings.color} style:font-size={settings.size+'px'}>
@@ -48,7 +52,9 @@
       {#if editing}
         <div class="inline-editor">
           <label class="editor-caption" for={'overlay-editor-'+page}>{c.sheet} · {c.address} · PDF {page}</label>
-          <textarea id={'overlay-editor-'+page} bind:this={editor} aria-label={'Sửa ô '+c.address} value={draft} on:input={e=>ondraft(e.currentTarget.value)} on:keydown={editKey} disabled={saving} rows="3"></textarea>
+          <textarea id={'overlay-editor-'+page} bind:this={editor} aria-label={'Sửa ô '+c.address} value={editTarget.raw}
+            on:input={updateDraft} on:keydown={editKey} on:compositionstart={()=>composing=true} on:compositionend={finishComposition}
+            readonly={saving} rows="3"></textarea>
           {#if error}<div class="error" role="alert">{error}</div>{/if}
           <div class="actions"><button disabled={saving} on:click={oncancel}>Hủy</button><button class="primary" disabled={saving} on:click={onapply}>Nhận sửa</button></div>
         </div>

@@ -489,6 +489,17 @@ pub fn run() {
         .setup(|app| {
             let path = app.path().app_data_dir()?.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                use webkit2gtk::{InputMethodContextExt, WebViewExt};
+
+                window.with_webview(|webview| {
+                    // Wry disables inline composition on GTK by default.
+                    if let Some(context) = webview.inner().input_method_context() {
+                        context.set_enable_preedit(true);
+                    }
+                })?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
