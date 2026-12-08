@@ -1,0 +1,29 @@
+name: Build Linux desktop
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: bash CAI_DAT_LINUX.sh
+      - name: Test and package DEB
+        run: bash DONG_GOI_APP.sh --deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Doi-Chieu-Excel-PDF-Linux-x64
+          path: RELEASE/Linux_*/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-build-logs
+          path: build-logs/

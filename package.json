@@ -16,7 +16,7 @@
     "pretest": "node scripts/check-source.mjs",
     "prebuild": "node scripts/check-source.mjs",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build --bundles nsis"
+    "desktop:build": "tauri build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

@@ -1,6 +1,7 @@
 ĐỐI CHIẾU EXCEL PDF — R5.5 DESKTOP (5.4.10)
 
-Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
+Windows 10/11 x64: mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
+Linux Mint/Ubuntu: cài gói DEB hoặc chạy AppImage đã đóng gói.
 Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
@@ -49,3 +50,8 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
+
+7. Mở thư mục PDF bằng nút mở thư mục, chọn tab file phía dưới.
+   Cache cuốn chiếu tự bỏ ảnh trang cũ, giữ trang gần vị trí xem.
+   Đóng/mở lại khung PDF sẽ tạo lại ảnh cần dùng; PDF gốc không thay đổi.
+   Đóng tài liệu trong LibreOffice trước khi lưu Excel gốc hoặc ghi đè bản sao.

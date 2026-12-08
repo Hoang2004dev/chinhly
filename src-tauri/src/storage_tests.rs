@@ -152,3 +152,27 @@ fn native_save_accepts_only_note_shape_moves_or_removal() {
         assert!(!verify_note_vml(&original, None));
     }
 }
+
+#[test]
+fn libreoffice_owner_blocks_original_and_copy_overwrite() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("Mục lục.xlsx");
+    let target = dir.path().join("Bản sao.xlsx");
+    let old = book("1", None, false);
+    let edited = book("2", None, false);
+    fs::write(&source, &old).unwrap();
+    fs::write(&target, &old).unwrap();
+    for (path, copy, lock) in [
+        (&source, false, ".~lock.Mục lục.xlsx#"),
+        (&target, true, ".~lock.Bản sao.xlsx#"),
+    ] {
+        let owner = dir.path().join(lock);
+        fs::write(&owner, b"occupied").unwrap();
+        let error = save(&source, digest(&old), path, copy, &edited).unwrap_err();
+        assert!(error.contains("LibreOffice"));
+        assert_eq!(fs::read(path).unwrap(), old);
+        fs::remove_file(owner).unwrap();
+    }
+    save(&source, digest(&old), &source, false, &edited).unwrap();
+    assert_eq!(fs::read(source).unwrap(), edited);
+}
