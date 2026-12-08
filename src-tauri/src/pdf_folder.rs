@@ -106,6 +106,26 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
     Ok(entries)
 }
 
+pub fn adjacent_pdf(current: &Path, forward: bool) -> io::Result<Option<PathBuf>> {
+    let folder = current.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "Không tìm thấy thư mục của tệp PDF.")
+    })?;
+    let mut entries = scan_pdf_folder(folder)?;
+    entries.retain(|entry| entry.path.parent() == Some(folder));
+    entries.dedup_by(|a, b| a.path == b.path);
+    let index = entries
+        .iter()
+        .position(|entry| entry.path == current)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Tệp PDF đang mở không còn trong thư mục.")
+        })?;
+    let step = if forward { 1 } else { -1 };
+    Ok(index
+        .checked_add_signed(step)
+        .and_then(|next| entries.get(next))
+        .map(|entry| entry.path.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +164,27 @@ mod tests {
         let file = dir.path().join("single.pdf");
         File::create(&file).unwrap();
         assert!(scan_pdf_folder(&file).is_err());
+    }
+
+    #[test]
+    fn adjacent_pdf_stays_in_the_current_folder_and_stops_at_its_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().canonicalize().unwrap();
+        let first = dir.join("HS_2.PDF");
+        let last = dir.join("HS_10.pdf");
+        fs::write(&first, b"sample").unwrap();
+        fs::write(&last, b"sample").unwrap();
+        fs::write(dir.join("HS_3.xlsx"), b"sample").unwrap();
+        fs::create_dir(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/HS_3.pdf"), b"sample").unwrap();
+
+        assert_eq!(adjacent_pdf(&first, false).unwrap(), None);
+        assert_eq!(adjacent_pdf(&first, true).unwrap(), Some(last.clone()));
+        assert_eq!(adjacent_pdf(&last, false).unwrap(), Some(first.clone()));
+        assert_eq!(adjacent_pdf(&last, true).unwrap(), None);
+
+        let inserted = dir.join("HS_3.pdf");
+        fs::write(&inserted, b"new").unwrap();
+        assert_eq!(adjacent_pdf(&first, true).unwrap(), Some(inserted));
     }
 }

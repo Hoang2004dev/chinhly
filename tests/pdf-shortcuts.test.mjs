@@ -25,6 +25,17 @@ test('PDF and scroll shortcuts leave typing, editing, dialogs, IME and AltGr unt
   assert.equal(shortcutAction(event('ArrowUp'),defaultKeys,{excelVisible:false}),'');
 });
 
+test('PDF file shortcuts are independent from page shortcuts and preserve custom bindings',()=>{
+  assert.equal(shortcutAction(event('PageUp',{shiftKey:true}),defaultKeys),'pdfFilePrev');
+  assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys),'pdfFileNext');
+  for(const context of [{input:true},{busy:true},{editing:true},{dialog:true},{pdfVisible:false},{pdfLoaded:false}]){
+    assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys,context),'');
+  }
+  const keys=normalizeKeymap({pdfNext:'Alt+Shift+PageDown'});
+  assert.equal(keys.pdfNext,'Alt+Shift+PageDown');
+  assert.notEqual(keys.pdfFileNext,keys.pdfNext);
+});
+
 test('legacy four-key preferences migrate without losing custom scroll bindings',()=>{
   const legacy={...defaultScroll,excelUp:'F7',pdfDown:'F8'};
   const keys=normalizeKeymap(legacy);
@@ -34,7 +45,7 @@ test('legacy four-key preferences migrate without losing custom scroll bindings'
   assert.deepEqual(normalizeKeymap(null),defaultKeys);
 });
 
-test('migrating conflicting or invalid preferences produces eight usable unique bindings',()=>{
+test('migrating conflicting or invalid preferences produces usable unique bindings',()=>{
   for(const saved of [{excelUp:'Alt+PageDown'},{pdfNext:'Mod+S',pdfPrev:'Mod+PageUp'},
     Object.fromEntries(Object.keys(defaultKeys).map(id=>[id,'F8']))]){
     const keys=normalizeKeymap(saved);
@@ -83,7 +94,7 @@ test('single page keys persist across restart and duplicates preserve valid bind
   assert.equal(duplicate.pdfPrev,'Q');assert.equal(new Set(Object.values(duplicate)).size,Object.keys(defaultKeys).length);
 });
 
-test('plain keys preserve Excel selection, sheet arrows and overlay grip movement',()=>{
+test('plain keys preserve Excel selection, sheet arrows and overlay cell movement',()=>{
   for(const key of ['Q','ArrowRight','PageDown']){
     const keys=normalizeKeymap({...defaultKeys,pdfNext:key}),e=event(key,{altKey:false});
     assert.equal(shortcutAction(e,keys),'pdfNext');

@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadRememberedDocuments} from '../src/lib/restore-files.js';
+import {loadRememberedDocuments,rememberWorkbookSheet,workbookStartSheet} from '../src/lib/restore-files.js';
 
 const excel={id:'new-excel-session',name:'Mục lục.xlsx',size:100};
 const pdf={id:'new-pdf-session',name:'Hồ sơ.pdf',size:200};
+
+test('reopening Excel restores the last visible sheet independently for each workbook',()=>{
+  const values=new Map(),storage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
+  const sheets=[{id:'rId1',name:'Mục lục'},{id:'rId2',name:'Ghi chú'}];
+  const info={sheets,active:'rId1'};
+  rememberWorkbookSheet('first-workbook','rId2','Ghi chú',storage);
+  rememberWorkbookSheet('second-workbook','rId1','Mục lục',storage);
+  assert.equal(workbookStartSheet(info,'first-workbook',storage),'rId2');
+  assert.equal(workbookStartSheet(info,'second-workbook',storage),'rId1');
+  assert.equal(workbookStartSheet({...info,sheets:[sheets[0],{id:'rId5',name:'Ghi chú'}]},'first-workbook',storage),'rId5');
+  assert.equal(workbookStartSheet({...info,sheets:[sheets[0],{id:'rId2',name:'Ghi chú mới'}]},'first-workbook',storage),'rId2');
+  assert.equal(workbookStartSheet({...info,sheets:[sheets[0]]},'first-workbook',storage),'rId1');
+  assert.equal(workbookStartSheet(info,'new-workbook',storage),'rId1');
+});
 
 test('first launch with no remembered files does not load or prompt for any document',async()=>{
   const result=await loadRememberedDocuments({restore:async()=>({warnings:[]}),load:()=>assert.fail('No files to load'),close:()=>assert.fail('No handles to close')});

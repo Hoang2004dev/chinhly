@@ -10,6 +10,7 @@
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
+  import { rememberWorkbookSheet, workbookStartSheet } from './restore-files.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
@@ -18,7 +19,7 @@
   export let enterDown = true;
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
   export let providerFactory = createLocalSheetProvider;
-  let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
+  let book, model=null, info={sheets:[]}, fileName='', workbookKey='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
@@ -154,20 +155,21 @@
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
     selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
+    rememberWorkbookSheet(workbookKey,id,next.name);
   }
-  export async function load(bytes,name) {
-    return loadProvider(assertSheetProvider(providerFactory()),name,bytes);
+  export async function load(bytes,name,key='') {
+    return loadProvider(assertSheetProvider(providerFactory()),name,bytes,key);
   }
-  export async function loadProvider(provider,name,source=undefined) {
+  export async function loadProvider(provider,name,source=undefined,key='') {
     await tail;
     const candidate=assertSheetProvider(provider);
     frozen=true;
     try{
       const data=source!==undefined?await candidate.open(source):await candidate.info();
-      const id=data.active||data.sheets[0]?.id;
+      const id=workbookStartSheet(data,key);
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
-      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;state({});
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;workbookKey=key;state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
@@ -915,6 +917,6 @@
   .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
-  .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
+  .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:7px 5px 3px;gap:4px}
   .counter{flex:none;font-size:11px}
 </style>

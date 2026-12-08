@@ -25,7 +25,7 @@
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
-  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{};
+  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, onstepfile=()=>{};
   let fileTabs;
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
@@ -335,6 +335,13 @@
         <span title="Tổng số trang">/ {pdf?.numPages||0}</span>
         <button type="button" aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage>=pdf.numPages} on:click={()=>stepPage(1)}>↓</button>
       </div>
+      {#if pdf}
+        <div class="pdf-file-nav" role="group" aria-label="Chuyển tệp PDF trong cùng thư mục">
+          <button type="button" aria-label="Tệp PDF trước" title={'Tệp trước trong cùng thư mục ('+pageKeys.pdfFilePrev.replace('Mod','Ctrl')+')'} on:click={()=>onstepfile(false)}>‹</button>
+          <span>Tệp</span>
+          <button type="button" aria-label="Tệp PDF sau" title={'Tệp sau trong cùng thư mục ('+pageKeys.pdfFileNext.replace('Mod','Ctrl')+')'} on:click={()=>onstepfile(true)}>›</button>
+        </div>
+      {/if}
       <div class="pdf-position">
         <button type="button" bind:this={positionButton} class:position-set={pdfPagePosition!==null} aria-expanded={positionOpen} disabled={!pdf}
           title={pdfPagePosition===null?'Dừng ở đầu trang khi chuyển trang PDF':`Dừng tại ${Math.round(pdfPagePosition*100)}% chiều cao trang khi chuyển trang PDF`}
@@ -410,7 +417,7 @@
         <span>Đang sửa {editTarget.sheet} · {editTarget.address} · PDF {editTarget.page}</span>
         <button disabled={saving} on:click={onapply}>Nhận sửa</button><button disabled={saving} on:click={oncancel}>Hủy (Esc)</button>
         {#if editError}<span role="alert">{editError}</span>{/if}
-      {:else}<span>✥ Kéo chữ · Nhấp đúp để sửa · Tọa độ tự lưu</span>{/if}
+      {:else}<span>{overlaySettings.dragMode==='off'?'Đã khóa vị trí':'Kéo trực tiếp ô chữ · Tọa độ tự lưu'} · Nhấp đúp để sửa</span>{/if}
     </div>
   {/if}
   <div class="pdf-stage" class:overlay-active={overlayOn} use:wheel>
@@ -422,7 +429,7 @@
             use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
             </div>
           {/if}
         {/each}
@@ -442,8 +449,8 @@
     {/if}
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
-    <div class="screen-layer">
-    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+    <div class="screen-layer" style:height={viewHeight+'px'}>
+    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
     </div>
   {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}
@@ -471,10 +478,10 @@ header strong{flex-basis:44px}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
 @container (max-width: 420px){.rotate-btn span{display:none}}
 .pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
-.pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
-.pdf-pager button{height:26px;width:22px;padding:0}
+.pdf-pager,.pdf-file-nav{display:inline-flex;gap:4px;align-items:center;flex:none}
+.pdf-pager button,.pdf-file-nav button{height:26px;width:22px;padding:0}
 .pdf-pager input{width:3.4em;height:26px;text-align:center;font-variant-numeric:tabular-nums}
-.pdf-pager span{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:#4a6070}
+.pdf-pager span,.pdf-file-nav span{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:#4a6070}
 .pdf-position{position:relative;flex:none}
 .pdf-position button{font-size:12px}
 .pdf-position>button{height:26px}
@@ -513,6 +520,6 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .pop-reset{margin-left:auto}
 .overlay-status{display:flex;gap:8px;flex-wrap:wrap;background:#edf5f0;color:#385b48;padding:4px 9px;font-size:11px;line-height:1.35}.overlay-status strong{max-width:100%;color:inherit}.overlay-status.warn{background:#fff3df;color:#85561c}
 .page-layer{position:absolute;pointer-events:none;z-index:2;overflow:hidden}
-.viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px 0 0;pointer-events:none;z-index:3;overflow:hidden}
+.viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px auto 0;pointer-events:none;z-index:3;overflow:hidden}
 </style>
 

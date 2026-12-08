@@ -95,12 +95,22 @@ export function overlayCells(snapshot,pageInfo,settings){
     return {...target,point};
   });
 }
-// Clamp the group as a unit, retaining its relative offsets.
-export function moveOverlayCells(cells,columns,dx,dy){
+export const overlayCaptionHeight=20;
+
+// Preserve the caption space at existing positions and give it back near the top edge.
+function captionInset(height){return height>0?overlayCaptionHeight*100/height:0;}
+export function overlayTextY(y,height){return y+Math.min(y,captionInset(height));}
+
+// Clamp the group in rendered coordinates, retaining its relative offsets.
+export function moveOverlayCells(cells,columns,dx,dy,height=0){
   const group=cells.filter(c=>columns.includes(c.col));
   if(!group.length||!Number.isFinite(dx)||!Number.isFinite(dy))return {};
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+  const inset=captionInset(height), tops=group.map(c=>overlayTextY(c.point.y,height));
   dx=clamp(dx,-Math.min(...group.map(c=>c.point.x)),95-Math.max(...group.map(c=>c.point.x)));
-  dy=clamp(dy,-Math.min(...group.map(c=>c.point.y)),95-Math.max(...group.map(c=>c.point.y)));
-  return Object.fromEntries(group.map(c=>[c.col,{x:Math.round((c.point.x+dx)*100)/100,y:Math.round((c.point.y+dy)*100)/100}]));
+  dy=clamp(dy,-Math.min(...tops),overlayTextY(95,height)-Math.max(...tops));
+  return Object.fromEntries(group.map((c,i)=>{
+    const top=tops[i]+dy, y=top-Math.min(top/2,inset);
+    return [c.col,{x:Math.round((c.point.x+dx)*100)/100,y:Math.round(y*100)/100}];
+  }));
 }

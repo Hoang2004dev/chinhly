@@ -1,8 +1,9 @@
-use crate::pdf_folder::scan_pdf_folder;
-use crate::workbook_io::{self, digest, extension, MAX_BOOK};
+use crate::pdf_folder::{adjacent_pdf, scan_pdf_folder};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
+use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
@@ -45,10 +46,13 @@ struct PdfFolderState {
 #[derive(Default)]
 struct PdfFolderRegistry(Mutex<PdfFolderState>);
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Selected {
     id: String,
     name: String,
     size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workbook_key: Option<String>,
 }
 #[derive(Serialize)]
 struct PdfFolderEntry {
@@ -116,6 +120,12 @@ impl Registry {
             name: label(&document.path),
             size: document.size,
             id: id.clone(),
+            workbook_key: matches!(document.source, Source::Excel(_)).then(|| {
+                format!(
+                    "{:x}",
+                    Sha256::digest(document.path.as_os_str().as_encoded_bytes())
+                )
+            }),
         };
         sessions.insert(id, Arc::new(document));
         Ok(selected)
@@ -320,6 +330,18 @@ async fn open_pdf_entry(
     sessions.add(blocking(move || open(path, Kind::Pdf)).await?)
 }
 #[tauri::command]
+async fn step_pdf_file(id: String, forward: bool, sessions: Sessions<'_>) -> Res<Option<Selected>> {
+    let path = active_pdf_path(Some(id), &sessions).ok_or("Chưa có tệp PDF để chuyển.")?;
+    let next = blocking(move || {
+        adjacent_pdf(&path, forward)
+            .map_err(|e| format!("Không chuyển được tệp PDF: {e}"))?
+            .map(|path| open(path, Kind::Pdf))
+            .transpose()
+    })
+    .await?;
+    next.map(|document| sessions.add(document)).transpose()
+}
+#[tauri::command]
 async fn restore_documents(
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
@@ -508,6 +530,7 @@ pub fn run() {
             select_pdf_folder,
             refresh_pdf_folder,
             open_pdf_entry,
+            step_pdf_file,
             reopen_document,
             remember_document,
             restore_documents,

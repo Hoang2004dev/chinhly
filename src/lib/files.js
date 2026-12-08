@@ -14,3 +14,4 @@ export async function restoreDocuments(){return invoke('restore_documents');}
 export async function selectPdfFolder(activePdfId=null){return invoke('select_pdf_folder',{activePdfId});}
 export async function refreshPdfFolder(activePdfId=null){return invoke('refresh_pdf_folder',{activePdfId});}
 export async function openPdfEntry(entryId){return invoke('open_pdf_entry',{entryId});}
+export async function stepPdfFile(file,forward){return invoke('step_pdf_file',{id:file.id,forward});}

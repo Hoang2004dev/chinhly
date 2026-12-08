@@ -43,7 +43,7 @@ test('pane controls keep the workbook and PDF mounted, retain sheet navigation a
  assert.match(app,/class:parked=\{!excelVisible\}/);assert.match(app,/class:parked=\{!pdfVisible\}/);
  assert.match(app,/\.panes>\.parked\{position:absolute;[^}]*visibility:hidden/);assert.doesNotMatch(app,/\.panes>\.parked\{[^}]*display:none/);
  assert.match(app,/\{#if !excelVisible\}<div class="sheet-switch"/);assert.match(app,/\{#if paneMode==='both'\}<div class="splitter"/);
- assert.match(app,/if\(!\(kind==='excel'\?excelFile:pdfFile\)\)await open\(kind\)/);assert.match(app,/revealPane\(kind\);\n      marks=\[\]/);
+ assert.match(app,/if\(!\(kind==='excel'\?excelFile:pdfFile\)\)await open\(kind\)/);assert.match(app,/revealPane\(kind\);\s+marks=\[\]/);
  assert.match(app,/setPaneMode\(normalizePaneMode\(s.paneMode\)\)/);assert.match(app,/if\(overlayOn\)revealPane\('pdf'\)/);
  assert.match(app,/if\(paneVisible\(paneMode,which\)\)/);
  assert.match(pdf,/if\(paneActive\)planPages/);assert.match(pdf,/capturePageAnchor\(layout.pages,node.scrollTop,pageProbe\)/);

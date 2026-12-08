@@ -19,3 +19,18 @@ export async function loadRememberedDocuments({restore,load,close,onPdfFolder}){
   }
   return {loaded,warnings};
 }
+
+const sheetStorageKey = workbookKey => `doi-chieu.excel-sheet.v1.${workbookKey}`;
+
+export function workbookStartSheet(info, workbookKey, storage){
+  let remembered;
+  if(workbookKey)try{remembered=JSON.parse((storage??globalThis.localStorage).getItem(sheetStorageKey(workbookKey)));}catch{}
+  const byName=info.sheets.find(sheet=>sheet.name===remembered?.name);
+  const byId=info.sheets.find(sheet=>sheet.id===remembered?.id);
+  return byName?.id||byId?.id||info.active||info.sheets[0]?.id;
+}
+
+export function rememberWorkbookSheet(workbookKey, id, name, storage){
+  if(!workbookKey)return;
+  try{(storage??globalThis.localStorage).setItem(sheetStorageKey(workbookKey),JSON.stringify({id,name}));}catch{}
+}

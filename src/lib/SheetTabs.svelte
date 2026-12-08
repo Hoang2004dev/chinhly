@@ -101,11 +101,11 @@
 </div>
 
 <style>
-  .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:#c5ccd2 transparent;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
-  .tabs::-webkit-scrollbar{height:4px}.tabs::-webkit-scrollbar-thumb{background:#c5ccd2}.tabs::-webkit-scrollbar-track{background:transparent}
-  .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:180px;height:28px;box-sizing:border-box;border-radius:4px 4px 0 0;border-bottom:2px solid var(--tab-color);background:transparent;color:#3c4043}
+  .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab-item{position:relative;display:flex;flex:0 0 auto;min-width:50px;max-width:180px;height:32px;box-sizing:border-box;border-radius:4px 4px 0 0;box-shadow:inset 0 -2px var(--tab-color);background:transparent;color:#3c4043}
   .tab-item:not(.current):hover{background:#e8eaed}.tab-item.current{background:#e6f4ea;color:#137333}
-  button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;height:26px;background:transparent;box-shadow:none}
+  button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;background:transparent;box-shadow:none}
   .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
   .tab-label:hover:enabled{background:transparent;border:0}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
