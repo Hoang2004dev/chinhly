@@ -1,6 +1,7 @@
 mod workbook_io;
 mod recent_files;
 mod gsheet_model;
+mod google_auth;
 
 #[cfg(feature = "desktop")]
 mod desktop;
