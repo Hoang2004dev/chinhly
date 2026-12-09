@@ -62,8 +62,18 @@ pub struct GSheetCellStyle {
 pub struct GSheetCell {
     pub raw: String,
     pub text: String,
+    pub formula: bool,
     #[serde(default, skip_serializing_if = "is_empty_style")]
     pub style: GSheetCellStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GSheetMerge {
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
 }
 
 fn is_empty_style(s: &GSheetCellStyle) -> bool {
@@ -89,7 +99,7 @@ pub struct GSheetData {
     pub cells: HashMap<String, GSheetCell>,
     pub widths: HashMap<u32, u32>,
     pub heights: HashMap<u32, u32>,
-    pub merges: Vec<String>,
+    pub merges: Vec<GSheetMerge>,
     pub protected: bool,
     pub color: String,
     pub truncated: bool,
@@ -100,6 +110,7 @@ pub struct GSheetData {
 pub struct PollCell {
     pub raw: String,
     pub text: String,
+    pub formula: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +130,20 @@ fn is_valid_sheet_id(id: &str) -> bool {
 }
 
 fn extract_gid_from_fragment_or_query(s: &str) -> Option<i64> {
+    // Prefer #gid= over ?gid= when both exist.
+    if let Some((_, frag)) = s.split_once('#') {
+        for part in frag.split('&') {
+            if let Some(val) = part.strip_prefix("gid=") {
+                let digits: String = val
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '-')
+                    .collect();
+                if let Ok(n) = digits.parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
     for part in s.split(['&', '#', '?']) {
         if let Some(val) = part.strip_prefix("gid=") {
             let digits: String = val
@@ -154,11 +179,15 @@ pub fn parse_sheet_url(input: &str) -> Result<ParsedSheetLink, String> {
         return Err("Đường link không phải Google Sheets (docs.google.com/spreadsheets).".into());
     }
 
-    let marker = "/spreadsheets/d/";
-    let Some(pos) = lower.find(marker) else {
+    let Some(sp_pos) = lower.find("/spreadsheets/") else {
         return Err("Không tìm thấy mã bảng tính trong đường link Google Sheet.".into());
     };
-    let rest = &trimmed[pos + marker.len()..];
+    let after_sp = &trimmed[sp_pos + "/spreadsheets/".len()..];
+    let after_sp_lower = after_sp.to_ascii_lowercase();
+    let Some(d_pos) = after_sp_lower.find("d/").filter(|&idx| idx == 0 || after_sp.as_bytes()[idx - 1] == b'/') else {
+        return Err("Không tìm thấy mã bảng tính trong đường link Google Sheet.".into());
+    };
+    let rest = &after_sp[d_pos + 2..];
     let id_part = rest
         .split(['/', '?', '#'])
         .next()
@@ -454,6 +483,10 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                             truncated = true;
                             break;
                         }
+                        let is_formula = cell_obj
+                            .pointer("/userEnteredValue/formulaValue")
+                            .and_then(Value::as_str)
+                            .is_some();
                         let raw = cell_obj
                             .get("userEnteredValue")
                             .and_then(extended_value_to_raw);
@@ -466,7 +499,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                             continue;
                         }
                         let raw_val = raw.unwrap_or_else(|| text.clone().unwrap_or_default());
-                        let text_val = text.unwrap_or_else(|| raw_val.clone());
+                        let text_val = text.unwrap_or_else(|| if is_formula { String::new() } else { raw_val.clone() });
                         max_row = max_row.max(r);
                         max_col = max_col.max(c);
                         cells.insert(
@@ -474,6 +507,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                             GSheetCell {
                                 raw: raw_val,
                                 text: text_val,
+                                formula: is_formula,
                                 style,
                             },
                         );
@@ -491,7 +525,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
             let c1 = m.get("startColumnIndex").and_then(Value::as_u64).unwrap_or(0) as u32 + 1;
             let c2 = m.get("endColumnIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
             if r1 >= 1 && c1 >= 1 && r2 >= r1 && c2 >= c1 && r2 <= MAX_ROWS && c2 <= MAX_COLS {
-                merges.push(format!("{}:{}", a1_cell(r1, c1), a1_cell(r2, c2)));
+                merges.push(GSheetMerge { r1, c1, r2, c2 });
             }
         }
     }
@@ -502,7 +536,15 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
         .map(|ranges| {
             ranges.iter().any(|pr| {
                 let warning_only = pr.get("warningOnly").and_then(Value::as_bool).unwrap_or(false);
-                if warning_only {
+                let can_edit = pr
+                    .get("requestingUserCanEdit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let has_unprotected = pr
+                    .get("unprotectedRanges")
+                    .and_then(Value::as_array)
+                    .is_some_and(|u| !u.is_empty());
+                if warning_only || can_edit || has_unprotected {
                     return false;
                 }
                 let range = pr.get("range");
@@ -557,8 +599,11 @@ pub fn map_poll_values(
             if raw.is_empty() && text.is_empty() {
                 continue;
             }
+            let formula = raw.starts_with('=') && raw.len() > 1;
             let effective_raw = if raw.is_empty() { text.clone() } else { raw };
-            let effective_text = if text.is_empty() {
+            let effective_text = if formula {
+                text
+            } else if text.is_empty() {
                 effective_raw.clone()
             } else {
                 text
@@ -568,6 +613,7 @@ pub fn map_poll_values(
                 PollCell {
                     raw: effective_raw,
                     text: effective_text,
+                    formula,
                 },
             );
         }
@@ -676,9 +722,18 @@ mod tests {
         assert_eq!(sheet.widths.get(&1), Some(&120));
         assert_eq!(sheet.widths.get(&2), Some(&0));
         assert_eq!(sheet.heights.get(&1), Some(&28));
-        assert_eq!(sheet.merges, vec!["A1:C2"]);
+        assert_eq!(
+            sheet.merges,
+            vec![GSheetMerge {
+                r1: 1,
+                c1: 1,
+                r2: 2,
+                c2: 3
+            }]
+        );
         assert_eq!(sheet.cells["A1"].raw, "=SUM(B1:B2)");
         assert_eq!(sheet.cells["A1"].text, "15");
+        assert!(sheet.cells["A1"].formula);
         assert_eq!(sheet.cells["A1"].style.bold, Some(true));
         assert_eq!(sheet.cells["A1"].style.align.as_deref(), Some("right"));
         assert_eq!(sheet.cells["B1"].raw, "Tiêu đề");
@@ -686,15 +741,16 @@ mod tests {
 
     #[test]
     fn maps_poll_values_and_omits_empty_cells() {
-        let formulas = vec![vec![json!("=1+2"), json!(""), json!("abc")]];
-        let formatted = vec![vec![json!("3"), json!(""), json!("abc")]];
+        let formulas = vec![vec![json!("=1+2"), json!(""), json!("abc"), json!("=IF(1=1,\"\",\"x\")")]];
+        let formatted = vec![vec![json!("3"), json!(""), json!("abc"), json!("")]];
         let map = map_poll_values(&formulas, &formatted);
-        assert_eq!(map.len(), 2);
+        assert_eq!(map.len(), 3);
         assert_eq!(
             map.get("A1"),
             Some(&PollCell {
                 raw: "=1+2".into(),
-                text: "3".into()
+                text: "3".into(),
+                formula: true
             })
         );
         assert!(!map.contains_key("B1"));
@@ -702,7 +758,16 @@ mod tests {
             map.get("C1"),
             Some(&PollCell {
                 raw: "abc".into(),
-                text: "abc".into()
+                text: "abc".into(),
+                formula: false
+            })
+        );
+        assert_eq!(
+            map.get("D1"),
+            Some(&PollCell {
+                raw: "=IF(1=1,\"\",\"x\")".into(),
+                text: "".into(),
+                formula: true
             })
         );
     }

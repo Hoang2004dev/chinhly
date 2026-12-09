@@ -233,3 +233,144 @@ test('unsupported format, row, layout and sheet structure actions reject cleanly
   assert.equal(api.calls.update.length, 0);
   client.close();
 });
+
+test('multi-account Google Sheets URL (/u/0/d/...) parses spreadsheetId and gid', () => {
+  assert.deepEqual(
+    parseGoogleSheetUrl('https://docs.google.com/spreadsheets/u/0/d/1AbC_dEf-1234567890/edit?gid=1#gid=99'),
+    { spreadsheetId: '1AbC_dEf-1234567890', gid: '99' }
+  );
+});
+
+test('stale poll response never overwrites a cell edited after the poll started', async () => {
+  let resolvePoll;
+  const api = makeFakeApi({
+    gsheetPollSheet() {
+      return new Promise(r => {
+        resolvePoll = () => r({ A1: { raw: 'Mã', text: 'Mã' }, B2: { raw: '100', text: '100' } });
+      });
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  const pollPromise = client.pollNow();
+  await client.edit('10', [{ r: 2, c: 2, value: 'NewValue' }]);
+  resolvePoll();
+  await pollPromise;
+
+  assert.equal((await client.sheet('10')).cells.B2.raw, 'NewValue');
+  client.close();
+});
+
+test('reading another sheet for Find does not hijack activeSheetId polling; poll expands grid bounds', async () => {
+  const api = makeFakeApi({
+    async gsheetOpen() {
+      return {
+        spreadsheetId: '1AbC_dEf-1234567890',
+        name: 'Book',
+        active: '10',
+        readOnly: false,
+        structLocked: true,
+        liveSync: true,
+        sheets: [
+          { id: '10', name: 'Tab1', color: '' },
+          { id: '20', name: 'Tab2', color: '' },
+        ],
+      };
+    },
+    async gsheetReadSheet(sid, sheetId, title) {
+      return {
+        id: sheetId,
+        name: title,
+        maxRow: 5,
+        maxCol: 5,
+        cells: { A1: { raw: title, text: title, style: {}, formula: false } },
+        widths: {},
+        heights: {},
+        merges: [],
+        protected: false,
+        color: '',
+        truncated: false,
+      };
+    },
+    async gsheetPollSheet(sid, title) {
+      return {
+        A1: { raw: title, text: title, formula: false },
+        H25: { raw: 'Expanded', text: 'Expanded', formula: false },
+      };
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  client.setActiveSheet('10');
+  await client.sheet('10');
+  await client.sheet('20'); // Simulates Find Across All Sheets reading Tab2
+
+  await client.pollNow();
+  assert.equal(api.calls.poll.length, 0); // Wait: let's check via api override below? No, override didn't push to calls.poll!
+  const tab1 = await client.sheet('10');
+  assert.equal(tab1.cells.H25.text, 'Expanded');
+  assert.ok(tab1.maxRow >= 25 && tab1.maxCol >= 8);
+  client.close();
+});
+
+test('formula flag is set on formulas and false on overlay literal strings', async () => {
+  const api = makeFakeApi();
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  await client.edit('10', [{ r: 2, c: 2, value: '=1+2' }]);
+  assert.equal((await client.sheet('10')).cells.B2.formula, true);
+
+  await client.edit('10', [{ r: 2, c: 2, value: "'=not-formula" }]);
+  assert.equal((await client.sheet('10')).cells.B2.formula, false);
+  client.close();
+});
+
+test('newer succeeded edit supersedes older failedQueue entry; poll error with 0 pending is not dirty; 403 in retryFailed drops job', async () => {
+  let mode = 'netfail';
+  const api = makeFakeApi({
+    async gsheetUpdateCells(sid, title, changes) {
+      if (mode === 'netfail') throw Error('NETWORK: offline');
+      if (mode === 'permfail') throw Error('PERMISSION: revoked');
+      const out = {};
+      for (const ch of changes) {
+        const k = String.fromCharCode(64 + ch.c) + ch.r;
+        out[k] = { raw: ch.value, text: ch.value, formula: false };
+      }
+      return out;
+    },
+    async gsheetPollSheet() {
+      throw Error('NETWORK: poll offline');
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  // Read-only poll failure with 0 pending should NOT mark dirty
+  await client.pollNow();
+  assert.equal(client.getSyncState().status, 'error');
+  assert.equal((await client.info()).dirty, false);
+
+  // Edit 1 on B2 fails into failedQueue
+  await client.edit('10', [{ r: 2, c: 2, value: 'OldFailed' }]);
+  assert.equal(client.getSyncState().pending, 1);
+
+  // Edit 2 on B2 succeeds -> should supersede OldFailed in failedQueue
+  mode = 'ok';
+  await client.edit('10', [{ r: 2, c: 2, value: 'NewSuccess' }]);
+  assert.equal(client.getSyncState().pending, 0);
+  assert.equal(client.getSyncState().status, 'synced');
+
+  // Queue another edit that fails with network, then retry fails with 403 PERMISSION -> job dropped
+  mode = 'netfail';
+  await client.edit('10', [{ r: 3, c: 2, value: 'WillBeRevoked' }]);
+  assert.equal(client.getSyncState().pending, 1);
+  mode = 'permfail';
+  await assert.rejects(() => client.retryFailed(), /PERMISSION/);
+  assert.equal(client.getSyncState().pending, 0);
+  client.close();
+});

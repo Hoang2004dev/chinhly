@@ -6,6 +6,11 @@ function validId(id) {
 }
 
 function extractGid(rest) {
+  const hashIdx = (rest || '').indexOf('#');
+  if (hashIdx >= 0) {
+    const hashMatch = /(?:^|[#&])gid=(-?\d+)/.exec(rest.slice(hashIdx));
+    if (hashMatch) return hashMatch[1];
+  }
   const m = /[?#&]gid=(-?\d+)/.exec(rest || '');
   return m ? m[1] : null;
 }
@@ -24,14 +29,16 @@ export function parseGoogleSheetUrl(input) {
     throw Error('Đường link không phải Google Sheets (docs.google.com/spreadsheets).');
   }
 
-  const marker = '/spreadsheets/d/';
-  const pos = lower.indexOf(marker);
-  if (pos < 0) throw Error('Không tìm thấy mã bảng tính trong đường link Google Sheet.');
+  const spPos = lower.indexOf('/spreadsheets/');
+  if (spPos < 0) throw Error('Không tìm thấy mã bảng tính trong đường link Google Sheet.');
+  const afterSp = trimmed.slice(spPos + '/spreadsheets/'.length);
+  const dMatch = /(?:^|\/)d\/([^/?#]+)/i.exec(afterSp);
+  if (!dMatch) throw Error('Không tìm thấy mã bảng tính trong đường link Google Sheet.');
 
-  const rest = trimmed.slice(pos + marker.length);
-  const id = rest.split(/[/?#]/)[0];
+  const id = dMatch[1];
   if (!validId(id)) throw Error('Mã Google Sheet trong đường link không hợp lệ.');
 
+  const rest = afterSp.slice(dMatch.index + dMatch[0].length);
   return { spreadsheetId: id, gid: extractGid(rest) };
 }
 

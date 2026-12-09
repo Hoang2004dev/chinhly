@@ -22,7 +22,7 @@ pub fn parse_oauth_config_input(
     raw_json_or_id: &str,
     secret_opt: Option<&str>,
 ) -> Result<OAuthConfig, String> {
-    let trimmed = raw_json_or_id.trim();
+    let trimmed = raw_json_or_id.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("Hãy dán nội dung file JSON OAuth hoặc nhập Client ID.".into());
     }
@@ -300,10 +300,27 @@ mod desktop_auth {
                 loop {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Winsock inherits nonblocking mode from the listener; switch back to blocking before reading.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut buf = [0u8; 8192];
                             let n = stream.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                continue;
+                            }
                             let req = String::from_utf8_lossy(&buf[..n]);
+                            let req_path = req
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or_default();
+                            if !req_path.starts_with("/callback") {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                let _ = stream.flush();
+                                continue;
+                            }
                             let (cb_code, cb_state, cb_err) = parse_oauth_callback_request(&req);
                             let (ok, html) = if let Some(err) = cb_err {
                                 (
@@ -434,13 +451,13 @@ mod desktop_auth {
         pub async fn valid_access_token(&self, force_refresh: bool) -> Result<String, String> {
             let token = self
                 .read_token()?
-                .ok_or_else(|| "Chưa đăng nhập tài khoản Google.".to_string())?;
+                .ok_or_else(|| "AUTH: Chưa đăng nhập tài khoản Google.".to_string())?;
             if !force_refresh && now_unix().saturating_add(60) < token.expires_at {
                 return Ok(token.access_token);
             }
             let cfg = self
                 .read_config()?
-                .ok_or_else(|| "Thiếu cấu hình Google Cloud OAuth.".to_string())?;
+                .ok_or_else(|| "AUTH: Thiếu cấu hình Google Cloud OAuth.".to_string())?;
             let resp = self
                 .http
                 .post(GOOGLE_TOKEN_URL)
@@ -452,31 +469,31 @@ mod desktop_auth {
                 ])
                 .send()
                 .await
-                .map_err(|e| format!("Không làm mới được phiên Google (lỗi mạng): {e}"))?;
+                .map_err(|e| format!("NETWORK: Không làm mới được phiên Google ({e})."))?;
 
             let status = resp.status();
             let body: Value = resp
                 .json()
                 .await
-                .map_err(|e| format!("Phản hồi làm mới phiên Google không hợp lệ: {e}"))?;
+                .map_err(|e| format!("NETWORK: Phản hồi làm mới phiên Google không hợp lệ ({e})."))?;
             if !status.is_success() {
                 let err_code = body.get("error").and_then(Value::as_str).unwrap_or("");
-                if err_code == "invalid_grant" {
+                if err_code == "invalid_grant" || err_code == "unauthorized_client" {
                     let _ = self.clear_token();
-                    return Err("Phiên đăng nhập Google đã hết hạn hoặc bị thu hồi. Hãy đăng nhập lại.".into());
+                    return Err("AUTH: Phiên đăng nhập Google đã hết hạn hoặc bị thu hồi. Hãy đăng nhập lại.".into());
                 }
                 let msg = body
                     .get("error_description")
                     .and_then(Value::as_str)
                     .unwrap_or(err_code);
-                return Err(format!("Không làm mới được phiên Google: {msg}"));
+                return Err(format!("AUTH: Không làm mới được phiên Google: {msg}"));
             }
 
             let access_token = body
                 .get("access_token")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Google không trả về access_token mới.".to_string())?
+                .ok_or_else(|| "AUTH: Google không trả về access_token mới.".to_string())?
                 .to_string();
             let expires_in = body
                 .get("expires_in")

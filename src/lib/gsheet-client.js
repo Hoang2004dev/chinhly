@@ -1,4 +1,4 @@
-import { addr } from './grid-model.js';
+import { addr, position } from './grid-model.js';
 
 const UNSUPPORTED_MSG = 'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô, không hỗ trợ thao tác định dạng hoặc cấu trúc bảng.';
 const MAX_UNDO = 100;
@@ -32,6 +32,8 @@ export class GoogleSheetClient {
     this.activeSheetId = '';
     this.sheets = new Map();
     this.inFlight = new Map();
+    this.writeEpoch = 0;
+    this.cellWriteEpoch = new Map();
     this.failedQueue = [];
     this.undos = [];
     this.redos = [];
@@ -55,10 +57,38 @@ export class GoogleSheetClient {
   _statusPayload() {
     const pending = this._pendingCount();
     return {
-      dirty: pending > 0 || this.syncState.status === 'error',
+      dirty: pending > 0,
       canUndo: this.undos.length > 0,
       canRedo: this.redos.length > 0,
     };
+  }
+
+  _bumpCellEpoch(sheetId, key) {
+    this.writeEpoch += 1;
+    let map = this.cellWriteEpoch.get(sheetId);
+    if (!map) {
+      map = new Map();
+      this.cellWriteEpoch.set(sheetId, map);
+    }
+    map.set(key, this.writeEpoch);
+  }
+
+  _supersedeFailed(sheetId, keys) {
+    if (!this.failedQueue.length) return;
+    const keySet = new Set(keys);
+    this.failedQueue = this.failedQueue
+      .map(job => {
+        if (job.sheetId !== sheetId) return job;
+        const remaining = job.changes.filter(ch => !keySet.has(addr(ch.r, ch.c)));
+        return remaining.length ? { ...job, changes: remaining } : null;
+      })
+      .filter(Boolean);
+  }
+
+  setActiveSheet(id) {
+    if (id && this.meta?.sheets?.some(s => s.id === id)) {
+      this.activeSheetId = id;
+    }
   }
 
   getSyncState() {
@@ -118,7 +148,7 @@ export class GoogleSheetClient {
   }
 
   async sheet(id) {
-    this.activeSheetId = id;
+    if (!this.activeSheetId) this.activeSheetId = id;
     if (this.sheets.has(id)) return this.sheets.get(id);
     const tab = this._sheetMeta(id);
     const loaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
@@ -169,16 +199,19 @@ export class GoogleSheetClient {
       const key = addr(ch.r, ch.c);
       const prevCell = sheet.cells[key] ? structuredClone(sheet.cells[key]) : null;
       const incoming = String(ch.value ?? '');
+      const isFormula = incoming.startsWith('=') && incoming.length > 1;
       const cleanRaw = stripLeadingQuote(incoming);
-      const prevApiValue = prevCell ? (/^[=']/.test(prevCell.raw) && prevCell.raw === prevCell.text ? "'" + prevCell.raw : prevCell.raw) : '';
+      const prevApiValue = prevCell
+        ? (!prevCell.formula && /^[=']/.test(prevCell.raw) ? "'" + prevCell.raw : prevCell.raw)
+        : '';
 
       before.push({ r: ch.r, c: ch.c, key, prevCell, value: prevApiValue });
-      after.push({ r: ch.r, c: ch.c, key, value: incoming });
+      after.push({ r: ch.r, c: ch.c, key, value: incoming, isFormula });
       apiPayload.push({ r: ch.r, c: ch.c, value: encodeValueForApi(incoming, true) });
 
       if (cleanRaw === '') {
         if (prevCell?.style && Object.keys(prevCell.style).length) {
-          sheet.cells[key] = { raw: '', text: '', style: prevCell.style };
+          sheet.cells[key] = { raw: '', text: '', formula: false, style: prevCell.style };
           optimisticCells[key] = sheet.cells[key];
         } else {
           delete sheet.cells[key];
@@ -188,6 +221,7 @@ export class GoogleSheetClient {
         sheet.cells[key] = {
           raw: cleanRaw,
           text: cleanRaw,
+          formula: isFormula,
           style: prevCell?.style || {},
         };
         optimisticCells[key] = sheet.cells[key];
@@ -195,26 +229,32 @@ export class GoogleSheetClient {
       sheet.maxRow = Math.max(sheet.maxRow, ch.r);
       sheet.maxCol = Math.max(sheet.maxCol, ch.c);
       inflightSet.add(key);
+      this._bumpCellEpoch(id, key);
     }
 
     this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
 
     try {
       const updated = await this.api.gsheetUpdateCells(this.meta.spreadsheetId, tab.name, apiPayload);
+      const writtenKeys = [];
       for (const item of after) {
         inflightSet.delete(item.key);
+        writtenKeys.push(item.key);
+        this._bumpCellEpoch(id, item.key);
         const srv = updated?.[item.key];
         if (srv) {
           const style = sheet.cells[item.key]?.style || {};
+          const formula = srv.formula ?? item.isFormula;
           if (srv.raw === '' && srv.text === '' && !Object.keys(style).length) {
             delete sheet.cells[item.key];
             optimisticCells[item.key] = null;
           } else {
-            sheet.cells[item.key] = { raw: srv.raw, text: srv.text, style };
+            sheet.cells[item.key] = { raw: srv.raw, text: srv.text, formula, style };
             optimisticCells[item.key] = sheet.cells[item.key];
           }
         }
       }
+      this._supersedeFailed(id, writtenKeys);
       if (recordUndo) {
         this.undos.push({ sheetId: id, before, after });
         if (this.undos.length > MAX_UNDO) this.undos.shift();
@@ -277,10 +317,11 @@ export class GoogleSheetClient {
         for (const ch of job.changes) {
           const key = addr(ch.r, ch.c);
           inflightSet.delete(key);
+          this._bumpCellEpoch(job.sheetId, key);
           const srv = updated?.[key];
           if (sheet && srv) {
             const style = sheet.cells[key]?.style || {};
-            sheet.cells[key] = { raw: srv.raw, text: srv.text, style };
+            sheet.cells[key] = { raw: srv.raw, text: srv.text, formula: !!srv.formula, style };
             patch[key] = sheet.cells[key];
           }
         }
@@ -288,8 +329,11 @@ export class GoogleSheetClient {
         if (Object.keys(patch).length) this.onRemoteUpdate(job.sheetId, patch);
       } catch (err) {
         for (const ch of job.changes) inflightSet.delete(addr(ch.r, ch.c));
+        if (isPermissionOrValidationError(err)) {
+          this.failedQueue.shift();
+        }
         this._emitSync({
-          status: 'error',
+          status: this.failedQueue.length ? 'error' : 'synced',
           pending: this._pendingCount(),
           error: String(err?.message || err),
         });
@@ -302,43 +346,58 @@ export class GoogleSheetClient {
 
   async pollNow() {
     if (this.closed || this.polling || !this.meta || !this.activeSheetId) return false;
-    const sheet = this.sheets.get(this.activeSheetId);
+    const pollSheetId = this.activeSheetId;
+    const sheet = this.sheets.get(pollSheetId);
     if (!sheet) return false;
-    const tab = this._sheetMeta(this.activeSheetId);
+    const tab = this._sheetMeta(pollSheetId);
+    const pollStartEpoch = this.writeEpoch;
     this.polling = true;
     try {
       const remote = await this.api.gsheetPollSheet(this.meta.spreadsheetId, tab.name);
-      if (this.closed) return false;
-      const inflightSet = this.inFlight.get(this.activeSheetId) || new Set();
+      if (this.closed || pollSheetId !== this.activeSheetId) return false;
+      const inflightSet = this.inFlight.get(pollSheetId) || new Set();
+      const cellEpochs = this.cellWriteEpoch.get(pollSheetId);
       const failedKeys = new Set();
       for (const job of this.failedQueue) {
-        if (job.sheetId === this.activeSheetId) {
+        if (job.sheetId === pollSheetId) {
           for (const ch of job.changes) failedKeys.add(addr(ch.r, ch.c));
         }
       }
       const editing = this.getEditingCell?.();
-      const editingAddr = editing && editing.sheetId === this.activeSheetId ? editing.address : null;
+      const editingAddr = editing && editing.sheetId === pollSheetId ? editing.address : null;
 
       const patch = {};
       const allKeys = new Set([...Object.keys(sheet.cells), ...Object.keys(remote || {})]);
       for (const key of allKeys) {
         if (inflightSet.has(key) || failedKeys.has(key) || key === editingAddr) continue;
+        if (cellEpochs && (cellEpochs.get(key) || 0) > pollStartEpoch) continue;
         const localCell = sheet.cells[key];
         const remoteCell = remote?.[key];
         if (!remoteCell) {
           if (localCell && (localCell.raw !== '' || localCell.text !== '')) {
             if (localCell.style && Object.keys(localCell.style).length) {
-              sheet.cells[key] = { raw: '', text: '', style: localCell.style };
+              sheet.cells[key] = { raw: '', text: '', formula: false, style: localCell.style };
               patch[key] = sheet.cells[key];
             } else {
               delete sheet.cells[key];
               patch[key] = null;
             }
           }
-        } else if (!localCell || localCell.raw !== remoteCell.raw || localCell.text !== remoteCell.text) {
+        } else if (
+          !localCell ||
+          localCell.raw !== remoteCell.raw ||
+          localCell.text !== remoteCell.text ||
+          !!localCell.formula !== !!remoteCell.formula
+        ) {
+          const p = position(key);
+          if (p) {
+            sheet.maxRow = Math.max(sheet.maxRow, p.r);
+            sheet.maxCol = Math.max(sheet.maxCol, p.c);
+          }
           sheet.cells[key] = {
             raw: remoteCell.raw,
             text: remoteCell.text,
+            formula: !!remoteCell.formula,
             style: localCell?.style || {},
           };
           patch[key] = sheet.cells[key];
@@ -346,7 +405,7 @@ export class GoogleSheetClient {
       }
 
       if (Object.keys(patch).length) {
-        this.onRemoteUpdate(this.activeSheetId, patch);
+        this.onRemoteUpdate(pollSheetId, patch);
       }
       if (!this.failedQueue.length && !inflightSet.size) {
         this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });

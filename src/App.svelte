@@ -65,7 +65,7 @@
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
   let enterDown=false;
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
-  $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||liveSyncState.status==='error'||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
+  $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
   let container, prefs, leave, help, about, gsheetDialog, menu=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
   const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
@@ -147,10 +147,13 @@
     });
   }
   async function openGoogleSheet(url){
-    let focusExcel=false;
-    await run(async()=>{
+    if(busy||overlayEditTarget)return false;
+    menu=false;
+    busy=true;
+    let opened=false;
+    try{
       const old=excelFile;
-      if(!(await guard('mở Google Sheet')))return;
+      if(!(await guard('mở Google Sheet')))return false;
       const loaded=await excel.loadGoogleSheet(url);
       excelFile={...loaded,kind:'gsheet'};
       rememberRecentSheet(localStorage,loaded);
@@ -158,9 +161,15 @@
       marks=[];
       if(old&&!old.liveSync)await closeFile(old).catch(()=>{});
       tell('Đã mở Google Sheet '+loaded.name+' (đồng bộ realtime).');
-      focusExcel=true;
-    });
-    if(focusExcel){await tick();excel.focusGrid();}
+      opened=true;
+    }catch(e){
+      error(e);
+      throw e;
+    }finally{
+      busy=false;
+    }
+    if(opened){await tick();excel.focusGrid();}
+    return opened;
   }
   async function open(kind,reload=false) {
     let focusExcel=false;
@@ -168,6 +177,7 @@
       const old=kind==='excel'?excelFile:pdfFile;
       if(reload&&!old)return;
       if(kind==='excel'&&reload&&old?.liveSync){
+        if(!(await guard('tải lại Google Sheet')))return;
         await excel.reloadGoogleSheet();
         focusExcel=true;
         return;

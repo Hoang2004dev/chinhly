@@ -115,8 +115,8 @@
     }
     working = true;
     try {
-      await onopen(targetUrl.trim());
-      dialog.close();
+      const opened = await onopen(targetUrl.trim());
+      if (opened !== false) dialog.close();
     } catch (e) {
       error = String(e?.message || e);
     } finally {

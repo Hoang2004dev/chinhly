@@ -133,6 +133,7 @@
   function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
   function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,zoom,autoFit,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
+    book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
     model=next;sheetId=id;editMode='';editingAt=null;
     if(next.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:next.color}:s)};
@@ -164,7 +165,11 @@
       onRemoteUpdate:(id,patch)=>{
         if(id!==sheetId||!model||!patch)return;
         for(const [k,v] of Object.entries(patch)){
-          if(v)model.cells[k]=v;else delete model.cells[k];
+          if(v){
+            model.cells[k]=v;
+            const p=position(k);
+            if(p){model.maxRow=Math.max(model.maxRow,p.r);model.maxCol=Math.max(model.maxCol,p.c);}
+          }else delete model.cells[k];
         }
         model=model;
       }
