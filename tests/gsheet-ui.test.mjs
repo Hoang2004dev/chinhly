@@ -49,3 +49,18 @@ test('App.svelte mounts GoogleSheetDialog, toolbar button, live sync pill and ke
     assert.ok(app.includes(sym), 'Missing symbol in App.svelte: ' + sym);
   }
 });
+
+test('Rust Google Sheets API field masks have balanced parentheses', () => {
+  const rs = read('src-tauri/src/google_sheets.rs');
+  const matches = [...rs.matchAll(/"fields",\s*"([^"]+)"/g)];
+  assert.ok(matches.length >= 2);
+  for (const [, mask] of matches) {
+    let depth = 0;
+    for (const ch of mask) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      assert.ok(depth >= 0, 'Negative paren depth in field mask: ' + mask);
+    }
+    assert.equal(depth, 0, 'Unbalanced parentheses in field mask: ' + mask);
+  }
+});

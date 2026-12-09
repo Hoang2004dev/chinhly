@@ -106,7 +106,7 @@ impl GoogleSheetsApi {
             .append_pair("includeGridData", "true")
             .append_pair(
                 "fields",
-                "sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,effectiveFormat(horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)))))",
+                "sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,effectiveFormat(horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle))))))",
             );
         let endpoint_str = endpoint.to_string();
         let body = self
