@@ -1,3 +1,6 @@
+use crate::google_auth::{AuthStatus, GoogleAuthManager};
+use crate::google_sheets::GoogleSheetsApi;
+use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use rfd::AsyncFileDialog;
@@ -319,12 +322,78 @@ async fn save_excel(
     .await
 }
 
+#[tauri::command]
+fn google_auth_status(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
+    auth.status()
+}
+
+#[tauri::command]
+fn google_save_oauth_config(
+    raw_input: String,
+    client_secret: Option<String>,
+    auth: State<'_, Arc<GoogleAuthManager>>,
+) -> Res<AuthStatus> {
+    auth.save_config(&raw_input, client_secret.as_deref())
+}
+
+#[tauri::command]
+async fn google_sign_in(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
+    auth.sign_in().await
+}
+
+#[tauri::command]
+fn google_sign_out(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
+    auth.sign_out()
+}
+
+#[tauri::command]
+async fn gsheet_open(
+    url: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<GSheetInfo> {
+    api.open(&url).await
+}
+
+#[tauri::command]
+async fn gsheet_read_sheet(
+    spreadsheet_id: String,
+    sheet_id: String,
+    sheet_title: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<GSheetData> {
+    api.read_sheet(&spreadsheet_id, &sheet_id, &sheet_title).await
+}
+
+#[tauri::command]
+async fn gsheet_poll_sheet(
+    spreadsheet_id: String,
+    sheet_title: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<HashMap<String, PollCell>> {
+    api.poll_sheet(&spreadsheet_id, &sheet_title).await
+}
+
+#[tauri::command]
+async fn gsheet_update_cells(
+    spreadsheet_id: String,
+    sheet_title: String,
+    changes: Vec<CellUpdate>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<HashMap<String, PollCell>> {
+    api.update_cells(&spreadsheet_id, &sheet_title, &changes).await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
         .setup(|app| {
-            let path = app.path().app_data_dir()?.join("recent-documents.json");
+            let data_dir = app.path().app_data_dir()?;
+            let path = data_dir.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
+            let auth = Arc::new(GoogleAuthManager::new(data_dir));
+            let sheets_api = Arc::new(GoogleSheetsApi::new(auth.clone()));
+            app.manage(auth);
+            app.manage(sheets_api);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -337,6 +406,14 @@ pub fn run() {
             read_pdf_range,
             save_excel,
             close_document,
+            google_auth_status,
+            google_save_oauth_config,
+            google_sign_in,
+            google_sign_out,
+            gsheet_open,
+            gsheet_read_sheet,
+            gsheet_poll_sheet,
+            gsheet_update_cells,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");
