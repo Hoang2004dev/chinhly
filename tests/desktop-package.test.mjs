@@ -13,10 +13,11 @@ test('desktop release is version-aligned and bundles local frontend with offline
  assert.ok(cfg.app.security.csp.includes("connect-src 'self' ipc:"));
  for(const icon of cfg.bundle.icon)assert.ok(existsSync(new URL('../src-tauri/'+icon,import.meta.url)),icon);
 });
-test('no account UI or OAuth commands remain; native file security is retained',()=>{
- const app=read('src/App.svelte'),rust=read('src-tauri/src/desktop.rs'),cargo=read('src-tauri/Cargo.toml');
- assert.doesNotMatch(app,/GoogleUploadDialog|googleDialog/);assert.doesNotMatch(rust,/google_sheets|tauri_plugin_opener/);assert.doesNotMatch(cargo,/reqwest|tauri-plugin-opener/);
- for(const fn of ['select_excel','select_pdf','read_excel','read_pdf_range','save_excel','close_document','reopen_document'])assert.ok(rust.includes(fn));
+test('native file security and tight WebView CSP are retained alongside Rust Google Sheets backend',()=>{
+ const app=read('src/App.svelte'),rust=read('src-tauri/src/desktop.rs'),cargo=read('src-tauri/Cargo.toml'),gsApi=read('src/lib/gsheet-api.js');
+ assert.doesNotMatch(app,/GoogleUploadDialog|googleDialog/);assert.doesNotMatch(rust,/tauri_plugin_opener/);assert.doesNotMatch(cargo,/tauri-plugin-opener/);
+ assert.doesNotMatch(gsApi,/https:\/\/sheets\.googleapis\.com|fetch\(/);
+ for(const fn of ['select_excel','select_pdf','read_excel','read_pdf_range','save_excel','close_document','reopen_document','google_sign_in','gsheet_open','gsheet_update_cells'])assert.ok(rust.includes(fn));
  assert.match(rust,/workbook_io::save/);assert.match(read('src-tauri/src/workbook_io.rs'),/verify_package/);assert.match(app,/overlayTarget/);
 });
 test('packaging runs tests before build and emits portable and installer checksums',()=>{

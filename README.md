@@ -25,7 +25,7 @@ Máy người dùng không cần Node.js, Rust, Visual Studio hay Internet. EXE 
 
 ## Sử dụng
 
-Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; không tự mở lại tài liệu khi khởi động.
+Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Ứng dụng hỗ trợ mở song song file Excel cục bộ (`.xlsx`/`.xlsm`) và **mở trực tiếp link Google Sheet (đồng bộ realtime hai chiều)** qua nút **Mở Google Sheet…** — xem hướng dẫn cấu hình một lần tại `HUONG_DAN_GOOGLE_SHEET.txt`. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; không tự mở lại tài liệu khi khởi động.
 
 Chữ nổi bám trang hoặc cố định màn hình; có thể chỉnh màu, độ trắng nền, cỡ chữ, kéo từng ô/cả hàng và khóa vị trí. Tọa độ tương đối theo cột được lưu dùng chung, không chỉnh PDF. Khi ẩn Excel, vẫn có thể chuyển sheet, sửa chữ nổi và lưu. Ctrl+S lưu Excel gốc qua Rust, kiểm tra dữ liệu nguồn, tạo bản sao lưu; Ctrl+Shift+S lưu bản sao, không đổi nguồn đang mở. Không có tự lưu phiên chưa lưu khi ứng dụng bị tắt đột ngột.
 

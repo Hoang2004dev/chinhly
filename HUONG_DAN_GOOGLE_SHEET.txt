@@ -1,0 +1,72 @@
+HƯỚNG DẪN THIẾT LẬP VÀ SỬ DỤNG GOOGLE SHEET TRỰC TIẾP (REALTIME)
+==================================================================
+
+Vì ứng dụng "Đối chiếu Excel · PDF" chạy trực tiếp trên máy tính Windows và không
+đi qua máy chủ trung gian, bạn chỉ cần tạo một mã kết nối (OAuth Desktop Client)
+miễn phí trên Google Cloud một lần duy nhất. Sau khi dán mã này vào ứng dụng và
+đăng nhập Google một lần, bạn có thể mở và sửa trực tiếp mọi đường link Google
+Sheet mà tài khoản của bạn có quyền chỉnh sửa.
+
+------------------------------------------------------------------
+PHẦN 1: TẠO MÃ KẾT NỐI MIỄN PHÍ TRÊN GOOGLE CLOUD (LÀM 1 LẦN)
+------------------------------------------------------------------
+
+Bước 1: Tạo Project
+  1. Truy cập https://console.cloud.google.com/ và đăng nhập tài khoản Google.
+  2. Nhấn chọn danh sách Project ở góc trên bên trái -> "New Project".
+  3. Đặt tên (ví dụ: "Doi Chieu Excel PDF") -> nhấn "Create".
+
+Bước 2: Bật Google Sheets API
+  1. Trong Project vừa tạo, vào menu "APIs & Services" -> "Library".
+  2. Tìm "Google Sheets API" -> nhấn vào kết quả -> bấm "Enable".
+
+Bước 3: Cấu hình màn hình đồng ý (OAuth Consent Screen)
+  1. Vào "APIs & Services" -> "OAuth consent screen" (hoặc "Google Auth Platform").
+  2. Chọn loại "External" (hoặc "Internal" nếu dùng Google Workspace công ty) -> Create.
+  3. Điền App name (ví dụ: "Doi Chieu Excel PDF"), User support email và Developer
+     contact email (dùng email của bạn) -> Save and Continue.
+  4. Mục Scopes: có thể bấm Save and Continue (ứng dụng tự yêu cầu quyền Google Sheets).
+  5. Mục Test users (quan trọng nếu chọn External):
+     - Nhấn "+ ADD USERS" và thêm địa chỉ Gmail của bạn cùng các đồng nghiệp
+       sẽ dùng ứng dụng này -> Save and Continue.
+
+Bước 4: Tạo OAuth Client ID (Desktop app) và tải file JSON
+  1. Vào "APIs & Services" -> "Credentials".
+  2. Bấm "+ CREATE CREDENTIALS" -> "OAuth client ID".
+  3. Ở mục Application type, chọn "Desktop app".
+  4. Đặt tên (ví dụ: "Desktop Windows") -> bấm "Create".
+  5. Ở hộp thoại hiện ra, bấm "DOWNLOAD JSON" để tải tệp .json về máy.
+
+------------------------------------------------------------------
+PHẦN 2: KẾT NỐI VÀ SỬ DỤNG TRONG ỨNG DỤNG
+------------------------------------------------------------------
+
+1. Mở ứng dụng "Đối chiếu Excel · PDF", bấm nút "Mở Google Sheet…" trên thanh công cụ.
+2. Trong mục "Cấu hình…", mở file .json vừa tải bằng Notepad, sao chép toàn bộ nội
+   dung (bắt đầu bằng {"installed":...}) dán vào ô cấu hình rồi bấm "Lưu cấu hình".
+3. Bấm "Đăng nhập Google" -> trình duyệt sẽ mở trang đăng nhập Google.
+   (Nếu hiện cảnh báo "Google hasn't verified this app" do ứng dụng cá nhân ở chế độ
+   Testing, bấm "Advanced" -> "Go to Doi Chieu Excel PDF (unsafe)" -> "Continue".)
+4. Sau khi trình duyệt báo "Đăng nhập Google thành công", đóng tab trình duyệt và
+   quay lại ứng dụng.
+5. Dán đường link Google Sheet (ví dụ https://docs.google.com/spreadsheets/d/...)
+   vào ô nhập rồi bấm "Mở Sheet".
+
+------------------------------------------------------------------
+PHẦN 3: LƯU Ý KHI LÀM VIỆC REALTIME CÙNG ĐỒNG NGHIỆP
+------------------------------------------------------------------
+
+- Tự động đẩy lên ngay: Khi bạn sửa xong một ô trong bảng, dán vùng ô, xóa ô hoặc
+  sửa Chữ nổi trên PDF, ứng dụng chỉ đẩy đúng các ô vừa sửa lên Google Sheet để
+  không ghi đè phần đồng nghiệp đang làm.
+- Tự động cập nhật thay đổi từ người khác: Ứng dụng tự kiểm tra mỗi 4 giây và cập
+  nhật các ô thay đổi mà không làm mất nội dung ô bạn đang gõ dở.
+- Nút trạng thái đồng bộ trên thanh công cụ:
+  * Chấm xanh "Đã đồng bộ": mọi sửa đổi đã lên Google Sheet.
+  * Chấm vàng "Đang đồng bộ…": đang gửi dữ liệu lên Google.
+  * Chấm đỏ "Lỗi đồng bộ · Thử lại": mất mạng tạm thời — bấm trực tiếp vào nút
+    này (hoặc nhấn Ctrl+S) để đẩy lại các ô đang chờ khi có mạng trở lại.
+- Tải lại toàn bộ (F5): làm mới toàn bộ danh sách tab, ô gộp và dữ liệu từ Google.
+- Phạm vi thao tác: Chế độ Google Sheet tập trung sửa nội dung ô và Chữ nổi; các
+  thao tác định dạng chữ/màu, chèn/xóa hàng và sửa cấu trúc tab được tạm khóa để
+  tránh ảnh hưởng tới bố cục file dùng chung.
