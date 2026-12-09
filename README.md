@@ -25,6 +25,15 @@ Nếu đã cài môi trường từ Chinhly Linux, có thể chạy `bash CHAY_D
 - Giữ giới hạn chất lượng raster cũ; tránh tính lại bố cục với các trang cùng kích thước. Không sửa/xóa PDF gốc.
 - Ngân sách cache chỉ tính canvas đã render, có thể vượt tạm thời do trang được giữ, tác vụ đang chạy, PDF.js/WebKitGTK và bộ nhớ Excel. Không phải giới hạn RSS toàn ứng dụng.
 
+## Cài bản Windows
+
+Giải nén bản phát hành Windows x64 rồi chạy tệp `*-setup.exe`. Trong Git Bash, có thể dùng `bash CAI_DAT_WIN.sh` ngay tại thư mục release hoặc truyền đường dẫn thư mục release. Script kiểm tra SHA-256 của bộ cài theo `SHA256SUMS.txt` khi tệp này có trong thư mục.
+
+```bash
+bash CAI_DAT_WIN.sh
+bash CAI_DAT_WIN.sh "RELEASE/R5_5_x64_<thoi-diem>"
+```
+
 ## Đóng gói trên Windows
 
 Cài một lần: Node.js >= 22.13 (https://nodejs.org/), Rust stable MSVC (https://rustup.rs/), Visual Studio Build Tools với Desktop development with C++, MSVC x64/x86 và Windows SDK (https://visualstudio.microsoft.com/visual-cpp-build-tools/), Microsoft Edge WebView2 Runtime. Lần build đầu cần mạng để tải thư viện và công cụ. Không cần Git.
@@ -36,6 +45,8 @@ Giải nén mã nguồn vào thư mục mới và chạy `DONG_GOI_APP.bat`:
 .\DONG_GOI_APP.bat -PortableOnly      # EXE chạy trực tiếp
 .\DONG_GOI_APP.bat -OnlineInstaller   # Portable và NSIS nhỏ, tải WebView2 nếu cần
 ```
+
+Trong Git Bash tại thư mục mã nguồn, dùng `bash CAI_DAT_WIN.sh --build` hoặc thêm `--portable-only` hay `--online-installer`.
 
 Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, build Svelte và Tauri release. Nếu lỗi, xem `build-logs/`; không phát hành gói chưa hoàn chỉnh. Sau khi thành công, mở `RELEASE/R5_5_x64_<thời điểm>/`:
 
