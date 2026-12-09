@@ -92,7 +92,7 @@
       class:dragged={dragId===sheet.id} class:drop-before={!!dragId&&dropGap===i} class:drop-after={!!dragId&&dropGap===sheets.length&&i===sheets.length-1}
       style={'--tab-color:'+(sheet.color||'transparent')}>
       <button class="tab-label" type="button" role="tab" aria-selected={sheet.id===activeId}
-      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(reorderable?' · Kéo thả để đổi vị trí':'')}
+      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
       draggable={reorderable&&!disabled&&sheets.length>1}
       on:dragstart={e=>startDrag(e,sheet.id)} on:dragend={resetDrag}
       on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span></button>

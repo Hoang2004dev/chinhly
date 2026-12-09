@@ -1,7 +1,7 @@
 import {WorkbookModel} from './workbook-model.js';
 let model;
 let chain=Promise.resolve();
-const actions=new Set(['info','sheet','edit','editMany','layout','sheetAction','rows','undo','redo','exportBytes','markSaved']);
+const actions=new Set(['info','sheet','edit','editMany','layout','sheetAction','rows','cols','merge','undo','redo','exportBytes','markSaved']);
 self.onmessage=({data})=>{
   chain=chain.then(async()=>{
     const {key,action,args}=data;

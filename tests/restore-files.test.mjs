@@ -39,3 +39,26 @@ test('invalid PDF or failed cleanup does not discard the workbook that opened su
 test('settings read errors return to the caller without loading any documents',async()=>{
   await assert.rejects(loadRememberedDocuments({restore:async()=>{throw Error('Không đọc được cài đặt');},load:()=>assert.fail('No files to load'),close:()=>assert.fail('No files opened')}),/Không đọc được cài đặt/);
 });
+
+test('restored PDF folder passes activeEntryId only when remembered PDF loads',async()=>{
+  const pdfFolder={name:'HoSo',entries:[{id:'e1',name:'Hồ sơ.pdf',size:200}],activeEntryId:'e1'};
+  let received=null;
+  await loadRememberedDocuments({
+    restore:async()=>({excel:null,pdf,pdfFolder,warnings:[]}),
+    load:async()=>{},
+    close:async()=>{},
+    onPdfFolder:folder=>{received=folder;}
+  });
+  assert.equal(received?.name,'HoSo');
+  assert.equal(received?.activeEntryId,'e1');
+
+  let receivedOnFail=null;
+  await loadRememberedDocuments({
+    restore:async()=>({excel:null,pdf,pdfFolder,warnings:[]}),
+    load:async()=>{throw Error('Corrupt PDF');},
+    close:async()=>{},
+    onPdfFolder:folder=>{receivedOnFail=folder;}
+  });
+  assert.equal(receivedOnFail?.name,'HoSo');
+  assert.equal(receivedOnFail?.activeEntryId,null);
+});

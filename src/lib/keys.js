@@ -1,7 +1,8 @@
 export const defaultScroll = {excelUp:'Alt+ArrowUp', excelDown:'Alt+ArrowDown',
   pdfUp:'Mod+Alt+ArrowUp',pdfDown:'Mod+Alt+ArrowDown'};
 export const defaultPdfPages = {pdfPrev:'Alt+PageUp',pdfNext:'Alt+PageDown',pdfFirst:'Alt+Home',pdfLast:'Alt+End'};
-export const defaultKeys = {...defaultScroll,...defaultPdfPages};
+export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
+export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultOverlayRow};
 export const reservedKeys = new Set(['Mod+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+H',
   'Mod+C','Mod+X','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z','Mod+D','Mod+A','Mod+PageUp','Mod+PageDown',
   'Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
@@ -29,7 +30,7 @@ function validRecordedKey(value){
   return Boolean(key)&&key.trim()===key&&!/[+\u0000-\u001f\u007f]/.test(key)&&!ignoredKeys.has(key);
 }
 export function validShortcut(action,key){
-  return isPdfPageAction(action)?validRecordedKey(key):validScroll(key);
+  return validRecordedKey(key);
 }
 // Retain valid saved bindings, including the original four-key settings.
 export function normalizeKeymap(saved={}) {
@@ -40,7 +41,7 @@ export function normalizeKeymap(saved={}) {
   }
   for(const id of ids){
     if(result[id])continue;
-    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End']
+    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown']
       .find(value=>!used.has(value));
     result[id]=key;used.add(key);
   }
@@ -51,10 +52,9 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   const code=chord(e);
   if(!code)return '';
   const action=Object.keys(defaultKeys).find(id=>keymap[id]===code)||'';
-  // Newly assigned keys take priority in the PDF view while existing Excel and
-  // control shortcuts keep working when those controls have keyboard focus.
-  if(protectedFocus&&isPdfPageAction(action)&&!validScroll(code))return '';
-  if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible)return '';
+  // Plain/reserved bindings still keep Excel grid, inputs and button actions intact when focused there.
+  if(protectedFocus&&!validScroll(code))return '';
+  if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible||action.startsWith('overlay')&&!pdfVisible)return '';
   return action;
 }
 export function stepValue(text,fallback) {

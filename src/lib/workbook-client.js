@@ -25,6 +25,8 @@ export class WorkbookClient {
   edit(id,changes){return this.call('edit',id,changes);}
   editMany(batches){return this.call('editMany',batches);}
   rows(id,options){return this.call('rows',id,options);}
+  cols(id,options){return this.call('cols',id,options);}
+  merge(id,range,mode='merge'){return this.call('merge',id,range,mode);}
   layout(id,options){return this.call('layout',id,options);}
   sheetAction(id,action,value){return this.call('sheetAction',id,action,value);}
   undo(){return this.call('undo');}

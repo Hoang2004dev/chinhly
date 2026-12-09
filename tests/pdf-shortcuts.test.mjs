@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chord,defaultScroll,defaultPdfPages,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
+import {chord,defaultScroll,defaultPdfPages,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
 
 const event=(key,extra={})=>({key,altKey:true,...extra});
 
 test('PDF page shortcuts are distinct from scrolling and Excel sheet navigation',()=>{
-  assert.equal(new Set(Object.values(defaultKeys)).size,8);
+  assert.equal(new Set(Object.values(defaultKeys)).size,Object.keys(defaultKeys).length);
   for(const [key,action] of [['PageUp','pdfPrev'],['PageDown','pdfNext'],['Home','pdfFirst'],['End','pdfLast']]){
     assert.equal(shortcutAction(event(key),defaultKeys),action);
     assert.equal(shortcutAction(event(key,{altKey:false,ctrlKey:true}),defaultKeys),'');
@@ -38,7 +38,7 @@ test('migrating conflicting or invalid preferences produces eight usable unique 
   for(const saved of [{excelUp:'Alt+PageDown'},{pdfNext:'Mod+S',pdfPrev:'Mod+PageUp'},
     Object.fromEntries(Object.keys(defaultKeys).map(id=>[id,'F8']))]){
     const keys=normalizeKeymap(saved);
-    assert.equal(new Set(Object.values(keys)).size,8);
+    assert.equal(new Set(Object.values(keys)).size,Object.keys(defaultKeys).length);
     assert.ok(Object.entries(keys).every(([id,key])=>validShortcut(id,key)));
     assert.deepEqual(normalizeKeymap(JSON.parse(JSON.stringify(keys))),keys);
   }
@@ -66,8 +66,10 @@ test('all PDF page actions accept recorded characters, named keys and combinatio
   for(const key of ['', ' ', '+', 'Control','Alt','Meta','Shift','Fn','Mod','Dead','Process','Unidentified',
     'Mod+','Mod+Mod+Q','Shift+Alt+Q',null,{},'Mod+Shift+\n'])
     assert.equal(validShortcut('pdfNext',key),false,key);
-  for(const key of [',','.','Space','Enter','Tab','Escape','Shift+Q','Mod+S'])
-    for(const action of ['excelUp','excelDown','pdfUp','pdfDown'])assert.equal(validShortcut(action,key),false,action+' '+key);
+  for(const key of ['Q','W','ArrowUp','Mod+ArrowUp',',','.','Space','Enter','Tab','Escape','Shift+Q','Mod+S'])
+    for(const action of ['excelUp','excelDown','pdfUp','pdfDown'])assert.equal(validShortcut(action,key),true,action+' '+key);
+  assert.equal(shortcutAction(event('w',{altKey:false}),normalizeKeymap({...defaultKeys,excelUp:'W'})),'excelUp');
+  assert.equal(shortcutAction(event('w',{altKey:false}),normalizeKeymap({...defaultKeys,excelUp:'W'}),{protectedFocus:true}),'');
   assert.equal(validShortcut('pdfPrev','F7'),true);assert.equal(validShortcut('pdfNext','F8'),true);
 });
 
@@ -78,7 +80,7 @@ test('single page keys persist across restart and duplicates preserve valid bind
   assert.equal(shortcutAction(event('q',{altKey:false}),keys),'pdfPrev');
   assert.equal(shortcutAction(event('e',{altKey:false}),keys),'pdfNext');
   const duplicate=normalizeKeymap({...keys,pdfNext:'Q'});
-  assert.equal(duplicate.pdfPrev,'Q');assert.equal(new Set(Object.values(duplicate)).size,8);
+  assert.equal(duplicate.pdfPrev,'Q');assert.equal(new Set(Object.values(duplicate)).size,Object.keys(defaultKeys).length);
 });
 
 test('plain keys preserve Excel selection, sheet arrows and overlay grip movement',()=>{
@@ -128,4 +130,26 @@ test('overriding an app command in the PDF view preserves its normal use in Exce
     assert.equal(shortcutAction(e,keys),'pdfNext');
     assert.equal(shortcutAction(e,keys,{protectedFocus:true}),'');
   }
+});
+
+test('overlay firstRow step shortcuts support defaults, custom keys and pane visibility',()=>{
+  assert.deepEqual(defaultOverlayRow,{overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'});
+  assert.equal(shortcutAction(event('9'),defaultKeys),'overlayRowDec');
+  assert.equal(shortcutAction(event('0'),defaultKeys),'overlayRowInc');
+  assert.equal(shortcutAction(event('9'),defaultKeys,{protectedFocus:true}),'overlayRowDec');
+  assert.equal(shortcutAction(event('0'),defaultKeys,{protectedFocus:true}),'overlayRowInc');
+  assert.equal(shortcutAction(event('9'),defaultKeys,{pdfVisible:false}),'');
+  assert.equal(shortcutAction(event('0'),defaultKeys,{pdfVisible:false}),'');
+  for(const context of [{input:true},{editing:true},{dialog:true},{busy:true}]){
+    assert.equal(shortcutAction(event('9'),defaultKeys,context),'');
+    assert.equal(shortcutAction(event('0'),defaultKeys,context),'');
+  }
+  const custom=normalizeKeymap({...defaultKeys,overlayRowDec:'[',overlayRowInc:']'});
+  assert.equal(shortcutAction(event('[',{altKey:false}),custom),'overlayRowDec');
+  assert.equal(shortcutAction(event(']',{altKey:false}),custom),'overlayRowInc');
+  assert.equal(shortcutAction(event('[',{altKey:false}),custom,{protectedFocus:true}),'');
+  // Legacy 8-key settings migrate cleanly without colliding with custom bindings.
+  const migrated=normalizeKeymap({...defaultScroll,...defaultPdfPages,pdfNext:'Alt+9'});
+  assert.equal(migrated.pdfNext,'Alt+9');
+  assert.equal(new Set(Object.values(migrated)).size,Object.keys(defaultKeys).length);
 });

@@ -1,6 +1,7 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::GoogleSheetsApi;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
+use crate::pdf_folder::scan_pdf_folder;
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use rfd::AsyncFileDialog;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 
 type Res<T> = Result<T, String>;
 type Sessions<'a> = State<'a, Registry>;
+type FolderSessions<'a> = State<'a, PdfFolderRegistry>;
 const MAX_RANGE: u64 = 8 * 1024 * 1024;
 
 struct Pdf {
@@ -38,6 +40,13 @@ struct Document {
 }
 #[derive(Default)]
 struct Registry(Mutex<HashMap<String, Arc<Document>>>);
+#[derive(Default)]
+struct PdfFolderState {
+    folder: Option<PathBuf>,
+    entries: HashMap<String, PathBuf>,
+}
+#[derive(Default)]
+struct PdfFolderRegistry(Mutex<PdfFolderState>);
 #[derive(Serialize)]
 struct Selected {
     id: String,
@@ -45,14 +54,29 @@ struct Selected {
     size: u64,
 }
 #[derive(Serialize)]
+struct PdfFolderEntry {
+    id: String,
+    name: String,
+    size: u64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfFolder {
+    name: String,
+    entries: Vec<PdfFolderEntry>,
+    active_entry_id: Option<String>,
+}
+#[derive(Serialize)]
 struct Saved {
     name: String,
     backup: Option<String>,
 }
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Restored {
     excel: Option<Selected>,
     pdf: Option<Selected>,
+    pdf_folder: Option<PdfFolder>,
     warnings: Vec<String>,
 }
 
@@ -61,6 +85,15 @@ fn label(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+fn folder_label(path: &Path) -> String {
+    let name = label(path);
+    if !name.is_empty() {
+        return name;
+    }
+    path.to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned()
 }
 async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(job)
@@ -178,23 +211,153 @@ async fn remember_document(
         store.remember(kind, &doc.path).map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
     }).await
 }
+async fn load_pdf_folder(
+    dir: PathBuf,
+    active_pdf_path: Option<PathBuf>,
+    folder_reg: &PdfFolderRegistry,
+) -> Res<(PathBuf, PdfFolder)> {
+    let (canonical_dir, discovered) = blocking(move || {
+        let canonical = dir
+            .canonicalize()
+            .map_err(|e| format!("Mở thư mục PDF: {e}"))?;
+        let entries = scan_pdf_folder(&canonical)
+            .map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
+        Ok((canonical, entries))
+    })
+    .await?;
+
+    let mut map = HashMap::with_capacity(discovered.len());
+    let mut entries = Vec::with_capacity(discovered.len());
+    let mut active_entry_id = None;
+    for item in discovered {
+        let id = Uuid::new_v4().to_string();
+        if active_entry_id.is_none()
+            && active_pdf_path
+                .as_ref()
+                .is_some_and(|active| *active == item.path)
+        {
+            active_entry_id = Some(id.clone());
+        }
+        map.insert(id.clone(), item.path);
+        entries.push(PdfFolderEntry {
+            id,
+            name: item.name,
+            size: item.size,
+        });
+    }
+
+    {
+        let mut state = folder_reg.0.lock().map_err(lock_err)?;
+        state.folder = Some(canonical_dir.clone());
+        state.entries = map;
+    }
+
+    let folder = PdfFolder {
+        name: folder_label(&canonical_dir),
+        entries,
+        active_entry_id,
+    };
+    Ok((canonical_dir, folder))
+}
+fn active_pdf_path(active_pdf_id: Option<String>, sessions: &Registry) -> Option<PathBuf> {
+    let id = active_pdf_id?;
+    let doc = sessions.get(&id).ok()?;
+    matches!(doc.source, Source::Pdf(_)).then(|| doc.path.clone())
+}
+#[tauri::command]
+async fn select_pdf_folder(
+    window: WebviewWindow,
+    active_pdf_id: Option<String>,
+    sessions: Sessions<'_>,
+    folder_reg: FolderSessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<PdfFolder>> {
+    let picked = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Chọn thư mục chứa PDF")
+        .pick_folder()
+        .await;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let active_path = active_pdf_path(active_pdf_id, &sessions);
+    let (canonical_dir, folder) =
+        load_pdf_folder(picked.path().to_path_buf(), active_path, &folder_reg).await?;
+    let store = recent.inner().clone();
+    let _ = blocking(move || {
+        store
+            .remember_pdf_folder(&canonical_dir)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    Ok(Some(folder))
+}
+#[tauri::command]
+async fn refresh_pdf_folder(
+    active_pdf_id: Option<String>,
+    sessions: Sessions<'_>,
+    folder_reg: FolderSessions<'_>,
+) -> Res<Option<PdfFolder>> {
+    let current_dir = folder_reg.0.lock().map_err(lock_err)?.folder.clone();
+    let Some(dir) = current_dir else {
+        return Ok(None);
+    };
+    let active_path = active_pdf_path(active_pdf_id, &sessions);
+    let (_, folder) = load_pdf_folder(dir, active_path, &folder_reg).await?;
+    Ok(Some(folder))
+}
+#[tauri::command]
+async fn open_pdf_entry(
+    entry_id: String,
+    folder_reg: FolderSessions<'_>,
+    sessions: Sessions<'_>,
+) -> Res<Selected> {
+    let path = folder_reg
+        .0
+        .lock()
+        .map_err(lock_err)?
+        .entries
+        .get(&entry_id)
+        .cloned()
+        .ok_or_else(|| "Tệp PDF không còn trong danh sách thư mục. Hãy làm mới thư mục.".to_string())?;
+    sessions.add(blocking(move || open(path, Kind::Pdf)).await?)
+}
 #[tauri::command]
 async fn restore_documents(
     sessions: Sessions<'_>,
+    folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Restored> {
     let store = recent.inner().clone();
     let saved = blocking(move || store.read().map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))).await?;
     let mut result = Restored::default();
+    let mut restored_pdf_path = None;
     for (kind, path) in [(Kind::Excel, saved.excel), (Kind::Pdf, saved.pdf)] {
         let Some(path) = path else { continue };
         let name = label(&path);
-        match blocking(move || open(path, kind)).await.and_then(|doc| sessions.add(doc)) {
-            Ok(file) => match kind {
-                Kind::Excel => result.excel = Some(file),
-                Kind::Pdf => result.pdf = Some(file),
-            },
+        match blocking(move || open(path, kind)).await {
+            Ok(doc) => {
+                if kind == Kind::Pdf {
+                    restored_pdf_path = Some(doc.path.clone());
+                }
+                match sessions.add(doc) {
+                    Ok(file) => match kind {
+                        Kind::Excel => result.excel = Some(file),
+                        Kind::Pdf => result.pdf = Some(file),
+                    },
+                    Err(e) => result.warnings.push(format!("Không mở lại được {name}: {e}")),
+                }
+            }
             Err(e) => result.warnings.push(format!("Không mở lại được {name}: {e}")),
+        }
+    }
+    if let Some(folder_path) = saved.pdf_folder {
+        let name = folder_label(&folder_path);
+        match load_pdf_folder(folder_path, restored_pdf_path, &folder_reg).await {
+            Ok((_, folder)) => result.pdf_folder = Some(folder),
+            Err(e) => result
+                .warnings
+                .push(format!("Không mở lại được thư mục PDF {name}: {e}")),
         }
     }
     Ok(result)
@@ -386,6 +549,7 @@ async fn gsheet_update_cells(
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
+        .manage(PdfFolderRegistry::default())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let path = data_dir.join("recent-documents.json");
@@ -399,6 +563,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             select_excel,
             select_pdf,
+            select_pdf_folder,
+            refresh_pdf_folder,
+            open_pdf_entry,
             reopen_document,
             remember_document,
             restore_documents,

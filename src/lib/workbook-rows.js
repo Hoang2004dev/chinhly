@@ -1,4 +1,4 @@
-import {element,kids,local,one,pos,ref,remove,text,val,parseXml,xmlBytes} from './workbook-xml.js';
+import {element,kids,local,one,pos,ref,remove,text,val,parseXml,xmlBytes,writeMerges} from './workbook-xml.js';
 import {drawingRelationships,checkDrawingParts} from './workbook-drawings.js';
 import {prepareNotes} from './workbook-notes.js';
 
@@ -11,7 +11,7 @@ const address=cell+'(?:\\s*:\\s*'+cell+')?|'+row+'\\s*:\\s*'+row+'|'+col+'\\s*:\
 const tokens=new RegExp('("(?:[^"]|"")*")|(?<![\\p{L}\\p{N}_.!\\\\])('+sheet+')?('+address+')(?![\\p{L}\\p{N}_.!\\\\]|\\s*\\()|'+sheet,'giu');
 const hiddenStrings=/"(?:[^"]|"")*"/g;
 
-function unsafe(reason){throw Error('Chưa thể chèn/xóa hàng an toàn: '+reason+'.');}
+function unsafe(reason,op){throw Error('Chưa thể chèn/xóa '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');}
 function shiftSpan(a,b,{start,count,action}){
   if(action==='insert')return [a>=start?a+count:a,b>=start?b+count:b];
   const end=start+count-1;
@@ -20,10 +20,26 @@ function shiftSpan(a,b,{start,count,action}){
   if(a>=start && b<=end)return null;
   return [Math.min(a,start), b>end?b-count:start-1];
 }
-function newRow(n,op){return shiftSpan(n,n,op)?.[0];}
+function newIndex(n,op){return shiftSpan(n,n,op)?.[0];}
+const colLetters=c=>ref(1,c).slice(0,-1);
 
 function transformAddress(addr,op){
   const parts=addr.split(/\s*:\s*/);
+  if(op.axis==='col'){
+    const matches=parts.map(p=>/^(\$?)([a-z]{1,3})(\$?\d+)?$/i.exec(p));
+    if(matches.some(m=>!m))return addr; // 1:1 contains all columns.
+    const cols=matches.map(m=>pos(m[2]+'1')[1]);
+    if(cols.some(c=>c>LAST_COL)||matches.some(m=>m[3]&&Number(m[3].slice(m[3][0]==='$'?1:0))>LAST_ROW))return addr;
+    const reverse=cols.length===2&&cols[0]>cols[1];
+    const span=shiftSpan(Math.min(...cols),Math.max(...cols),op);
+    if(!span)return null;
+    if(span[1]>LAST_COL){
+      if(cols.includes(LAST_COL)&&parts.length===2)span[1]=LAST_COL;
+      else unsafe('tham chiếu vượt số cột tối đa của Excel',op);
+    }
+    if(reverse)span.reverse();
+    return matches.map((m,i)=>m[1]+colLetters(span[i])+(m[3]||'')).join(':');
+  }
   const matches=parts.map(p=>/^(\$?[a-z]{1,3})?(\$?)(\d+)$/i.exec(p));
   if(matches.some(m=>!m))return addr; // A:A contains all rows.
   const nums=matches.map(m=>Number(m[3]));
@@ -33,7 +49,7 @@ function transformAddress(addr,op){
   if(!span)return null;
   if(span[1]>LAST_ROW){
     if(nums.includes(LAST_ROW)&&parts.length===2)span[1]=LAST_ROW;
-    else unsafe('tham chiếu vượt số hàng tối đa của Excel');
+    else unsafe('tham chiếu vượt số hàng tối đa của Excel',op);
   }
   if(reverse)span.reverse();
   return matches.map((m,i)=>(m[1]||'')+m[2]+span[i]).join(':');
@@ -46,11 +62,11 @@ export function rowFormula(formula,owner,target,op){
   if(owner!==target&&!plain.includes('!')&&owner!==null)return formula;
   if(/[\[\]]/.test(plain)||/(?:'[^']*:[^']*'|[\w.']+\s*:\s*[\w.']+)!/u.test(plain)||
       /:\s*(?:'(?:[^']|'')+'|[\p{L}\p{N}_.]+)!/u.test(plain))
-    unsafe('công thức có tham chiếu ngoài, ba chiều hoặc nhiều tiền tố sheet');
+    unsafe('công thức có tham chiếu ngoài, ba chiều hoặc nhiều tiền tố sheet',op);
   return formula.replace(tokens,(whole,string,qualifier,addr)=>{
     if(string||!addr)return whole;
     const name=qualifier?qualifier.slice(0,-1).replace(/^'|'$/g,'').replace(/''/g,"'"):owner;
-    if(name===null)unsafe('tên định nghĩa toàn workbook có tham chiếu thiếu tên sheet');
+    if(name===null)unsafe('tên định nghĩa toàn workbook có tham chiếu thiếu tên sheet',op);
     if(name.toLowerCase()!==target.toLowerCase())return whole;
     const value=transformAddress(addr,op);
     return value===null?'#REF!':(qualifier||'')+value;
@@ -61,34 +77,36 @@ function shiftedRanges(value,op){
   return value.trim().split(/\s+/).map(addr=>transformAddress(addr,op)).filter(Boolean).join(' ');
 }
 function transformedEdits(s,target,op) {
-  const edits=new Map();let changed=false;
+  const edits=new Map(), colAxis=op.axis==='col', tpl=colAxis?op.templateCol:op.templateRow;
+  let changed=false;
   for(const [a,patch] of s.edits){
-    const [r,c]=pos(a),n=s===target?newRow(r,op):r;
+    const [r,c]=pos(a), old=colAxis?c:r, n=s===target?newIndex(old,op):old;
     if(n===undefined){changed=true;continue;}
     let updated=patch;
     if(patch.value?.formula){
       const v=rowFormula(patch.value.value,s.name,target.name,op);
       if(v!==patch.value.value){updated={...patch,value:{...patch.value,value:v}};changed=true;}
     }
-    edits.set(ref(n,c),updated);
-    if(n!==r)changed=true;
-    if(s===target&&op.action==='insert'&&r===op.templateRow&&patch.format){
-      for(let i=0;i<op.count;i++)edits.set(ref(op.start+i,c),{format:{...patch.format}});
+    edits.set(colAxis?ref(r,n):ref(n,c),updated);
+    if(n!==old)changed=true;
+    if(s===target&&op.action==='insert'&&old===tpl&&patch.format){
+      for(let i=0;i<op.count;i++)edits.set(colAxis?ref(r,op.start+i):ref(op.start+i,c),{format:{...patch.format}});
       changed=true;
     }
   }
   return changed?edits:s.edits;
 }
 function transformedSizes(s,op){
+  const prefix=op.axis==='col'?'c':'r', tpl=op.axis==='col'?op.templateCol:op.templateRow;
   const sizes=new Map();
   for(const [key,v] of s.sizes){
-    if(key[0]!=='r'){sizes.set(key,v);continue;}
-    const n=newRow(Number(key.slice(1)),op);
-    if(n!==undefined)sizes.set('r'+n,v);
+    if(key[0]!==prefix){sizes.set(key,v);continue;}
+    const n=newIndex(Number(key.slice(1)),op);
+    if(n!==undefined)sizes.set(prefix+n,v);
   }
-  const height=s.sizes.get('r'+op.templateRow);
-  if(op.action==='insert'&&height!==undefined)
-    for(let i=0;i<op.count;i++)sizes.set('r'+(op.start+i),height);
+  const size=s.sizes.get(prefix+tpl);
+  if(op.action==='insert'&&size!==undefined)
+    for(let i=0;i<op.count;i++)sizes.set(prefix+(op.start+i),size);
   return sizes;
 }
 function expandSharedFormulas(root,s,target,op){
@@ -157,10 +175,12 @@ function ruleRanges(value,op){
     if(!updated)continue;
     if(op.action==='insert'){
       const [first,last=first]=area.split(':'), [r1,c1]=pos(first), [r2,c2]=pos(last);
-      if(r1<=op.templateRow && op.templateRow<=r2){
-        const [a,z=a]=updated.split(':'), lo=pos(a)[0], hi=pos(z)[0], end=op.start+op.count-1;
+      const colAxis=op.axis==='col', tpl=colAxis?op.templateCol:op.templateRow;
+      if((colAxis?c1:r1)<=tpl && tpl<=(colAxis?c2:r2)){
+        const [a,z=a]=updated.split(':'), p1=pos(a), p2=pos(z);
+        const lo=colAxis?p1[1]:p1[0], hi=colAxis?p2[1]:p2[0], end=op.start+op.count-1;
         if(op.start<=hi+1 && end>=lo-1)
-          updated=ref(Math.min(lo,op.start),c1)+':'+ref(Math.max(hi,end),c2);
+          updated=colAxis?ref(r1,Math.min(lo,op.start))+':'+ref(r2,Math.max(hi,end)):ref(Math.min(lo,op.start),c1)+':'+ref(Math.max(hi,end),c2);
       }
     }
     refs.push(updated);
@@ -203,14 +223,17 @@ function changeRules(root,name,op){
     if(!updated){remove(parent,rule);return;}
     if(field)field.children=[updated];else rule.attrs.sqref=updated;
     const [r,c]=pos(previous.trim().split(/[\s:]/)[0]), [newR,newC]=pos(updated.split(/[\s:]/)[0]);
+    const colAxis=op.axis==='col', newIdx=colAxis?newC:newR, tpl=colAxis?op.templateCol:op.templateRow;
     // Relative rule formulas are evaluated from the first cell in sqref.
-    // Rebase at its surviving source row, then move to an inherited blank row if needed.
-    const insertedHere=op.action==='insert'&&newR>=op.start&&newR<op.start+op.count;
-    const sourceR=insertedHere?op.templateRow:newR<op.start?newR:newR+(op.action==='delete'?op.count:-op.count);
+    // Rebase at its surviving source row/col, then move to an inherited blank row/col if needed.
+    const insertedHere=op.action==='insert'&&newIdx>=op.start&&newIdx<op.start+op.count;
+    const sourceIdx=insertedHere?tpl:newIdx<op.start?newIdx:newIdx+(op.action==='delete'?op.count:-op.count);
     ruleFormulas(rule,f=>{
-      if(/\bINDIRECT\s*\(/i.test(f.replace(hiddenStrings,'""')))unsafe('quy tắc tham chiếu động qua INDIRECT');
-      const rewritten=rowFormula(rebaseFormula(f,sourceR-r,newC-c),name,name,op);
-      return insertedHere?rebaseFormula(rewritten,newR-newRow(sourceR,op),0):rewritten;
+      if(/\bINDIRECT\s*\(/i.test(f.replace(hiddenStrings,'""')))unsafe('quy tắc tham chiếu động qua INDIRECT',op);
+      const rewritten=rowFormula(rebaseFormula(f,colAxis?newR-r:sourceIdx-r,colAxis?sourceIdx-c:newC-c),name,name,op);
+      if(!insertedHere)return rewritten;
+      const shift=newIdx-newIndex(sourceIdx,op);
+      return rebaseFormula(rewritten,colAxis?0:shift,colAxis?shift:0);
     });
   }
   function validations(parent,group){
@@ -247,12 +270,12 @@ function changeRules(root,name,op){
   }
 }
 function changeBreaks(root,op){
-  const group=one(root,'rowBreaks');
+  const group=one(root,op.axis==='col'?'colBreaks':'rowBreaks');
   if(!group)return;
   for(const brk of kids(group,'brk')){
-    // OOXML stores the zero-based row following a horizontal page break.
-    const row=newRow(Number(brk.attrs.id)+1,op);
-    if(row===undefined)remove(group,brk);else brk.attrs.id=String(row-1);
+    // OOXML stores the zero-based index following a manual page break.
+    const idx=newIndex(Number(brk.attrs.id)+1,op);
+    if(idx===undefined)remove(group,brk);else brk.attrs.id=String(idx-1);
   }
   const breaks=kids(group,'brk');
   if(!breaks.length)remove(root,group);
@@ -261,48 +284,104 @@ function changeBreaks(root,op){
     group.attrs.manualBreakCount=String(breaks.filter(x=>['1','true'].includes(x.attrs.man)).length);
   }
 }
-function changeSheetRows(root,b,op,name){
+function transformColsXml(root,op){
+  const colsNode=one(root,'cols');
+  if(!colsNode)return;
+  const nextCols=[];
+  let templateAttrs=null;
+  for(const colNode of kids(colsNode,'col')){
+    const min=Number(colNode.attrs.min), max=Number(colNode.attrs.max);
+    if(!Number.isInteger(min)||!Number.isInteger(max)||min<1||max<min)continue;
+    if(min<=op.templateCol&&op.templateCol<=max){
+      templateAttrs={...colNode.attrs};delete templateAttrs.min;delete templateAttrs.max;
+    }
+    if(op.action==='delete'){
+      const span=shiftSpan(min,max,op);
+      if(span){colNode.attrs.min=String(span[0]);colNode.attrs.max=String(span[1]);nextCols.push(colNode);}
+    }else if(max<op.start){
+      nextCols.push(colNode);
+    }else if(min>=op.start){
+      colNode.attrs.min=String(min+op.count);colNode.attrs.max=String(Math.min(LAST_COL,max+op.count));
+      nextCols.push(colNode);
+    }else{
+      colNode.attrs.max=String(Math.min(LAST_COL,max+op.count));
+      nextCols.push(colNode);
+    }
+  }
+  if(op.action==='insert'&&templateAttrs){
+    const end=op.start+op.count-1;
+    if(!nextCols.some(n=>Number(n.attrs.min)<=op.start&&end<=Number(n.attrs.max)))
+      nextCols.push(element(colsNode,'col',{min:String(op.start),max:String(end),...templateAttrs}));
+  }
+  nextCols.sort((a,b)=>Number(a.attrs.min)-Number(b.attrs.min));
+  if(nextCols.length)colsNode.children=nextCols;else remove(root,colsNode);
+}
+function changeSheetAxis(root,b,op,name){
   for(const tag of ['oleObjects','controls','tableParts','pivotTableParts','protectedRanges','customSheetViews','scenarios','cellWatches'])
-    if(one(root,tag))unsafe('sheet có thành phần '+tag+' cần cập nhật trong Excel');
+    if(one(root,tag))unsafe('sheet có thành phần '+tag+' cần cập nhật trong Excel',op);
   changeRules(root,name,op);
   changeBreaks(root,op);
-  const data=one(root,'sheetData');if(!data)unsafe('sheet thiếu sheetData');
+  const data=one(root,'sheetData');if(!data)unsafe('sheet thiếu sheetData',op);
   const rows=kids(data,'row'), numbered=new Map();let rn=0;
   for(const r of rows){
     rn=Number(r.attrs.r)||rn+1;
-    if(rn>100000)unsafe('sheet có dữ liệu ngoài giới hạn 100.000 dòng của bảng');
-    if(numbered.has(rn))unsafe('hai dòng cùng địa chỉ');
+    if(rn>100000)unsafe('sheet có dữ liệu ngoài giới hạn 100.000 dòng của bảng',op);
+    if(numbered.has(rn))unsafe('hai dòng cùng địa chỉ',op);
     numbered.set(rn,r);
   }
-  const seed=numbered.get(op.templateRow);
-  const newRows=[];
-  let width=b.maxCol;
-  const max=op.action==='insert'?b.maxRow+op.count:Math.max(1,b.maxRow-op.count);
-  for(const [r,node] of numbered){
-    const n=newRow(r,op);
-    if(n===undefined)continue;
-    newRows.push(node);
-    let k=0;node.attrs.r=String(n);
-    for(const c of kids(node,'c')){
-      k=c.attrs.r?pos(c.attrs.r)[1]:k+1;
-      if(c.attrs.cm||c.attrs.vm||one(c,'extLst'))unsafe('ô chứa siêu dữ liệu đặc biệt');
-      c.attrs.r=ref(n,k);width=Math.max(width,k);
+  let maxRow=b.maxRow, maxCol=b.maxCol;
+  if(op.axis==='col'){
+    transformColsXml(root,op);
+    maxCol=op.action==='insert'?b.maxCol+op.count:Math.max(1,b.maxCol-op.count);
+    for(const [r,node] of numbered){
+      let k=0, seedCell=null;
+      const nextCells=[];
+      for(const c of kids(node,'c')){
+        k=c.attrs.r?pos(c.attrs.r)[1]:k+1;
+        if(op.action==='insert'&&k===op.templateCol)seedCell=c;
+        if(c.attrs.cm||c.attrs.vm||one(c,'extLst'))unsafe('ô chứa siêu dữ liệu đặc biệt',op);
+        const nk=newIndex(k,op);
+        if(nk===undefined)continue;
+        c.attrs.r=ref(r,nk);maxCol=Math.max(maxCol,nk);
+        nextCells.push(c);
+      }
+      if(op.action==='insert'&&seedCell?.attrs.s!==undefined){
+        for(let i=0;i<op.count;i++)nextCells.push(element(node,'c',{r:ref(r,op.start+i),s:seedCell.attrs.s}));
+        nextCells.sort((a,b)=>pos(a.attrs.r)[1]-pos(b.attrs.r)[1]);
+      }
+      node.children=[...nextCells,...node.children.filter(n=>typeof n!=='string'&&local(n)!=='c')];
     }
+  }else{
+    const seed=numbered.get(op.templateRow);
+    const newRows=[];
+    maxRow=op.action==='insert'?b.maxRow+op.count:Math.max(1,b.maxRow-op.count);
+    for(const [r,node] of numbered){
+      const n=newIndex(r,op);
+      if(n===undefined)continue;
+      newRows.push(node);
+      let k=0;node.attrs.r=String(n);
+      for(const c of kids(node,'c')){
+        k=c.attrs.r?pos(c.attrs.r)[1]:k+1;
+        if(c.attrs.cm||c.attrs.vm||one(c,'extLst'))unsafe('ô chứa siêu dữ liệu đặc biệt',op);
+        c.attrs.r=ref(n,k);maxCol=Math.max(maxCol,k);
+      }
+    }
+    if(op.action==='insert'){
+      for(let i=0;i<op.count;i++)newRows.push(template(seed,op.start+i,data));
+      newRows.sort((a,b)=>Number(a.attrs.r)-Number(b.attrs.r));
+    }
+    data.children=[...newRows,...data.children.filter(n=>typeof n!=='string'&&local(n)!=='row')];
   }
-  if(op.action==='insert'){
-    for(let i=0;i<op.count;i++)newRows.push(template(seed,op.start+i,data));
-    newRows.sort((a,b)=>Number(a.attrs.r)-Number(b.attrs.r));
-  }
-  data.children=[...newRows,...data.children.filter(n=>typeof n!=='string'&&local(n)!=='row')];
   const dim=one(root,'dimension');
   if(dim){
     const cells=dim.attrs.ref.split(':').map(pos);
-    if(Math.max(...cells.map(([r])=>r))>100000)unsafe('kích thước sheet vượt giới hạn hiển thị');
-    width=Math.max(width,...cells.map(([,c])=>c));
-    dim.attrs.ref='A1:'+ref(max,width);
+    if(Math.max(...cells.map(([r])=>r))>100000)unsafe('kích thước sheet vượt giới hạn hiển thị',op);
+    if(op.axis==='col')maxRow=Math.max(maxRow,...cells.map(([r])=>r));
+    else maxCol=Math.max(maxCol,...cells.map(([,c])=>c));
+    dim.attrs.ref='A1:'+ref(maxRow,maxCol);
   }else{
     // A trailing empty row still counts after export and re-open.
-    const node=element(root,'dimension',{ref:'A1:'+ref(max,width)});
+    const node=element(root,'dimension',{ref:'A1:'+ref(maxRow,maxCol)});
     const index=root.children.findIndex(x=>x?.name&&local(x)!=='sheetPr');root.children.splice(index<0?0:index,0,node);
   }
   for(const group of ['mergeCells','hyperlinks']){
@@ -319,10 +398,20 @@ function changeSheetRows(root,b,op,name){
   const filter=one(root,'autoFilter');
   if(filter){
     const old=filter.attrs.ref;
-    if(!old)unsafe('vùng lọc chưa xác định');
+    if(!old)unsafe('vùng lọc chưa xác định',op);
     // An Excel filter header is semantic; deleting it drops the filter.
     const header=pos(old.split(':')[0])[0], value=transformAddress(old,op);
-    if(!value||newRow(header,op)===undefined)remove(root,filter);else filter.attrs.ref=value;
+    if(!value||(op.axis!=='col'&&newIndex(header,op)===undefined))remove(root,filter);
+    else{
+      filter.attrs.ref=value;
+      if(op.axis==='col'){
+        const oldCol=pos(old.split(':')[0])[1], newCol=pos(value.split(':')[0])[1];
+        for(const fc of kids(filter,'filterColumn')){
+          const shifted=newIndex(oldCol+Number(fc.attrs.colId),op);
+          if(shifted===undefined)remove(filter,fc);else fc.attrs.colId=String(shifted-newCol);
+        }
+      }
+    }
   }
   for(const parent of [root,one(root,'autoFilter')].filter(Boolean)){
     const sort=one(parent,'sortState');if(!sort)continue;
@@ -335,13 +424,15 @@ function changeSheetRows(root,b,op,name){
     const pane=one(view,'pane');
     for(const node of [view,pane,...kids(view,'selection')].filter(Boolean)){
       for(const key of ['topLeftCell','activeCell'])if(node.attrs[key]){
-        const [r,c]=pos(node.attrs[key]);node.attrs[key]=ref(newRow(r,op)??op.start,c);
+        const [r,c]=pos(node.attrs[key]);
+        node.attrs[key]=op.axis==='col'?ref(r,newIndex(c,op)??op.start):ref(newIndex(r,op)??op.start,c);
       }
       if(node.attrs.sqref)node.attrs.sqref=shiftedRanges(node.attrs.sqref,op)||node.attrs.activeCell||'A1';
     }
-    if(pane&&['frozen','frozenSplit'].includes(pane.attrs.state)&&pane.attrs.ySplit){
-      const old=Number(pane.attrs.ySplit);
-      if(op.start<=old)pane.attrs.ySplit=String(Math.max(0,old+(op.action==='insert'?op.count:-Math.min(op.count,old-op.start+1))));
+    const splitAttr=op.axis==='col'?'xSplit':'ySplit';
+    if(pane&&['frozen','frozenSplit'].includes(pane.attrs.state)&&pane.attrs[splitAttr]){
+      const old=Number(pane.attrs[splitAttr]);
+      if(op.start<=old)pane.attrs[splitAttr]=String(Math.max(0,old+(op.action==='insert'?op.count:-Math.min(op.count,old-op.start+1))));
     }
   }
 }
@@ -352,7 +443,7 @@ function checkOtherRules(root,owner,target,op){
     if(['formula','formula1','formula2','f'].includes(kind)){
       const value=text(node);
       if(rowFormula(value,owner,target,op)!==value)
-        unsafe('một quy tắc trên sheet khác tham chiếu vùng hàng đang sửa');
+        unsafe('một quy tắc trên sheet khác tham chiếu vùng '+(op.axis==='col'?'cột':'hàng')+' đang sửa',op);
     }
     for(const child of node.children)visit(child);
   }
@@ -368,26 +459,30 @@ function internalLinks(root,owner,target,op){
   }
   return changed;
 }
-export async function prepareRows(model,id,options){
-  const target=await model.editable(id), {action,start,count=1,templateRow=start}=options||{};
-  const last=target.base.maxRow;
-  if(!['insert','delete'].includes(action)||![start,count,templateRow].every(Number.isInteger)||
-     start<1||count<1||count>50000||start>last+(action==='insert'?1:0)||
-     (action==='insert' && (last+count>100000||templateRow<1||templateRow>last))||
-     (action==='delete' && start+count-1>last))throw Error('Khoảng hàng không hợp lệ hoặc vượt giới hạn bảng.');
+async function prepareAxis(model,id,options,axis){
+  const colAxis=axis==='col', target=await model.editable(id);
+  const {action,start,count=1}=options||{};
+  const tpl=colAxis?(options?.templateCol??start):(options?.templateRow??start);
+  const last=colAxis?target.base.maxCol:target.base.maxRow;
+  const maxLimit=colAxis?512:100000, maxCount=colAxis?512:50000;
+  if(!['insert','delete'].includes(action)||![start,count,tpl].every(Number.isInteger)||
+     start<1||count<1||count>maxCount||start>last+(action==='insert'?1:0)||
+     (action==='insert' && (last+count>maxLimit||tpl<1||tpl>last))||
+     (action==='delete' && start+count-1>last))
+    throw Error('Khoảng '+(colAxis?'cột':'hàng')+' không hợp lệ hoặc vượt giới hạn bảng.');
+  const op=colAxis?{axis:'col',action,start,count,templateCol:tpl}:{axis:'row',action,start,count,templateRow:tpl};
   if(Object.keys(model.zip.files).some(k=>/^xl\/(?:charts\/|pivot|slicer|externalLinks\/|vbaProject|model\/|tables\/|connections\.xml|metadata\.xml)/i.test(k)))
-    unsafe('workbook có biểu đồ, bảng liên kết, pivot, macro hoặc siêu dữ liệu nâng cao');
+    unsafe('workbook có biểu đồ, bảng liên kết, pivot, macro hoặc siêu dữ liệu nâng cao',op);
   if(action==='insert'){
-    const sourceCells=Object.keys(target.base.cells), templateCols=new Set();
-    for(const a of sourceCells)if(pos(a)[0]===templateRow)templateCols.add(a);
-    for(const [a,p] of target.edits)if(p.format&&pos(a)[0]===templateRow)templateCols.add(a);
-    if(sourceCells.length+count*templateCols.size>1000000)
-      unsafe('số ô sau khi sao chép định dạng hàng sẽ vượt một triệu ô');
+    const sourceCells=Object.keys(target.base.cells), templateCells=new Set(), coord=colAxis?1:0;
+    for(const a of sourceCells)if(pos(a)[coord]===tpl)templateCells.add(a);
+    for(const [a,p] of target.edits)if(p.format&&pos(a)[coord]===tpl)templateCells.add(a);
+    if(sourceCells.length+count*templateCells.size>1000000)
+      unsafe('số ô sau khi sao chép định dạng '+(colAxis?'cột':'hàng')+' sẽ vượt một triệu ô',op);
   }
-  const op={action,start,count,templateRow};
   const changes=[];
   for(const s of model.sheets){
-    if(!s.worksheet)unsafe('workbook có sheet đặc biệt');
+    if(!s.worksheet)unsafe('workbook có sheet đặc biệt',op);
     const edits=transformedEdits(s,target,op);
     let next={edits};
     // Read an unvisited worksheet once to index formula/link presence; nonreferencing
@@ -408,12 +503,13 @@ export async function prepareRows(model,id,options){
           const rels=await drawingRelationships(model,s);
           await checkDrawingParts(model,s,xml.root,rels);
           next.noteParts=await prepareNotes(model,s,xml.root,rels,op);
-          changeSheetRows(xml.root,s.base,op,s.name);
+          if(s.merges!==null)writeMerges(xml.root,s.merges);
+          changeSheetAxis(xml.root,s.base,op,s.name);
         }
         if(s===target||formulas||links){
           next.rowXml=xmlBytes(xml);
           next.base=(s.base || s===target) ? model.readBase(xml.root) : undefined;
-          if(s===target)next.sizes=transformedSizes(s,op);
+          if(s===target){next.sizes=transformedSizes(s,op);next.merges=null;}
         }
       }
     }
@@ -440,3 +536,5 @@ export async function prepareRows(model,id,options){
             ()=>{for(const {s,before} of changes)Object.assign(s,before);model.rowBookXml=previous;});
   return model.status();
 }
+export async function prepareRows(model,id,options){return prepareAxis(model,id,options,'row');}
+export async function prepareCols(model,id,options){return prepareAxis(model,id,options,'col');}
