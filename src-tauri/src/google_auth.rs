@@ -165,6 +165,14 @@ mod desktop_auth {
         }
     }
 
+    fn encode_form(pairs: &[(&str, &str)]) -> String {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in pairs {
+            ser.append_pair(k, v);
+        }
+        ser.finish()
+    }
+
     fn open_in_browser(auth_url: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
@@ -373,17 +381,19 @@ mod desktop_auth {
             .await
             .map_err(|e| format!("Lỗi tác vụ đăng nhập Google: {e}"))??;
 
+            let form_body = encode_form(&[
+                ("code", code.as_str()),
+                ("client_id", cfg.client_id.as_str()),
+                ("client_secret", cfg.client_secret.as_str()),
+                ("redirect_uri", redirect_uri.as_str()),
+                ("grant_type", "authorization_code"),
+                ("code_verifier", verifier.as_str()),
+            ]);
             let resp = self
                 .http
                 .post(GOOGLE_TOKEN_URL)
-                .form(&[
-                    ("code", code.as_str()),
-                    ("client_id", cfg.client_id.as_str()),
-                    ("client_secret", cfg.client_secret.as_str()),
-                    ("redirect_uri", redirect_uri.as_str()),
-                    ("grant_type", "authorization_code"),
-                    ("code_verifier", verifier.as_str()),
-                ])
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(form_body)
                 .send()
                 .await
                 .map_err(|e| format!("Không kết nối được tới máy chủ xác thực Google: {e}"))?;
@@ -458,15 +468,17 @@ mod desktop_auth {
             let cfg = self
                 .read_config()?
                 .ok_or_else(|| "AUTH: Thiếu cấu hình Google Cloud OAuth.".to_string())?;
+            let refresh_body = encode_form(&[
+                ("client_id", cfg.client_id.as_str()),
+                ("client_secret", cfg.client_secret.as_str()),
+                ("refresh_token", token.refresh_token.as_str()),
+                ("grant_type", "refresh_token"),
+            ]);
             let resp = self
                 .http
                 .post(GOOGLE_TOKEN_URL)
-                .form(&[
-                    ("client_id", cfg.client_id.as_str()),
-                    ("client_secret", cfg.client_secret.as_str()),
-                    ("refresh_token", token.refresh_token.as_str()),
-                    ("grant_type", "refresh_token"),
-                ])
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(refresh_body)
                 .send()
                 .await
                 .map_err(|e| format!("NETWORK: Không làm mới được phiên Google ({e})."))?;
