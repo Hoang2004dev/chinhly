@@ -6,6 +6,8 @@
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
   import { WorkbookClient } from './workbook-client.js';
+  import { GoogleSheetClient } from './gsheet-client.js';
+  import * as gsheetApi from './gsheet-api.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
@@ -15,6 +17,7 @@
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
+  let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
   let editingAt=null, input, bar, port, editorMenu, lookup, asker, askInput, lookupInput;
@@ -28,9 +31,10 @@
   let tabForm='',tabValue='',tabError='',tabInput;
   const tabPalette=[['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
-  $: tabReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
+  $: tabReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='';
-  $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
+  $: rowReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
+    info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
   const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
@@ -58,7 +62,7 @@
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!info.liveSync,liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
@@ -147,9 +151,57 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
-      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();fileName=name;state({});
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();fileName=name;syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
+  }
+  export async function loadGoogleSheet(url,{onSyncState}={}) {
+    await tail;
+    const candidate=new GoogleSheetClient(gsheetApi,{
+      pollMs:4000,
+      onSyncState:s=>{syncState=s;onSyncState?.(s);},
+      getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
+      onRemoteUpdate:(id,patch)=>{
+        if(id!==sheetId||!model||!patch)return;
+        for(const [k,v] of Object.entries(patch)){
+          if(v)model.cells[k]=v;else delete model.cells[k];
+        }
+        model=model;
+      }
+    });
+    frozen=true;
+    try{
+      const data=await candidate.open(url);
+      const id=data.active||data.sheets[0]?.id;
+      if(!id)throw Error('Google Sheet không có tab hiển thị.');
+      const first=await candidate.sheet(id);
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();fileName=data.name||'Google Sheet';syncState=candidate.getSyncState();state({});
+      await setSheet(id,first,false);old?.close();hits=[];
+      if(first.truncated)status='Đã mở '+fileName+' (giới hạn hiển thị 100.000 hàng × 512 cột).';
+      return {spreadsheetId:data.spreadsheetId,name:fileName,url,liveSync:true};
+    }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
+  }
+  export async function retryGoogleSync(){
+    if(!book?.liveSync)return false;
+    await syncDraft();
+    return book.retryFailed();
+  }
+  export async function reloadGoogleSheet(){
+    if(!book?.liveSync||frozen)return false;
+    await syncDraft();
+    frozen=true;
+    try{
+      const result=await serial(async()=>{
+        remember();
+        const reloaded=await book.reload();
+        info=reloaded.info;
+        await setSheet(reloaded.sheet.id,reloaded.sheet,true);
+        hits=[];queryVersion++;
+        return true;
+      });
+      status='Đã tải lại Google Sheet '+fileName;
+      return result;
+    }finally{frozen=false;}
   }
   export async function exportBytes(){
     if(!book||frozen) throw Error('Chưa có Excel sẵn sàng lưu.');
@@ -293,7 +345,7 @@
     const pts=selectedPoints(region,extras);
     return pts.filter(p=>{const m=canonical(p.r,p.c);return m.r===p.r&&m.c===p.c;});
   }
-  function format(patch){if(!ready())return;fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
+  function format(patch){if(!ready())return;if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
   async function history(redo){
     if(frozen||!book)return;await syncDraft();return serial(async()=>{
       remember();state(await (redo?book.redo():book.undo()));info=await book.info();
@@ -361,6 +413,7 @@
   }
   function beginResize(e,handle){
     if(!ready())return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     e.preventDefault();e.stopPropagation();if(editMode)fire(syncDraft());focusGrid();
     const kind=handle.dataset.kind,n=Number(handle.dataset.index),axis=kind==='rows'?ys:xs;
     const indices=selectionMode=== (kind==='rows'?'rows':'columns') && (kind==='rows'?n>=region.r1&&n<=region.r2:n>=region.c1&&n<=region.c2)
@@ -657,21 +710,21 @@
   </header>
   {#if tools}
     <div class="formatbar" aria-label="Định dạng Excel">
-      <input class="fontname" aria-label="Phông chữ" list="dc-fonts" bind:value={fontChoice} on:change={()=>fontChoice&&format({font:fontChoice})} disabled={!model||frozen}>
+      <input class="fontname" aria-label="Phông chữ" list="dc-fonts" bind:value={fontChoice} on:change={()=>fontChoice&&format({font:fontChoice})} disabled={!model||frozen||info.liveSync}>
       <datalist id="dc-fonts"><option>Times New Roman</option><option>Arial</option><option>Calibri</option><option>Cambria</option><option>Aptos</option></datalist>
-      <input class="size" aria-label="Cỡ chữ" type="number" min="4" max="96" bind:value={fontSize} on:change={()=>Number(fontSize)>0&&format({size:Number(fontSize)})} disabled={!model||frozen}>
+      <input class="size" aria-label="Cỡ chữ" type="number" min="4" max="96" bind:value={fontSize} on:change={()=>Number(fontSize)>0&&format({size:Number(fontSize)})} disabled={!model||frozen||info.liveSync}>
       <div class="group">
         {#each [['B','bold','Đậm'],['I','italic','Nghiêng'],['U','underline','Gạch chân']] as item}
-          <button title={item[2]} class:pressed={selected.style?.[item[1]]} on:click={()=>format({[item[1]]:!selected.style?.[item[1]]})} disabled={!model||frozen}><span class={item[1]}>{item[0]}</span></button>
+          <button title={info.liveSync?'Không hỗ trợ trên Google Sheet':item[2]} class:pressed={selected.style?.[item[1]]} on:click={()=>format({[item[1]]:!selected.style?.[item[1]]})} disabled={!model||frozen||info.liveSync}><span class={item[1]}>{item[0]}</span></button>
         {/each}
       </div>
       <div class="group aligns">
         {#each [['Tr','left','Căn trái'],['Gi','center','Căn giữa'],['Ph','right','Căn phải']] as item}
-          <button title={item[2]} class:pressed={selected.style?.align===item[1]} on:click={()=>format({align:item[1]})} disabled={!model||frozen}>{item[0]}</button>
+          <button title={info.liveSync?'Không hỗ trợ trên Google Sheet':item[2]} class:pressed={selected.style?.align===item[1]} on:click={()=>format({align:item[1]})} disabled={!model||frozen||info.liveSync}>{item[0]}</button>
         {/each}
       </div>
-      <button aria-label="Thao tác hàng" title="Chèn hoặc xóa hàng đã chọn" disabled={!model||frozen} on:click={()=>fire(showRowMenu())}>Hàng ▾</button>
-      <button aria-label="Thêm công cụ Excel" on:click={()=>{modal='tools';lookup.showModal();}} disabled={!model||frozen}>⋯</button>
+      <button aria-label="Thao tác hàng" title={info.liveSync?'Không hỗ trợ trên Google Sheet':'Chèn hoặc xóa hàng đã chọn'} disabled={!model||frozen||info.liveSync} on:click={()=>fire(showRowMenu())}>Hàng ▾</button>
+      <button aria-label="Thêm công cụ Excel" on:click={()=>{modal='tools';lookup.showModal();}} disabled={!model||frozen||info.liveSync}>⋯</button>
     </div>
     <div class="formula">
       <output>{model?addr(cell.r,cell.c):'—'}</output>
