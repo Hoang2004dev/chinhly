@@ -2,7 +2,7 @@ use crate::google_sheets::{
     self, GoogleAuthState, GooglePushResult, GoogleRegistry, GoogleSaveResult, GoogleSheetGrid,
     GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
 };
-use crate::pdf_folder::scan_pdf_folder;
+use crate::pdf_folder::{scan_excel_folder, scan_pdf_folder};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use crate::recent_files::{ActiveTableKind, DocumentKind as Kind, RecentGoogleSheet, RecentStore};
 use rfd::AsyncFileDialog;
@@ -24,6 +24,7 @@ use uuid::Uuid;
 type Res<T> = Result<T, String>;
 type Sessions<'a> = State<'a, Registry>;
 type FolderSessions<'a> = State<'a, PdfFolderRegistry>;
+type ExcelFolderSessions<'a> = State<'a, ExcelFolderRegistry>;
 const MAX_RANGE: u64 = 8 * 1024 * 1024;
 
 struct Pdf {
@@ -48,6 +49,8 @@ struct PdfFolderState {
 }
 #[derive(Default)]
 struct PdfFolderRegistry(Mutex<PdfFolderState>);
+#[derive(Default)]
+struct ExcelFolderRegistry(Mutex<PdfFolderState>);
 #[derive(Serialize)]
 struct Selected {
     id: String,
@@ -79,6 +82,7 @@ struct Restored {
     google_sheet: Option<RecentGoogleSheet>,
     pdf: Option<Selected>,
     pdf_folder: Option<PdfFolder>,
+    excel_folder: Option<PdfFolder>,
     warnings: Vec<String>,
 }
 
@@ -149,12 +153,36 @@ fn open(path: PathBuf, kind: Kind) -> Res<Document> {
     };
     Ok(Document { path, size, source })
 }
+fn remembered_dir(recent: &Arc<RecentStore>, kind: Kind) -> Option<PathBuf> {
+    let saved = recent.read().ok()?;
+    let candidate = match kind {
+        Kind::Excel => saved
+            .excel
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or(saved.excel_folder),
+        Kind::Pdf => saved
+            .pdf
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or(saved.pdf_folder),
+    };
+    candidate.filter(|dir| dir.is_dir())
+}
 async fn select(
     window: WebviewWindow,
     sessions: Sessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
     kind: Kind,
 ) -> Res<Option<Selected>> {
-    let dialog = AsyncFileDialog::new().set_parent(&window);
+    let store = recent.inner().clone();
+    let initial_dir = blocking(move || Ok(remembered_dir(&store, kind))).await?;
+    let mut dialog = AsyncFileDialog::new().set_parent(&window);
+    if let Some(dir) = initial_dir {
+        dialog = dialog.set_directory(dir);
+    }
     let picked = match kind {
         Kind::Excel => {
             dialog
@@ -180,12 +208,20 @@ async fn select(
         .map(Some)
 }
 #[tauri::command]
-async fn select_excel(window: WebviewWindow, sessions: Sessions<'_>) -> Res<Option<Selected>> {
-    select(window, sessions, Kind::Excel).await
+async fn select_excel(
+    window: WebviewWindow,
+    sessions: Sessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<Selected>> {
+    select(window, sessions, recent, Kind::Excel).await
 }
 #[tauri::command]
-async fn select_pdf(window: WebviewWindow, sessions: Sessions<'_>) -> Res<Option<Selected>> {
-    select(window, sessions, Kind::Pdf).await
+async fn select_pdf(
+    window: WebviewWindow,
+    sessions: Sessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<Selected>> {
+    select(window, sessions, recent, Kind::Pdf).await
 }
 #[tauri::command]
 async fn reopen_document(id: String, sessions: Sessions<'_>) -> Res<Selected> {
@@ -213,17 +249,25 @@ async fn remember_document(
         store.remember(kind, &doc.path).map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
     }).await
 }
-async fn load_pdf_folder(
+async fn load_folder_entries(
     dir: PathBuf,
-    active_pdf_path: Option<PathBuf>,
-    folder_reg: &PdfFolderRegistry,
+    active_path: Option<PathBuf>,
+    state_mutex: &Mutex<PdfFolderState>,
+    kind: Kind,
 ) -> Res<(PathBuf, PdfFolder)> {
+    let kind_label = match kind {
+        Kind::Excel => "Excel",
+        Kind::Pdf => "PDF",
+    };
     let (canonical_dir, discovered) = blocking(move || {
         let canonical = dir
             .canonicalize()
-            .map_err(|e| format!("Mở thư mục PDF: {e}"))?;
-        let entries = scan_pdf_folder(&canonical)
-            .map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
+            .map_err(|e| format!("Mở thư mục {kind_label}: {e}"))?;
+        let entries = match kind {
+            Kind::Excel => scan_excel_folder(&canonical),
+            Kind::Pdf => scan_pdf_folder(&canonical),
+        }
+        .map_err(|e| format!("Đọc thư mục {kind_label}: {e}"))?;
         Ok((canonical, entries))
     })
     .await?;
@@ -234,7 +278,7 @@ async fn load_pdf_folder(
     for item in discovered {
         let id = Uuid::new_v4().to_string();
         if active_entry_id.is_none()
-            && active_pdf_path
+            && active_path
                 .as_ref()
                 .is_some_and(|active| *active == item.path)
         {
@@ -249,7 +293,7 @@ async fn load_pdf_folder(
     }
 
     {
-        let mut state = folder_reg.0.lock().map_err(lock_err)?;
+        let mut state = state_mutex.lock().map_err(lock_err)?;
         state.folder = Some(canonical_dir.clone());
         state.entries = map;
     }
@@ -261,10 +305,14 @@ async fn load_pdf_folder(
     };
     Ok((canonical_dir, folder))
 }
-fn active_pdf_path(active_pdf_id: Option<String>, sessions: &Registry) -> Option<PathBuf> {
-    let id = active_pdf_id?;
+fn active_doc_path(active_id: Option<String>, sessions: &Registry, kind: Kind) -> Option<PathBuf> {
+    let id = active_id?;
     let doc = sessions.get(&id).ok()?;
-    matches!(doc.source, Source::Pdf(_)).then(|| doc.path.clone())
+    let matches_kind = match kind {
+        Kind::Excel => matches!(doc.source, Source::Excel(_)),
+        Kind::Pdf => matches!(doc.source, Source::Pdf(_)),
+    };
+    matches_kind.then(|| doc.path.clone())
 }
 #[tauri::command]
 async fn select_pdf_folder(
@@ -274,17 +322,22 @@ async fn select_pdf_folder(
     folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Option<PdfFolder>> {
-    let picked = AsyncFileDialog::new()
+    let store = recent.inner().clone();
+    let initial_dir = blocking(move || Ok(remembered_dir(&store, Kind::Pdf))).await?;
+    let mut dialog = AsyncFileDialog::new()
         .set_parent(&window)
-        .set_title("Chọn thư mục chứa PDF")
-        .pick_folder()
-        .await;
+        .set_title("Chọn thư mục chứa PDF");
+    if let Some(dir) = initial_dir {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.pick_folder().await;
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let active_path = active_pdf_path(active_pdf_id, &sessions);
+    let active_path = active_doc_path(active_pdf_id, &sessions, Kind::Pdf);
     let (canonical_dir, folder) =
-        load_pdf_folder(picked.path().to_path_buf(), active_path, &folder_reg).await?;
+        load_folder_entries(picked.path().to_path_buf(), active_path, &folder_reg.0, Kind::Pdf)
+            .await?;
     let store = recent.inner().clone();
     let _ = blocking(move || {
         store
@@ -304,8 +357,8 @@ async fn refresh_pdf_folder(
     let Some(dir) = current_dir else {
         return Ok(None);
     };
-    let active_path = active_pdf_path(active_pdf_id, &sessions);
-    let (_, folder) = load_pdf_folder(dir, active_path, &folder_reg).await?;
+    let active_path = active_doc_path(active_pdf_id, &sessions, Kind::Pdf);
+    let (_, folder) = load_folder_entries(dir, active_path, &folder_reg.0, Kind::Pdf).await?;
     Ok(Some(folder))
 }
 #[tauri::command]
@@ -315,14 +368,14 @@ async fn open_pdf_parent_folder(
     folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Option<PdfFolder>> {
-    let Some(active_path) = active_pdf_path(Some(active_pdf_id), &sessions) else {
+    let Some(active_path) = active_doc_path(Some(active_pdf_id), &sessions, Kind::Pdf) else {
         return Ok(None);
     };
     let Some(parent) = active_path.parent().map(Path::to_path_buf) else {
         return Ok(None);
     };
     let (canonical_dir, folder) =
-        load_pdf_folder(parent, Some(active_path), &folder_reg).await?;
+        load_folder_entries(parent, Some(active_path), &folder_reg.0, Kind::Pdf).await?;
     let store = recent.inner().clone();
     let _ = blocking(move || {
         store
@@ -349,15 +402,109 @@ async fn open_pdf_entry(
     sessions.add(blocking(move || open(path, Kind::Pdf)).await?)
 }
 #[tauri::command]
+async fn select_excel_folder(
+    window: WebviewWindow,
+    active_excel_id: Option<String>,
+    sessions: Sessions<'_>,
+    excel_folder_reg: ExcelFolderSessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<PdfFolder>> {
+    let store = recent.inner().clone();
+    let initial_dir = blocking(move || Ok(remembered_dir(&store, Kind::Excel))).await?;
+    let mut dialog = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Chọn thư mục chứa Excel");
+    if let Some(dir) = initial_dir {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = dialog.pick_folder().await;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let active_path = active_doc_path(active_excel_id, &sessions, Kind::Excel);
+    let (canonical_dir, folder) = load_folder_entries(
+        picked.path().to_path_buf(),
+        active_path,
+        &excel_folder_reg.0,
+        Kind::Excel,
+    )
+    .await?;
+    let store = recent.inner().clone();
+    let _ = blocking(move || {
+        store
+            .remember_excel_folder(&canonical_dir)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    Ok(Some(folder))
+}
+#[tauri::command]
+async fn refresh_excel_folder(
+    active_excel_id: Option<String>,
+    sessions: Sessions<'_>,
+    excel_folder_reg: ExcelFolderSessions<'_>,
+) -> Res<Option<PdfFolder>> {
+    let current_dir = excel_folder_reg.0.lock().map_err(lock_err)?.folder.clone();
+    let Some(dir) = current_dir else {
+        return Ok(None);
+    };
+    let active_path = active_doc_path(active_excel_id, &sessions, Kind::Excel);
+    let (_, folder) =
+        load_folder_entries(dir, active_path, &excel_folder_reg.0, Kind::Excel).await?;
+    Ok(Some(folder))
+}
+#[tauri::command]
+async fn open_excel_parent_folder(
+    active_excel_id: String,
+    sessions: Sessions<'_>,
+    excel_folder_reg: ExcelFolderSessions<'_>,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<PdfFolder>> {
+    let Some(active_path) = active_doc_path(Some(active_excel_id), &sessions, Kind::Excel) else {
+        return Ok(None);
+    };
+    let Some(parent) = active_path.parent().map(Path::to_path_buf) else {
+        return Ok(None);
+    };
+    let (canonical_dir, folder) =
+        load_folder_entries(parent, Some(active_path), &excel_folder_reg.0, Kind::Excel).await?;
+    let store = recent.inner().clone();
+    let _ = blocking(move || {
+        store
+            .remember_excel_folder(&canonical_dir)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    Ok(Some(folder))
+}
+#[tauri::command]
+async fn open_excel_entry(
+    entry_id: String,
+    excel_folder_reg: ExcelFolderSessions<'_>,
+    sessions: Sessions<'_>,
+) -> Res<Selected> {
+    let path = excel_folder_reg
+        .0
+        .lock()
+        .map_err(lock_err)?
+        .entries
+        .get(&entry_id)
+        .cloned()
+        .ok_or_else(|| "Tệp Excel không còn trong danh sách thư mục. Hãy làm mới thư mục.".to_string())?;
+    sessions.add(blocking(move || open(path, Kind::Excel)).await?)
+}
+#[tauri::command]
 async fn restore_documents(
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
+    excel_folder_reg: ExcelFolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Restored> {
     let store = recent.inner().clone();
     let saved = blocking(move || store.read().map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))).await?;
     let mut result = Restored::default();
     let mut restored_pdf_path = None;
+    let mut restored_excel_path = None;
     let excel_to_restore = if saved.active_table == ActiveTableKind::Google {
         result.google_sheet = saved.google_sheet;
         None
@@ -371,6 +518,8 @@ async fn restore_documents(
             Ok(doc) => {
                 if kind == Kind::Pdf {
                     restored_pdf_path = Some(doc.path.clone());
+                } else {
+                    restored_excel_path = Some(doc.path.clone());
                 }
                 match sessions.add(doc) {
                     Ok(file) => match kind {
@@ -385,11 +534,20 @@ async fn restore_documents(
     }
     if let Some(folder_path) = saved.pdf_folder {
         let name = folder_label(&folder_path);
-        match load_pdf_folder(folder_path, restored_pdf_path, &folder_reg).await {
+        match load_folder_entries(folder_path, restored_pdf_path, &folder_reg.0, Kind::Pdf).await {
             Ok((_, folder)) => result.pdf_folder = Some(folder),
             Err(e) => result
                 .warnings
                 .push(format!("Không mở lại được thư mục PDF {name}: {e}")),
+        }
+    }
+    if let Some(folder_path) = saved.excel_folder {
+        let name = folder_label(&folder_path);
+        match load_folder_entries(folder_path, restored_excel_path, &excel_folder_reg.0, Kind::Excel).await {
+            Ok((_, folder)) => result.excel_folder = Some(folder),
+            Err(e) => result
+                .warnings
+                .push(format!("Không mở lại được thư mục Excel {name}: {e}")),
         }
     }
     Ok(result)
@@ -828,6 +986,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
         .manage(PdfFolderRegistry::default())
+        .manage(ExcelFolderRegistry::default())
         .manage(Arc::new(GoogleAuthState::default()))
         .manage(Arc::new(GoogleRegistry::default()))
         .setup(|app| {
@@ -842,6 +1001,10 @@ pub fn run() {
             refresh_pdf_folder,
             open_pdf_parent_folder,
             open_pdf_entry,
+            select_excel_folder,
+            refresh_excel_folder,
+            open_excel_parent_folder,
+            open_excel_entry,
             reopen_document,
             remember_document,
             restore_documents,

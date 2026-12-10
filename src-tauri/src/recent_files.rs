@@ -36,6 +36,7 @@ pub struct RecentGoogleSheet {
 #[serde(default)]
 pub struct RecentFiles {
     pub excel: Option<PathBuf>,
+    pub excel_folder: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
     pub pdf_folder: Option<PathBuf>,
     pub service_account: Option<PathBuf>,
@@ -107,6 +108,11 @@ impl RecentStore {
     pub fn remember_pdf_folder(&self, path: &Path) -> io::Result<()> {
         self.update(|recent| {
             recent.pdf_folder = Some(path.to_owned());
+        })
+    }
+    pub fn remember_excel_folder(&self, path: &Path) -> io::Result<()> {
+        self.update(|recent| {
+            recent.excel_folder = Some(path.to_owned());
         })
     }
     pub fn remember_service_account(&self, path: &Path) -> io::Result<()> {

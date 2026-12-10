@@ -20,6 +20,10 @@ export async function selectPdfFolder(activePdfId=null){return invoke('select_pd
 export async function refreshPdfFolder(activePdfId=null){return invoke('refresh_pdf_folder',{activePdfId});}
 export async function openPdfParentFolder(activePdfId){return invoke('open_pdf_parent_folder',{activePdfId});}
 export async function openPdfEntry(entryId){return invoke('open_pdf_entry',{entryId});}
+export async function selectExcelFolder(activeExcelId=null){return invoke('select_excel_folder',{activeExcelId});}
+export async function refreshExcelFolder(activeExcelId=null){return invoke('refresh_excel_folder',{activeExcelId});}
+export async function openExcelParentFolder(activeExcelId){return invoke('open_excel_parent_folder',{activeExcelId});}
+export async function openExcelEntry(entryId){return invoke('open_excel_entry',{entryId});}
 
 export async function gsheetAuthStatus(){return invoke('gsheet_auth_status');}
 export async function gsheetSelectServiceAccount(){return invoke('gsheet_select_service_account');}

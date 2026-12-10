@@ -2,6 +2,7 @@
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import { assertOverlayEdit } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
+  import ExcelFileTabs from './excel/ExcelFileTabs.svelte';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
@@ -19,12 +20,17 @@
 
   export let enterDown = true;
   export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, overlayEditing = false, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
+  export let folderName = '', folderEntries = [], activeFolderEntryId = '', loadingEntryId = '';
+  export let excelFileKeys = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
+  export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
-  let editingAt=null, input, bar, port, formatBar, dialogs;
+  let editingAt=null, input, bar, port, formatBar, dialogs, fileTabs;
+  export function findExcelFile(){fileTabs?.openFinder();}
+  export function toggleActiveExcelMark(){return fileTabs?.toggleActiveMark()??null;}
   let zoom=1, width=0, height=0, sx=0, sy=0;
   const zoomPresets=[25,50,75,90,100,125,200,500];
   let wrapModes=new Map();
@@ -1225,6 +1231,20 @@
     <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
   </div>
+  <div class="file-tabline">
+    <ExcelFileTabs
+      bind:this={fileTabs}
+      {folderName}
+      entries={folderEntries}
+      activeId={activeFolderEntryId}
+      loadingId={loadingEntryId}
+      disabled={frozen}
+      fileKeys={excelFileKeys}
+      {onopenfolder}
+      onrefresh={onrefreshfolder}
+      onselect={onselectentry}
+    />
+  </div>
 </section>
 
 <AxisContextMenu
@@ -1354,5 +1374,6 @@
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
+  .file-tabline{display:flex;align-items:center;min-width:0;padding:3px 6px;border-top:1px solid #d6dfe6;background:#f4f7fa;flex:none}
   .counter{flex:none;font-size:11px}
 </style>

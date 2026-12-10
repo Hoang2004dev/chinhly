@@ -63,8 +63,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Scans direct child `.pdf` files of `dir` without opening file descriptors.
-pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
+/// Scans direct child files matching `allowed` extensions (case-insensitive) without opening file descriptors.
+fn scan_folder_by_ext(dir: &Path, allowed: &[&str], skip_temp_office: bool) -> io::Result<Vec<DiscoveredPdf>> {
     let canonical_dir = dir.canonicalize()?;
     let meta = fs::metadata(&canonical_dir)?;
     if !meta.is_dir() {
@@ -81,7 +81,8 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
         let Ok(file_meta) = fs::metadata(&path) else {
             continue;
         };
-        if !file_meta.is_file() || extension(&path) != "pdf" {
+        let ext = extension(&path);
+        if !file_meta.is_file() || !allowed.iter().any(|a| *a == ext) {
             continue;
         }
         let Ok(canonical_file) = path.canonicalize() else {
@@ -92,7 +93,7 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if name.is_empty() {
+        if name.is_empty() || (skip_temp_office && (name.starts_with("~$") || name.starts_with('.'))) {
             continue;
         }
         entries.push(DiscoveredPdf {
@@ -104,6 +105,16 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
 
     entries.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.name.cmp(&b.name)));
     Ok(entries)
+}
+
+/// Scans direct child `.pdf` files of `dir` without opening file descriptors.
+pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
+    scan_folder_by_ext(dir, &["pdf"], false)
+}
+
+/// Scans direct child `.xlsx` / `.xlsm` files of `dir` without opening file descriptors.
+pub fn scan_excel_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
+    scan_folder_by_ext(dir, &["xlsx", "xlsm"], true)
 }
 
 #[cfg(test)]

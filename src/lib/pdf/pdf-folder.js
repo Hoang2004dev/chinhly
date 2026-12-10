@@ -5,6 +5,13 @@ export function stripPdfExt(name) {
   return stripped || raw;
 }
 
+/** Strip trailing `.xlsx`, `.xlsm`, or `.pdf` (case-insensitive) for compact tab labels. */
+export function stripBookExt(name) {
+  const raw = String(name || '');
+  const stripped = raw.replace(/\.(?:xlsx|xlsm|pdf)$/i, '');
+  return stripped || raw;
+}
+
 /** Format byte size into a compact label for tooltips and picker rows. */
 export function formatPdfSize(bytes) {
   const n = Number(bytes);
@@ -33,10 +40,10 @@ export function matchPdfEntries(entries, query) {
     const hay = foldSearch(entry?.name);
     return terms.every((t) => hay.includes(t));
   });
-  const normQ = stripPdfExt(q).replace(/\s+/g, ' ');
+  const normQ = stripBookExt(q).replace(/\s+/g, ' ');
   return matched.sort((a, b) => {
-    const sa = foldSearch(stripPdfExt(a?.name)).trim().replace(/\s+/g, ' ');
-    const sb = foldSearch(stripPdfExt(b?.name)).trim().replace(/\s+/g, ' ');
+    const sa = foldSearch(stripBookExt(a?.name)).trim().replace(/\s+/g, ' ');
+    const sb = foldSearch(stripBookExt(b?.name)).trim().replace(/\s+/g, ' ');
     const aExact = Number(sa === normQ);
     const bExact = Number(sb === normQ);
     if (aExact !== bExact) return bExact - aExact;
@@ -71,6 +78,7 @@ export function stepPdfEntry(entries, activeEntryId, delta) {
 }
 
 export const PDF_MARK_STORAGE_KEY = 'doi-chieu.pdfMarks.v1';
+export const EXCEL_MARK_STORAGE_KEY = 'doi-chieu.excelMarks.v1';
 
 export const PDF_MARKS = Object.freeze({
   done: Object.freeze({ id: 'done', label: 'Đã xong', badge: '✓', color: '#1d9b5f' }),

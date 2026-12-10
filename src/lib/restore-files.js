@@ -1,6 +1,6 @@
 // Load the remembered table (local Excel or Google Sheet) and PDF independently:
 // a missing or offline resource must never stop the other pane from opening.
-export async function loadRememberedDocuments({restore,load,close,onPdfFolder}){
+export async function loadRememberedDocuments({restore,load,close,onPdfFolder,onExcelFolder}){
   const saved=await restore(),loaded=[],warnings=[...(saved.warnings||[])];
   if(saved.googleSheet&&!saved.excel){
     const gs=saved.googleSheet;
@@ -22,6 +22,12 @@ export async function loadRememberedDocuments({restore,load,close,onPdfFolder}){
     onPdfFolder({
       ...saved.pdfFolder,
       activeEntryId:loaded.includes('pdf')?(saved.pdfFolder.activeEntryId||null):null
+    });
+  }
+  if(onExcelFolder&&saved.excelFolder){
+    onExcelFolder({
+      ...saved.excelFolder,
+      activeEntryId:loaded.includes('excel')?(saved.excelFolder.activeEntryId||null):null
     });
   }
   return {loaded,warnings};
