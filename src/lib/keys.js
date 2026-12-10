@@ -1,7 +1,7 @@
 export const defaultScroll = {excelUp:'Alt+ArrowUp', excelDown:'Alt+ArrowDown',
   pdfUp:'Mod+Alt+ArrowUp',pdfDown:'Mod+Alt+ArrowDown'};
 export const defaultPdfPages = {pdfPrev:'Alt+PageUp',pdfNext:'Alt+PageDown',pdfFirst:'Alt+Home',pdfLast:'Alt+End'};
-export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown'};
+export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown',pdfFileMark:'Alt+M'};
 export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
 export const defaultGridNav = {cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'};
 export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfFiles,...defaultOverlayRow};
@@ -43,7 +43,7 @@ export function normalizeKeymap(saved={}) {
   }
   for(const id of ids){
     if(result[id])continue;
-    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+1','Alt+Shift+2']
+    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+1','Alt+Shift+2','Alt+Shift+M']
       .find(value=>!used.has(value));
     result[id]=key;used.add(key);
   }

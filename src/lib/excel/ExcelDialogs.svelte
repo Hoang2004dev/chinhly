@@ -4,6 +4,7 @@
   export let modal = '';
   export let working = false;
   export let info = { sheets: [] };
+  export let isGoogle = false;
   export let sheetOptions = [];
   export let matchSheet = 0;
   export let query = '';
@@ -197,7 +198,7 @@
         <select bind:value={scope} on:change={oninvalidate}>
           <option value="sheet">Sheet hiện tại</option>
           <option value="selection">Vùng đã chọn</option>
-          <option value="all">Toàn bộ Excel</option>
+          <option value="all">{isGoogle ? 'Các tab đã mở (Google Sheets)' : 'Toàn bộ Excel'}</option>
         </select>
       </label>
       <div class="find-options">

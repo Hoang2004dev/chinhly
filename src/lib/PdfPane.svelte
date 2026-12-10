@@ -202,6 +202,7 @@
   }
   export function scrollByPx(delta){host?.scrollBy({top:delta})}
   export function currentNumber(){return currentPage}
+  export function toggleActivePdfMark(){return fileTabs?.toggleActiveMark?.()||null;}
   export function getSnapshot(){
     return {title,loaded:!!pdf,page:currentPage,total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100)};
   }

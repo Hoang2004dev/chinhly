@@ -155,7 +155,7 @@ test('overlay firstRow step shortcuts support defaults, custom keys and pane vis
 });
 
 test('PDF folder file-switch shortcuts work across panes even before a PDF is loaded',()=>{
-  assert.deepEqual(defaultPdfFiles,{pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown'});
+  assert.deepEqual(defaultPdfFiles,{pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown',pdfFileMark:'Alt+M'});
   assert.equal(shortcutAction(event('PageUp',{shiftKey:true}),defaultKeys,{pdfLoaded:false,protectedFocus:true}),'pdfFilePrev');
   assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys,{pdfLoaded:false,protectedFocus:true}),'pdfFileNext');
   assert.equal(shortcutAction(event('PageDown',{shiftKey:true}),defaultKeys,{pdfVisible:false}),'');

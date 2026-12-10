@@ -69,3 +69,73 @@ export function stepPdfEntry(entries, activeEntryId, delta) {
   if (next < 0 || next >= entries.length) return null;
   return entries[next];
 }
+
+export const PDF_MARK_STORAGE_KEY = 'doi-chieu.pdfMarks.v1';
+
+export const PDF_MARKS = Object.freeze({
+  done: Object.freeze({ id: 'done', label: 'Đã xong', badge: '✓', color: '#1d9b5f' }),
+  warn: Object.freeze({ id: 'warn', label: 'Cần kiểm tra', badge: '!', color: '#d97706' }),
+  error: Object.freeze({ id: 'error', label: 'Có lỗi', badge: '×', color: '#dc2626' }),
+  info: Object.freeze({ id: 'info', label: 'Ghi nhớ', badge: '★', color: '#2563eb' })
+});
+
+export const PDF_MARK_LIST = Object.freeze(Object.values(PDF_MARKS));
+
+/** Safely normalize stored per-folder PDF tab marks map. */
+export function normalizePdfMarks(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [folder, map] of Object.entries(raw)) {
+    if (!folder || !map || typeof map !== 'object' || Array.isArray(map)) continue;
+    const clean = {};
+    for (const [name, mark] of Object.entries(map)) {
+      if (name && typeof mark === 'string' && Object.hasOwn(PDF_MARKS, mark)) {
+        clean[name] = mark;
+      }
+    }
+    if (Object.keys(clean).length) out[folder] = clean;
+  }
+  return out;
+}
+
+/** Return the mark id ('done' | 'warn' | 'error' | 'info' | '') for a PDF file in a folder. */
+export function getPdfMark(marks, folderName, fileName) {
+  if (!folderName || !fileName) return '';
+  const m = marks?.[folderName]?.[fileName];
+  return typeof m === 'string' && Object.hasOwn(PDF_MARKS, m) ? m : '';
+}
+
+/** Set or toggle a mark on a PDF file in a folder. Passing '' removes the mark. */
+export function setPdfMark(marks, folderName, fileName, markId = 'done', toggleSame = true) {
+  if (!folderName || !fileName) return marks || {};
+  const next = { ...(marks || {}) };
+  const folderMap = { ...(next[folderName] || {}) };
+  const current = folderMap[fileName] || '';
+  if (!markId || (toggleSame && current === markId)) {
+    delete folderMap[fileName];
+  } else if (Object.hasOwn(PDF_MARKS, markId)) {
+    folderMap[fileName] = markId;
+  }
+  if (Object.keys(folderMap).length) next[folderName] = folderMap;
+  else delete next[folderName];
+  return next;
+}
+
+/** Clear all marks for the given folder. */
+export function clearFolderPdfMarks(marks, folderName) {
+  if (!folderName || !marks?.[folderName]) return marks || {};
+  const next = { ...marks };
+  delete next[folderName];
+  return next;
+}
+
+/** Count marked entries in the active folder list. */
+export function countFolderPdfMarks(marks, folderName, entries) {
+  const folderMap = marks?.[folderName];
+  if (!folderMap || !Array.isArray(entries) || !entries.length) return 0;
+  let count = 0;
+  for (const e of entries) {
+    if (e?.name && Object.hasOwn(PDF_MARKS, folderMap[e.name])) count++;
+  }
+  return count;
+}

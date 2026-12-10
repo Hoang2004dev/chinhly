@@ -72,14 +72,14 @@
   async function saveOverlayEdit(){
     if(overlaySaving||!overlayEditTarget)return false;
     overlaySaving=true;overlayError='';const target=overlayEditTarget;
-    try{await excel.editOverlayCell(target,overlayDraft);overlayEditTarget=null;tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+' (Ctrl+S để lưu Excel).');return true;}
+    try{await excel.editOverlayCell(target,overlayDraft);overlayEditTarget=null;tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+(excelFile?.kind==='google'?(gsheetRealtime?' (tự động đồng bộ Google Sheets).':' (Ctrl+S để lưu Google Sheets).'):' (Ctrl+S để lưu Excel).'));return true;}
     catch(e){overlayError=String(e?.message||e);return false;}finally{overlaySaving=false;}
   }
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
   let enterDown=true;
   $: unsaved=!!state.dirty||!!overlayEditTarget;
   let container, prefs, leave, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, navDraft={}, keyIssue='', dragging=false;
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
@@ -481,6 +481,11 @@
         stepPdfFolder(scrollKey==='pdfFileNext'?1:-1);
         return;
       }
+      if(scrollKey==='pdfFileMark'){
+        const res=pdf?.toggleActivePdfMark?.();
+        tell(res?(res.marked?'Đã đánh dấu xong tab PDF “'+res.name+'”.':'Đã bỏ đánh dấu tab PDF “'+res.name+'”.'):'Chưa chọn file PDF trong thư mục để đánh dấu.');
+        return;
+      }
       const which=scrollKey.startsWith('pdf')?'pdf':'excel';
       const page={pdfPrev:pageInfo.page-1,pdfNext:pageInfo.page+1,pdfFirst:1,pdfLast:pageInfo.total}[scrollKey];
       if(page!==undefined)pdf?.goPage(page);
@@ -691,7 +696,7 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}

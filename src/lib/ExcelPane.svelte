@@ -18,7 +18,7 @@
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, overlayEditing = false, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
@@ -343,7 +343,7 @@
   async function runAutoPoll(force=false){
     const currentBook=book, currentSheetId=sheetId;
     if(!currentBook||currentBook.kind!=='google'||(!realtimeSync&&!force)){return;}
-    const blocked=!force&&(document.hidden||syncInFlight||dirty||pending>0||!!editMode||frozen||working||!!drag||noteOpen||!currentSheetId);
+    const blocked=!force&&(document.hidden||syncInFlight||dirty||pending>0||!!editMode||overlayEditing||!!modal||frozen||working||!!drag||noteOpen||!currentSheetId);
     if(blocked){
       if(realtimeSync)ensurePollScheduled();
       return;
@@ -357,9 +357,9 @@
         if(book!==currentBook)return;
         state(pushed);
       }
-      if(!dirty&&currentSheetId&&typeof currentBook.refreshSheetFromRemote==='function'){
+      if(!dirty&&!overlayEditing&&!modal&&currentSheetId&&typeof currentBook.refreshSheetFromRemote==='function'){
         const res=await currentBook.refreshSheetFromRemote(currentSheetId);
-        if(book!==currentBook)return;
+        if(book!==currentBook||overlayEditing)return;
         if(res.changed&&res.sheet&&sheetId===currentSheetId){
           model=res.sheet;
           if(res.info)info=res.info;
@@ -390,7 +390,7 @@
   }
   export function syncNow(){if(book?.kind==='google')fire(runAutoPoll(true));}
   function onWindowFocus(){
-    if(book?.kind==='google'&&realtimeSync&&!document.hidden&&!syncInFlight&&!editMode){
+    if(book?.kind==='google'&&realtimeSync&&!document.hidden&&!syncInFlight&&!editMode&&!overlayEditing&&!modal){
       clearPollTimer();
       pollTimer=setTimeout(()=>{pollTimer=null;fire(runAutoPoll(false));},350);
     }
@@ -429,9 +429,11 @@
       const result=await book.edit(id,changes);state(result);hits=[];queryVersion++;
       if(sheetId===id){
         if(result.cells){
-          for(const [k,v] of Object.entries(result.cells)){if(v) model.cells[k]=v;else delete model.cells[k];}
-          for(const p of changes){model.maxRow=Math.max(model.maxRow,p.r);model.maxCol=Math.max(model.maxCol,p.c);}
-          model=model;
+          const nextCells={...model.cells};
+          for(const [k,v] of Object.entries(result.cells)){if(v) nextCells[k]=v;else delete nextCells[k];}
+          let maxRow=model.maxRow, maxCol=model.maxCol;
+          for(const p of changes){maxRow=Math.max(maxRow,p.r);maxCol=Math.max(maxCol,p.c);}
+          model={...model,cells:nextCells,maxRow,maxCol};
         }else model=await book.sheet(id);
       }
     }).finally(()=>{pending--;});
@@ -715,18 +717,25 @@
     modal=replace?'replace':'find';query='';replacement='';hits=[];hitIndex=-1;findInfo='';await dialogs?.showLookup(true);}
   function closeLookup(){queryVersion++;dialogs?.closeLookupDialog();modal='';focusGrid();}
   function invalidate(){hits=[];hitIndex=-1;findInfo='';queryVersion++;}
-  function regexFor(s){const escaped=s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp(whole?'^'+escaped+'$':escaped,matchCase?'g':'gi');}
+  function regexFor(s){const escaped=String(s||'').normalize('NFC').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp(whole?'^'+escaped+'$':escaped,matchCase?'g':'gi');}
   async function collect(){
     const version=queryVersion, re=regexFor(query), out=[];
-    const subset=scope==='all'?info.sheets:info.sheets.filter(s=>s.id===searchId);
+    let subset=scope==='all'?info.sheets:info.sheets.filter(s=>s.id===searchId);
+    if(scope==='all'&&book?.kind==='google'&&typeof book.loadedSheetIds==='function'){
+      const loaded=new Set(book.loadedSheetIds());
+      loaded.add(sheetId);
+      subset=info.sheets.filter(s=>loaded.has(s.id));
+    }
     for(const s of subset){
       const sh=s.id===sheetId?model:await book.sheet(s.id);
       if(version!==queryVersion)throw Error('Đã thay đổi điều kiện tìm.');
       const matches=[];
       for(const [key,v] of Object.entries(sh.cells)){
-        if(v.formula||!v.raw)continue;
+        if(v.formula)continue;
+        const val=String(v.raw??v.text??'').normalize('NFC');
+        if(!val)continue;
         const p=position(key);if(!p||scope==='selection'&&!inside(searchRegion,p.r,p.c))continue;
-        re.lastIndex=0;if(re.test(String(v.raw)))matches.push({...p,id:s.id,raw:String(v.raw)});
+        re.lastIndex=0;if(re.test(val))matches.push({...p,id:s.id,raw:val});
         if(matches.length+out.length>LIMIT)throw Error('Quá 50.000 kết quả. Thu hẹp phạm vi tìm.');
       }
       matches.sort((a,b)=>a.r-b.r||a.c-b.c);out.push(...matches);
@@ -739,7 +748,12 @@
       if(!hits.length)hits=await collect();
       if(!hits.length){findInfo='Không tìm thấy ô phù hợp.';return;}
       if(mode==='all'||mode==='one'){
-        if(mode==='one'&&hitIndex<0){findInfo='Chọn Tìm tiếp để xem ô trước khi thay.';return;}
+        if(mode==='one'&&hitIndex<0){
+          hitIndex=0;
+          const first=hits[0];
+          if(first.id!==sheetId){remember();await setSheet(first.id);}
+          select(first);reveal(first);
+        }
         const targets=mode==='all'?hits:[hits[hitIndex]];
         if(mode==='all'&&await ask('Thay nội dung tại '+targets.length+' ô?','confirm')===null)return;
         const batches=new Map();for(const h of targets){if(!batches.has(h.id))batches.set(h.id,[]);batches.get(h.id).push({r:h.r,c:h.c,value:h.raw.replace(regexFor(query),()=>replacement)});}
@@ -747,7 +761,7 @@
           state(await book.editMany([...batches].map(([id,changes])=>({id,changes}))));
           model=await book.sheet(sheetId);
         });
-        hits=[];hitIndex=-1;findInfo='Đã thay '+targets.length+' ô.';return;
+        hits=[];hitIndex=-1;findInfo='Đã thay '+targets.length+' ô.'+(book?.kind==='google'&&realtimeSync?' Đang tự động đồng bộ lên Google Sheets…':'');return;
       }
       hitIndex=hitIndex<0?(mode==='prev'?hits.length-1:0):(hitIndex+(mode==='prev'?-1:1)+hits.length)%hits.length;
       const h=hits[hitIndex];if(h.id!==sheetId){remember();await setSheet(h.id);}
@@ -1269,6 +1283,7 @@
   {modal}
   {working}
   {info}
+  isGoogle={isGoogleBook}
   {sheetOptions}
   bind:matchSheet
   bind:query

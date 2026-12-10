@@ -230,20 +230,29 @@ export class GoogleSheetProvider {
     };
   }
 
-  _txn(forward, backward, ops) {
+  _txn(forward, backward, ops, reverseOps = null) {
     let baseLen = 0;
+    let flushed = false;
     const apply = () => {
       forward();
       baseLen = this.pendingOps.length;
+      flushed = false;
       if (ops && ops.length) {
         this.pendingOps.push(...ops.map(op => structuredClone(op)));
       }
     };
     const revert = () => {
       backward();
-      this.pendingOps.length = baseLen;
+      if (!flushed && baseLen <= this.pendingOps.length) {
+        this.pendingOps.length = baseLen;
+      } else if (reverseOps && reverseOps.length) {
+        this.pendingOps.push(...reverseOps.map(op => structuredClone(op)));
+      }
     };
-    const act = { apply, revert, before: this.version, after: ++this.clock };
+    const markFlushed = () => {
+      flushed = true;
+    };
+    const act = { apply, revert, markFlushed, hasReverse: Boolean(reverseOps?.length), before: this.version, after: ++this.clock };
     act.apply();
     this.version = act.after;
     this.undos.push(act);
@@ -353,6 +362,31 @@ export class GoogleSheetProvider {
       }
     }
 
+    const beforePatches = [];
+    for (const [k, orig] of beforeCells) {
+      const p = position(k);
+      const fwd = patches.get(k);
+      if (!p || !fwd) continue;
+      const rev = { r: p.r, c: p.c, hasValue: false, value: '', formula: false, format: null, hasNote: false, note: '' };
+      if (fwd.hasValue) {
+        rev.hasValue = true;
+        rev.value = orig?.raw ?? '';
+        rev.formula = Boolean(orig?.formula);
+      }
+      if (fwd.hasNote) {
+        rev.hasNote = true;
+        rev.note = orig?.note ?? '';
+      }
+      if (fwd.format) {
+        const revFmt = {};
+        for (const fk of Object.keys(fwd.format)) {
+          revFmt[fk] = orig?.style?.[fk] ?? (fk === 'bold' || fk === 'italic' || fk === 'underline' || fk === 'wrap' ? false : '');
+        }
+        rev.format = revFmt;
+      }
+      beforePatches.push(rev);
+    }
+
     return {
       entry,
       data,
@@ -362,7 +396,8 @@ export class GoogleSheetProvider {
       oldMaxCol,
       nextMaxRow,
       nextMaxCol,
-      patchList: [...patches.values()]
+      patchList: [...patches.values()],
+      reversePatchList: beforePatches
     };
   }
 
@@ -388,7 +423,8 @@ export class GoogleSheetProvider {
         prep.data.maxRow = prep.oldMaxRow;
         prep.data.maxCol = prep.oldMaxCol;
       },
-      [{ op: 'updateCells', sheetId: prep.entry.remoteId, cells: prep.patchList }]
+      [{ op: 'updateCells', sheetId: prep.entry.remoteId, cells: prep.patchList }],
+      [{ op: 'updateCells', sheetId: prep.entry.remoteId, cells: prep.reversePatchList }]
     );
 
     const outCells = {};
@@ -432,7 +468,8 @@ export class GoogleSheetProvider {
             p.data.maxCol = p.oldMaxCol;
           }
         },
-        prepared.map(p => ({ op: 'updateCells', sheetId: p.entry.remoteId, cells: p.patchList }))
+        prepared.map(p => ({ op: 'updateCells', sheetId: p.entry.remoteId, cells: p.patchList })),
+        prepared.map(p => ({ op: 'updateCells', sheetId: p.entry.remoteId, cells: p.reversePatchList }))
       );
     }
     return this.status();
@@ -979,9 +1016,21 @@ export class GoogleSheetProvider {
     return result;
   }
 
+  loadedSheetIds() {
+    return this.sheets.filter(s => s.visible && s.loaded && s.data).map(s => s.id);
+  }
+
   async flushRemote() {
     const result = await this.saveRemote();
+    // Mark flushed undo entries so post-flush Undo emits reverse ops instead of truncating empty pendingOps.
+    for (const act of this.undos) act.markFlushed?.();
+    // Drop non-reversible structural ops from undo stack once committed to remote.
     if (!this.pendingOps.length) {
+      let cut = 0;
+      for (let i = 0; i < this.undos.length; i++) {
+        if (!this.undos[i].hasReverse) cut = i + 1;
+      }
+      if (cut > 0) this.undos.splice(0, cut);
       this.saved = this.version;
       this.exported = this.version;
     }

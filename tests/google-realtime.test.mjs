@@ -105,3 +105,44 @@ test('refreshSheetFromRemote pulls remote edits cleanly and never overwrites loc
   assert.equal(skipped.skipped, true);
   assert.equal((await provider.sheet('gid:0')).cells.A1.text, 'local-draft');
 });
+
+test('post-flush Undo emits reverse updateCells op and editMany works for Find & Replace', async () => {
+  const { api, state } = makeMockApi({
+    D43: { text: 'Nguyễn Đạt Hoàng Phú', raw: 'Nguyễn Đạt Hoàng Phú', formula: false, style: {} },
+    D44: { text: 'Nguyễn Đạt Hoàng An', raw: 'Nguyễn Đạt Hoàng An', formula: false, style: {} }
+  });
+  const provider = new GoogleSheetProvider(api);
+  await provider.open('1RealtimeSheetExample_0123456789');
+  await provider.sheet('gid:0');
+  assert.deepEqual(provider.loadedSheetIds(), ['gid:0']);
+
+  // Simulate Find & Replace via editMany
+  await provider.editMany([
+    {
+      id: 'gid:0',
+      changes: [
+        { r: 43, c: 4, value: 'Nguyễn Đạt Hoàng Phúc' },
+        { r: 44, c: 4, value: 'Nguyễn Đạt Hoàng Anh' }
+      ]
+    }
+  ]);
+  let sh = await provider.sheet('gid:0');
+  assert.equal(sh.cells.D43.text, 'Nguyễn Đạt Hoàng Phúc');
+  assert.equal(sh.cells.D44.text, 'Nguyễn Đạt Hoàng Anh');
+
+  // Flush to Google Sheets
+  await provider.flushRemote();
+  assert.equal(state.savedBatches.length, 1);
+  assert.equal(provider.pendingOps.length, 0);
+
+  // Undo AFTER realtime flush must queue a reverse updateCells op
+  provider.undo();
+  sh = await provider.sheet('gid:0');
+  assert.equal(sh.cells.D43.text, 'Nguyễn Đạt Hoàng Phú');
+  assert.equal(provider.pendingOps.length, 1);
+  assert.equal(provider.pendingOps[0].op, 'updateCells');
+  assert.equal(provider.pendingOps[0].cells.find(c => c.r === 43 && c.c === 4).value, 'Nguyễn Đạt Hoàng Phú');
+
+  await provider.flushRemote();
+  assert.equal(state.savedBatches.length, 2);
+});

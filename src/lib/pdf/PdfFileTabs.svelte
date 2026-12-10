@@ -1,6 +1,20 @@
 <script>
-  import { tick } from 'svelte';
-  import { stripPdfExt, formatPdfSize, matchPdfEntries, stepPdfEntry } from './pdf-folder.js';
+  import { onMount, tick } from 'svelte';
+  import {
+    stripPdfExt,
+    formatPdfSize,
+    matchPdfEntries,
+    stepPdfEntry,
+    PDF_MARK_STORAGE_KEY,
+    PDF_MARKS,
+    PDF_MARK_LIST,
+    normalizePdfMarks,
+    getPdfMark,
+    setPdfMark,
+    clearFolderPdfMarks,
+    countFolderPdfMarks
+  } from './pdf-folder.js';
+  import { clampMenuPosition } from '../ui/popover.js';
 
   export let folderName = '';
   export let entries = [];
@@ -8,7 +22,7 @@
   export let loadingId = '';
   export let disabled = false;
   export let syncWithSheet = false;
-  export let fileKeys = { pdfFilePrev: 'Alt+Shift+PageUp', pdfFileNext: 'Alt+Shift+PageDown' };
+  export let fileKeys = { pdfFilePrev: 'Alt+Shift+PageUp', pdfFileNext: 'Alt+Shift+PageDown', pdfFileMark: 'Alt+M' };
   export let onopenfolder = () => {};
   export let onrefresh = () => {};
   export let onselect = () => {};
@@ -22,11 +36,69 @@
   let searchInput;
   let query = '';
   let pickedIndex = 0;
+  let finderFilter = 'all'; // 'all' | 'unmarked' | 'marked'
+  let pdfMarks = {};
+  let tabMenu = null; // { entry, x, y }
+
+  function loadMarks() {
+    try {
+      const raw = localStorage.getItem(PDF_MARK_STORAGE_KEY);
+      if (raw) pdfMarks = normalizePdfMarks(JSON.parse(raw));
+    } catch {}
+  }
+
+  function persistMarks(next) {
+    pdfMarks = next;
+    try {
+      localStorage.setItem(PDF_MARK_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+  }
+
+  onMount(loadMarks);
 
   $: activeIndex = entries.findIndex((e) => e.id === activeId);
-  $: filtered = matchPdfEntries(entries, query);
+  $: activeEntry = activeIndex >= 0 ? entries[activeIndex] : null;
+  $: activeMark = activeEntry ? getPdfMark(pdfMarks, folderName, activeEntry.name) : '';
+  $: markedCount = countFolderPdfMarks(pdfMarks, folderName, entries);
+  $: queryMatched = matchPdfEntries(entries, query);
+  $: filtered =
+    finderFilter === 'marked'
+      ? queryMatched.filter((e) => !!getPdfMark(pdfMarks, folderName, e.name))
+      : finderFilter === 'unmarked'
+        ? queryMatched.filter((e) => !getPdfMark(pdfMarks, folderName, e.name))
+        : queryMatched;
   $: if (pickedIndex >= filtered.length) pickedIndex = Math.max(0, filtered.length - 1);
   $: reveal(activeId, entries);
+  $: if (!folderName) tabMenu = null;
+
+  function applyMark(entry, markId = 'done', toggleSame = true) {
+    if (!entry?.name || !folderName) return null;
+    const next = setPdfMark(pdfMarks, folderName, entry.name, markId, toggleSame);
+    persistMarks(next);
+    tabMenu = null;
+    const after = getPdfMark(next, folderName, entry.name);
+    return { name: stripPdfExt(entry.name), mark: after, marked: !!after };
+  }
+
+  export function toggleActiveMark() {
+    if (disabled || !activeEntry) return null;
+    return applyMark(activeEntry, 'done', true);
+  }
+
+  function clearAllMarks() {
+    if (!folderName) return;
+    persistMarks(clearFolderPdfMarks(pdfMarks, folderName));
+    tabMenu = null;
+  }
+
+  function openTabMenu(e, entry) {
+    if (disabled || !entry) return;
+    e.preventDefault();
+    const cur = getPdfMark(pdfMarks, folderName, entry.name);
+    const h = 165 + (cur ? 30 : 0) + (markedCount > 0 ? 34 : 0);
+    const pos = clampMenuPosition(e.clientX, e.clientY - h, 210, h, window.innerWidth, window.innerHeight, 6);
+    tabMenu = { entry, ...pos };
+  }
 
   async function reveal(id, list) {
     await tick();
@@ -82,6 +154,7 @@
   export async function openFinder() {
     if (!entries.length || disabled) return;
     query = '';
+    finderFilter = 'all';
     pickedIndex = Math.max(0, activeIndex);
     if (finder && !finder.open) finder.showModal();
     await tick();
@@ -117,6 +190,19 @@
     }
   }
 </script>
+
+<svelte:window
+  on:pointerdown={(e) => {
+    if (tabMenu && !e.target.closest('.pdf-tab-menu')) tabMenu = null;
+  }}
+  on:keydown={(e) => {
+    if (e.key === 'Escape' && tabMenu) {
+      tabMenu = null;
+      e.stopPropagation();
+    }
+  }}
+  on:blur={() => (tabMenu = null)}
+/>
 
 <div class="pdf-folder-bar">
   {#if !folderName}
@@ -169,6 +255,24 @@
     </button>
     <button
       type="button"
+      class="mark-btn"
+      class:mark-on={!!activeMark}
+      aria-pressed={!!activeMark}
+      disabled={disabled || !activeEntry}
+      title={activeEntry
+        ? (activeMark
+            ? `Đã đánh dấu “${stripPdfExt(activeEntry.name)}” (${PDF_MARKS[activeMark].label}) · Nhấp hoặc ${fmtKey(fileKeys.pdfFileMark || 'Alt+M')} để bỏ · Chuột phải lên tab để chọn màu`
+            : `Đánh dấu đã kiểm tra xong “${stripPdfExt(activeEntry.name)}” (${fmtKey(fileKeys.pdfFileMark || 'Alt+M')}) · Chuột phải lên tab để chọn màu`)
+        : 'Chọn một file PDF để đánh dấu đã kiểm tra (' + fmtKey(fileKeys.pdfFileMark || 'Alt+M') + ')'}
+      on:click={() => applyMark(activeEntry, 'done', true)}
+    >
+      <span class="mark-check" aria-hidden="true">✓</span>
+      {#if markedCount > 0}
+        <span class="mark-count">{markedCount}</span>
+      {/if}
+    </button>
+    <button
+      type="button"
       class="icon-btn"
       {disabled}
       aria-label="Làm mới danh sách PDF"
@@ -202,18 +306,30 @@
         {#each entries as entry, idx (entry.id)}
           {@const active = entry.id === activeId}
           {@const loading = entry.id === loadingId}
+          {@const markId = getPdfMark(pdfMarks, folderName, entry.name)}
+          {@const markInfo = markId ? PDF_MARKS[markId] : null}
           <button
             type="button"
             class="pdf-tab"
             class:current={active}
             class:loading
+            class:mark-done={markId === 'done'}
+            class:mark-warn={markId === 'warn'}
+            class:mark-error={markId === 'error'}
+            class:mark-info={markId === 'info'}
             role="tab"
             aria-selected={active}
             tabindex={active || (activeIndex < 0 && idx === 0) ? 0 : -1}
             {disabled}
-            title={entry.name + (entry.size ? ' · ' + formatPdfSize(entry.size) : '') + (active ? ' (đang mở)' : ' · Nhấp để tải')}
+            title={entry.name +
+              (entry.size ? ' · ' + formatPdfSize(entry.size) : '') +
+              (markInfo ? ' · ' + markInfo.label : '') +
+              (active ? ' (đang mở)' : ' · Nhấp để tải') +
+              ' · Chuột phải để đánh dấu'}
             on:click={() => onselect(entry)}
+            on:contextmenu={(e) => openTabMenu(e, entry)}
           >
+            {#if markInfo}<span class="tab-mark" style:color={markInfo.color} aria-hidden="true">{markInfo.badge}</span>{/if}
             <span class="tab-name">{stripPdfExt(entry.name)}</span>
             {#if loading}<span class="loading-dot" aria-hidden="true">…</span>{/if}
           </button>
@@ -236,6 +352,43 @@
   {/if}
 </div>
 
+{#if tabMenu}
+  {@const curMark = getPdfMark(pdfMarks, folderName, tabMenu.entry.name)}
+  <div
+    class="pdf-tab-menu"
+    role="menu"
+    aria-label={'Đánh dấu ' + stripPdfExt(tabMenu.entry.name)}
+    style:left={tabMenu.x + 'px'}
+    style:top={tabMenu.y + 'px'}
+  >
+    <div class="tab-menu-head" title={tabMenu.entry.name}>{stripPdfExt(tabMenu.entry.name)}</div>
+    {#each PDF_MARK_LIST as m (m.id)}
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={curMark === m.id}
+        on:click={() => applyMark(tabMenu.entry, m.id, true)}
+      >
+        <span class="menu-dot" style:background={m.color}>{m.badge}</span>
+        <span class="menu-text">{m.label}</span>
+        {#if curMark === m.id}<span class="menu-check">✓</span>{/if}
+      </button>
+    {/each}
+    {#if curMark}
+      <hr />
+      <button type="button" role="menuitem" on:click={() => applyMark(tabMenu.entry, '', false)}>
+        <span class="menu-text">Bỏ đánh dấu tab này</span>
+      </button>
+    {/if}
+    {#if markedCount > 0}
+      <hr />
+      <button type="button" class="danger" role="menuitem" on:click={clearAllMarks}>
+        <span class="menu-text">Bỏ đánh dấu tất cả ({markedCount})</span>
+      </button>
+    {/if}
+  </div>
+{/if}
+
 <dialog
   class="pdf-finder"
   bind:this={finder}
@@ -248,7 +401,18 @@
 >
   <div class="finder-head">
     <h3>Thư mục: {folderName}</h3>
-    <span>{filtered.length}/{entries.length} file</span>
+    <span>{filtered.length}/{entries.length} file · Đã đánh dấu {markedCount}</span>
+  </div>
+  <div class="finder-filters" role="group" aria-label="Lọc trạng thái đánh dấu">
+    <button type="button" class:active={finderFilter === 'all'} on:click={() => { finderFilter = 'all'; pickedIndex = 0; }}>
+      Tất cả ({entries.length})
+    </button>
+    <button type="button" class:active={finderFilter === 'unmarked'} on:click={() => { finderFilter = 'unmarked'; pickedIndex = 0; }}>
+      Chưa đánh dấu ({entries.length - markedCount})
+    </button>
+    <button type="button" class:active={finderFilter === 'marked'} on:click={() => { finderFilter = 'marked'; pickedIndex = 0; }}>
+      Đã đánh dấu ({markedCount})
+    </button>
   </div>
   <input
     class="finder-search"
@@ -261,20 +425,31 @@
   />
   <div class="finder-list">
     {#each filtered as entry, i (entry.id)}
-      <button
-        type="button"
-        class="finder-row"
-        class:picked={pickedIndex === i}
-        class:active={entry.id === activeId}
-        on:mouseenter={() => (pickedIndex = i)}
-        on:click={() => pickFromFinder(entry)}
-      >
-        <span class="finder-name">{entry.name}</span>
-        <span class="finder-meta">
-          {#if entry.id === activeId}<em>Đang mở</em>{/if}
-          {formatPdfSize(entry.size)}
-        </span>
-      </button>
+      {@const markId = getPdfMark(pdfMarks, folderName, entry.name)}
+      {@const markInfo = markId ? PDF_MARKS[markId] : null}
+      <div class="finder-item" role="presentation" class:picked={pickedIndex === i} class:active={entry.id === activeId} on:mouseenter={() => (pickedIndex = i)}>
+        <button
+          type="button"
+          class="finder-mark-toggle"
+          class:marked={!!markInfo}
+          style:color={markInfo?.color || ''}
+          title={markInfo ? `${markInfo.label} · Nhấp để bỏ đánh dấu` : 'Đánh dấu đã xong'}
+          aria-label={'Đánh dấu ' + entry.name}
+          on:click|stopPropagation={() => applyMark(entry, 'done', true)}
+        >{markInfo ? markInfo.badge : '○'}</button>
+        <button
+          type="button"
+          class="finder-row"
+          on:click={() => pickFromFinder(entry)}
+        >
+          <span class="finder-name">{entry.name}</span>
+          <span class="finder-meta">
+            {#if markInfo}<span class="finder-mark-pill" style:color={markInfo.color}>{markInfo.label}</span>{/if}
+            {#if entry.id === activeId}<em>Đang mở</em>{/if}
+            {formatPdfSize(entry.size)}
+          </span>
+        </button>
+      </div>
     {:else}
       <p class="finder-empty">Không tìm thấy file PDF phù hợp.</p>
     {/each}
@@ -303,17 +478,37 @@
   .icon-btn,
   .counter-btn,
   .sync-btn,
+  .mark-btn,
   .nav-btn {
     flex: none;
     height: 26px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     background: #fff;
     border: 1px solid #cbd5de;
     border-radius: 4px;
     padding: 0 7px;
+  }
+  .mark-btn {
+    font-size: 11.5px;
+    color: #466070;
+    padding: 0 7px;
+    font-variant-numeric: tabular-nums;
+  }
+  .mark-btn.mark-on {
+    background: #dff3e8;
+    border-color: #74b895;
+    color: #15623f;
+    font-weight: 700;
+  }
+  .mark-check {
+    font-weight: 700;
+  }
+  .mark-count {
+    font-size: 11px;
+    font-weight: 600;
   }
   .icon-btn {
     width: 26px;
@@ -350,6 +545,7 @@
   .icon-btn:hover:enabled,
   .counter-btn:hover:enabled,
   .sync-btn:hover:enabled,
+  .mark-btn:hover:enabled,
   .nav-btn:hover:enabled {
     background: #e6f0f7;
     border-color: #8aa8bf;
@@ -404,6 +600,112 @@
     color: #165685;
     border-bottom-color: #1f74b0;
     font-weight: 600;
+  }
+  .pdf-tab.mark-done {
+    background: #e6f6ee;
+    color: #155c3b;
+    border-bottom-color: #20995d;
+  }
+  .pdf-tab.mark-done.current {
+    background: #d2f0e0;
+    border-bottom-color: #147a47;
+  }
+  .pdf-tab.mark-warn {
+    background: #fef5d8;
+    color: #7c4408;
+    border-bottom-color: #d97706;
+  }
+  .pdf-tab.mark-warn.current {
+    background: #fde9ad;
+  }
+  .pdf-tab.mark-error {
+    background: #fde8e8;
+    color: #991b1b;
+    border-bottom-color: #dc2626;
+  }
+  .pdf-tab.mark-error.current {
+    background: #fbd0d0;
+  }
+  .pdf-tab.mark-info {
+    background: #e6effe;
+    color: #1e40af;
+    border-bottom-color: #2563eb;
+  }
+  .pdf-tab.mark-info.current {
+    background: #cfe0fd;
+  }
+  .tab-mark {
+    flex: none;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1;
+  }
+  .pdf-tab-menu {
+    position: fixed;
+    z-index: 80;
+    min-width: 196px;
+    padding: 4px;
+    background: #fff;
+    border: 1px solid #bbcbd8;
+    border-radius: 7px;
+    box-shadow: 0 8px 26px #1c283e29;
+    display: grid;
+    gap: 2px;
+  }
+  .tab-menu-head {
+    font-size: 11px;
+    font-weight: 650;
+    color: #52667a;
+    padding: 4px 8px 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 210px;
+  }
+  .pdf-tab-menu button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 27px;
+    border: 0;
+    border-radius: 5px;
+    padding: 0 8px;
+    text-align: left;
+    background: transparent;
+    font-size: 12.5px;
+  }
+  .pdf-tab-menu button:hover {
+    background: #e6f0f7;
+  }
+  .pdf-tab-menu button.danger {
+    color: #a6261b;
+  }
+  .pdf-tab-menu button.danger:hover {
+    background: #fdf1f0;
+  }
+  .pdf-tab-menu hr {
+    border: 0;
+    border-top: 1px solid #e3eaef;
+    margin: 2px 2px;
+  }
+  .menu-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .menu-text {
+    flex: 1;
+  }
+  .menu-check {
+    color: #1d7a4c;
+    font-weight: 700;
   }
   .pdf-tab.loading {
     background: #fff6dc;
@@ -480,24 +782,73 @@
     padding: 4px;
     background: #fbfcfd;
   }
+  .finder-filters {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .finder-filters button {
+    font-size: 11.5px;
+    padding: 3px 8px;
+    border: 1px solid #cbd5de;
+    border-radius: 4px;
+    background: #fff;
+    color: #466070;
+  }
+  .finder-filters button.active {
+    background: #e2effa;
+    border-color: #84b4d8;
+    color: #165685;
+    font-weight: 600;
+  }
+  .finder-item {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 4px;
+  }
+  .finder-item.picked {
+    background: #e2effa;
+    color: #165685;
+  }
+  .finder-item.active .finder-name {
+    font-weight: 650;
+  }
+  .finder-mark-toggle {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #8b9dac;
+    font-size: 13px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .finder-mark-toggle:hover {
+    background: #d5e6f3;
+  }
+  .finder-mark-pill {
+    font-size: 11px;
+    font-weight: 600;
+  }
   .finder-row {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    width: 100%;
     text-align: left;
-    padding: 6px 9px;
+    padding: 6px 8px 6px 4px;
     border: 0;
     border-radius: 4px;
     background: transparent;
-  }
-  .finder-row.picked {
-    background: #e2effa;
-    color: #165685;
-  }
-  .finder-row.active .finder-name {
-    font-weight: 650;
   }
   .finder-name {
     min-width: 0;
