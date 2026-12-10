@@ -4,20 +4,24 @@ import { readFileSync, existsSync } from 'node:fs';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('GoogleSheetDialog wires auth status, OAuth JSON config, sign-in/out and recent links', () => {
+test('GoogleSheetDialog accepts service-account JSON and retains recent links without OAuth login', () => {
   assert.ok(existsSync(new URL('../src/lib/GoogleSheetDialog.svelte', import.meta.url)));
   const dlg = read('src/lib/GoogleSheetDialog.svelte');
   for (const sym of [
     'googleAuthStatus',
-    'googleSaveOAuthConfig',
-    'googleSignIn',
-    'googleSignOut',
+    'googleSaveServiceAccountConfig',
+    'bind:value={configText}',
+    'on:close={clearConfigInput}',
+    'Thay cấu hình',
     'loadRecentSheets',
     'parseGoogleSheetUrl',
     'export async function open',
   ]) {
     assert.ok(dlg.includes(sym), 'Missing symbol in GoogleSheetDialog: ' + sym);
   }
+  assert.doesNotMatch(dlg, /googleSaveOAuthConfig|googleSignIn|googleSignOut|GOOGLE_APPLICATION_CREDENTIALS/);
+  assert.match(read('src/lib/gsheet-api.js'), /invoke\('google_save_service_account_config',\s*\{ rawInput \}\)/);
+  assert.doesNotMatch(read('src/lib/gsheet-api.js'), /google_save_oauth_config|google_sign_in|google_sign_out/);
 });
 
 test('ExcelPane supports loadGoogleSheet, liveSync locks and in-place polling updates', () => {

@@ -1,5 +1,6 @@
 <script>
   import { tick } from 'svelte';
+  import ColorMenu from '../ColorMenu.svelte';
 
   export let modal = '';
   export let working = false;
@@ -18,7 +19,6 @@
   export let tabValue = '';
   export let tabError = '';
   export let tabReason = '';
-  export let tabPalette = [];
 
   export let askLabel = '';
   export let askKind = 'text';
@@ -84,6 +84,7 @@
 <dialog
   bind:this={lookup}
   class:find-dialog={modal === 'find' || modal === 'replace'}
+  class:tab-color-dialog={modal === 'tab' && tabForm === 'color'}
   on:cancel={(e) => {
     e.preventDefault();
     if (!working) oncloselookup();
@@ -139,19 +140,7 @@
             />
           </label>
         {:else if tabForm === 'color'}
-          <div class="palette" aria-label="Màu tab sheet">
-            {#each tabPalette as [name, hex]}
-              <button
-                type="button"
-                title={name}
-                aria-label={name}
-                style={'--swatch:' + hex}
-                aria-pressed={String(tabValue).toUpperCase() === hex}
-                disabled={working}
-                on:click={() => (tabValue = hex)}
-              ></button>
-            {/each}
-          </div>
+          <ColorMenu embedded showReset={false} activeColor={tabValue} disabled={working} ariaLabel="Chọn màu tab sheet" onpick={(hex) => (tabValue = hex)} />
           <label class="toolrow">
             Màu tùy chọn
             <input
@@ -161,11 +150,12 @@
               disabled={working}
             />
           </label>
-          <button type="button" disabled={working} on:click={oncleartabcolor}>Bỏ màu tab</button>
+          <button type="button" class="clear-tab-color" disabled={working} on:click={oncleartabcolor}>Bỏ màu tab</button>
         {:else}
           <p>Xóa sheet <strong>{menuSheet.name}</strong> khỏi workbook?</p>
+          {#if info.liveSync}<p>Sheet sẽ bị xóa trực tiếp trên Google Sheet.</p>{/if}
         {/if}
-        <div class="tab-actions">
+        <div class="tab-actions" class:tab-color-actions={tabForm === 'color'}>
           <button type="button" disabled={working} on:click={onbacktab}>Quay lại</button>
           <button type="submit" disabled={working || !!tabReason}>{tabForm === 'delete' ? 'Xóa sheet' : 'Áp dụng'}</button>
         </div>
@@ -217,7 +207,9 @@
       {working ? 'Đang xử lý…' : findInfo || 'Bỏ qua ô công thức. Nhấn Enter để tìm tiếp.'}
     </p>
   {/if}
-  <footer><button disabled={working} on:click={oncloselookup}>Đóng</button></footer>
+  {#if modal !== 'tab' || !tabForm}
+    <footer><button disabled={working} on:click={oncloselookup}>Đóng</button></footer>
+  {/if}
 </dialog>
 
 <dialog
@@ -286,16 +278,24 @@
     display: block;
   }
 
-  .tab-actions,
-  .palette {
+  .tab-actions {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
   }
 
   .tab-actions {
+    align-items: center;
     justify-content: flex-end;
     margin-top: 12px;
+  }
+
+  .clear-tab-color {
+    width: 100%;
+  }
+
+  .tab-color-actions > button {
+    flex: 1 1 0;
   }
 
   .toolrow {
@@ -303,19 +303,6 @@
     align-items: center;
     gap: 8px;
     margin: 10px 0;
-  }
-
-  .palette button,
-  .palette button:hover:not(:disabled) {
-    background: var(--swatch);
-    height: 29px;
-    width: 29px;
-    border: 1px solid #253a4f50;
-  }
-
-  .palette button[aria-pressed='true'] {
-    outline: 2px solid #244768;
-    outline-offset: 1px;
   }
 
   dialog {
@@ -332,6 +319,28 @@
 
   dialog::backdrop {
     background: #1c283e33;
+  }
+
+  dialog.tab-color-dialog {
+    width: min(285px, 90vw);
+    max-width: min(285px, 90vw);
+    max-height: 90vh;
+    overflow: auto;
+  }
+
+  dialog.tab-color-dialog .tab-form {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    margin: 0;
+  }
+
+  dialog.tab-color-dialog .tab-actions {
+    width: 100%;
+  }
+
+  dialog.tab-color-dialog h3 {
+    overflow-wrap: anywhere;
   }
 
   dialog h3 {

@@ -1,11 +1,6 @@
 <script>
   import { tick } from 'svelte';
-  import {
-    googleAuthStatus,
-    googleSaveOAuthConfig,
-    googleSignIn,
-    googleSignOut,
-  } from './gsheet-api.js';
+  import { googleAuthStatus, googleSaveServiceAccountConfig } from './gsheet-api.js';
   import { loadRecentSheets, parseGoogleSheetUrl } from './gsheet-url.js';
 
   export let onopen = async () => {};
@@ -14,32 +9,38 @@
   let dialog, urlInput;
   let auth = { configured: false, signedIn: false, email: null };
   let url = '';
-  let configText = '';
-  let configSecret = '';
-  let showConfig = false;
   let recent = [];
   let working = false;
   let error = '';
   let notice = '';
+  let configText = '';
+  let editingConfig = false;
 
   export async function open(initialUrl = '') {
     error = '';
     notice = '';
+    configText = '';
+    editingConfig = false;
     url = initialUrl || '';
     recent = loadRecentSheets();
     if (!dialog.open) dialog.showModal();
     working = true;
     try {
       auth = await googleAuthStatus();
-      showConfig = !auth.configured;
     } catch (e) {
+      auth = { configured: false, signedIn: false, email: null };
       error = String(e?.message || e);
-      showConfig = true;
     } finally {
       working = false;
+      editingConfig = !auth.signedIn;
       await tick();
       if (auth.signedIn) urlInput?.focus();
     }
+  }
+
+  function clearConfigInput() {
+    configText = '';
+    editingConfig = false;
   }
 
   function close() {
@@ -47,51 +48,16 @@
   }
 
   async function saveConfig() {
-    if (working) return;
+    if (working || !configText.trim()) return;
     error = '';
     notice = '';
     working = true;
     try {
-      auth = await googleSaveOAuthConfig(configText, configSecret.trim() || null);
-      configText = '';
-      configSecret = '';
-      showConfig = false;
-      notice = 'Đã lưu cấu hình Google Cloud. Bạn có thể bấm Đăng nhập Google.';
-    } catch (e) {
-      error = String(e?.message || e);
-    } finally {
-      working = false;
-    }
-  }
-
-  async function signIn() {
-    if (working) return;
-    error = '';
-    notice = 'Đang mở trình duyệt để đăng nhập Google…';
-    working = true;
-    try {
-      auth = await googleSignIn();
-      notice = 'Đã đăng nhập Google' + (auth.email ? ': ' + auth.email : '.');
-      onstatus(notice);
+      auth = await googleSaveServiceAccountConfig(configText);
+      clearConfigInput();
+      notice = 'Đã lưu cấu hình tài khoản dịch vụ.';
       await tick();
       urlInput?.focus();
-    } catch (e) {
-      error = String(e?.message || e);
-      notice = '';
-    } finally {
-      working = false;
-    }
-  }
-
-  async function signOut() {
-    if (working) return;
-    error = '';
-    notice = '';
-    working = true;
-    try {
-      auth = await googleSignOut();
-      notice = 'Đã đăng xuất tài khoản Google.';
-      onstatus(notice);
     } catch (e) {
       error = String(e?.message || e);
     } finally {
@@ -110,7 +76,7 @@
       return;
     }
     if (!auth.signedIn) {
-      error = 'Hãy đăng nhập tài khoản Google trước khi mở link.';
+      error = 'Chưa cấu hình tài khoản dịch vụ Google Sheets. Xem HUONG_DAN_GOOGLE_SHEET.txt.';
       return;
     }
     working = true;
@@ -125,53 +91,35 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="gsheet-dialog" aria-label="Mở Google Sheet trực tiếp" on:cancel|preventDefault={close}>
+<dialog bind:this={dialog} class="gsheet-dialog" aria-label="Mở Google Sheet trực tiếp" on:cancel|preventDefault={close} on:close={clearConfigInput}>
   <h2>Mở Google Sheet trực tiếp</h2>
 
   <div class="account-box">
     <div class="account-info">
-      <strong>Tài khoản Google</strong>
+      <strong>Tài khoản dịch vụ Google Sheets</strong>
       {#if auth.signedIn}
-        <span class="badge ok">Đã đăng nhập{auth.email ? ' · ' + auth.email : ''}</span>
-      {:else if auth.configured}
-        <span class="badge warn">Chưa đăng nhập</span>
+        <span class="badge ok">Đã cấu hình{auth.email ? ' · ' + auth.email : ''}</span>
+        <small>Hãy chia sẻ bảng tính với tài khoản dịch vụ này để mở và chỉnh sửa.</small>
       {:else}
-        <span class="badge warn">Chưa cấu hình Google Cloud</span>
+        <span class="badge warn">Chưa cấu hình tài khoản dịch vụ</span>
+        <small>Dán cấu hình JSON service account để kết nối Google Sheets.</small>
       {/if}
     </div>
-    <div class="account-actions">
-      {#if auth.signedIn}
-        <button disabled={working} on:click={signOut}>Đăng xuất</button>
-      {:else}
-        <button class="primary" disabled={working || !auth.configured} on:click={signIn}>Đăng nhập Google</button>
-      {/if}
-      <button disabled={working} on:click={() => (showConfig = !showConfig)}>
-        {showConfig ? 'Ẩn cấu hình' : 'Cấu hình…'}
-      </button>
-    </div>
+    {#if auth.signedIn && !editingConfig}
+      <button type="button" disabled={working} on:click={() => { editingConfig = true; error = ''; notice = ''; }}>Thay cấu hình</button>
+    {/if}
   </div>
 
-  {#if showConfig}
-    <div class="config-box">
-      <p>Dán nguyên nội dung file JSON OAuth Desktop tải từ Google Cloud Console (xem <code>HUONG_DAN_GOOGLE_SHEET.txt</code>), hoặc nhập Client ID và Client Secret:</p>
-      <textarea
-        rows="4"
-        aria-label="JSON cấu hình Google Cloud hoặc Client ID"
-        placeholder={'{"installed":{"client_id":"...","client_secret":"..."}}'}
-        bind:value={configText}
-        disabled={working}
-      ></textarea>
-      <input
-        type="password"
-        aria-label="Client Secret (nếu nhập tay Client ID)"
-        placeholder="Client Secret (bỏ trống nếu đã dán file JSON ở trên)"
-        bind:value={configSecret}
-        disabled={working}
-      />
-      <div class="row-end">
-        <button class="primary" disabled={working || !configText.trim()} on:click={saveConfig}>Lưu cấu hình</button>
+  {#if editingConfig}
+    <form class="config-form" on:submit|preventDefault={saveConfig}>
+      <label for="service-account-json">Cấu hình JSON service account</label>
+      <textarea id="service-account-json" bind:value={configText} disabled={working} rows="13" spellcheck="false" autocomplete="off" placeholder={'{\n  "type": "service_account",\n  "project_id": "",\n  "private_key_id": "",\n  "private_key": "",\n  "client_email": "",\n  "client_id": "",\n  "auth_uri": "",\n  "token_uri": "",\n  "auth_provider_x509_cert_url": "",\n  "client_x509_cert_url": "",\n  "universe_domain": ""\n}'}></textarea>
+      <small>Cấu hình được lưu trong tệp google-sheet.json trên máy này.</small>
+      <div class="config-actions">
+        <button class="primary" type="submit" disabled={working || !configText.trim()}>{working ? 'Đang lưu…' : 'Lưu cấu hình'}</button>
+        {#if auth.signedIn}<button type="button" disabled={working} on:click={clearConfigInput}>Hủy</button>{/if}
       </div>
-    </div>
+    </form>
   {/if}
 
   <form class="url-form" on:submit|preventDefault={() => submitUrl(url)}>
@@ -223,14 +171,14 @@
   .gsheet-dialog { width: min(560px, 92vw); max-height: 90dvh; overflow: auto; }
   .account-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: #f3f7f5; border: 1px solid #d1dfd8; border-radius: 6px; margin-bottom: 12px; flex-wrap: wrap; }
   .account-info { display: flex; flex-direction: column; gap: 3px; }
-  .account-actions { display: flex; gap: 6px; align-items: center; }
   .badge { font-size: 12px; }
   .badge.ok { color: #1e6b46; }
   .badge.warn { color: #8c5a18; }
-  .config-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: #fbfcfd; border: 1px solid #d5dfe5; border-radius: 6px; margin-bottom: 12px; }
-  .config-box p { margin: 0; font-size: 12px; color: #4a5d6a; line-height: 1.45; }
-  .config-box textarea, .config-box input { width: 100%; box-sizing: border-box; font-family: Consolas, monospace; font-size: 12px; padding: 6px 8px; border: 1px solid #c3d0d8; border-radius: 4px; }
-  .row-end { display: flex; justify-content: flex-end; }
+  .config-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .config-form label { font-weight: 600; font-size: 13px; }
+  .config-form textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 7px 9px; border: 1px solid #bccad3; border-radius: 4px; font-family: Consolas, monospace; }
+  .config-form small { color: #637784; font-size: 12px; }
+  .config-actions { display: flex; gap: 6px; }
   .url-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
   .url-form label { font-weight: 600; font-size: 13px; }
   .url-row { display: flex; gap: 6px; }

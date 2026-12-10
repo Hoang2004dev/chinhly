@@ -35,5 +35,5 @@ test('both editable and readonly values use tight backing; text opacity separate
  assert.equal((page.match(/<span style:opacity=\{settings.textOpacity\/100\}>/g)||[]).length,2);
  assert.match(page,/width:fit-content;max-width:100%/);assert.match(page,/padding:2px 4px;border-radius:3px/);
  assert.match(pdf,/backgroundEnabled:!overlaySettings.backgroundEnabled/);assert.match(pdf,/backgroundOpacity:Number\(e.currentTarget.value\)/);
- assert.match(app,/JSON.stringify\(\{steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode\}\)/);
+ assert.match(app,/JSON\.stringify\(\{[^}]*\boverlaySettings\b[^}]*\}\)/);
 });

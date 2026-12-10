@@ -18,7 +18,7 @@
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
@@ -37,9 +37,8 @@
   let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
-  const tabPalette=[['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
-  $: tabReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
+  $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
   $: if(!model||frozen)axisMenu=null;
   $: rowReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
@@ -78,8 +77,8 @@
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!info.liveSync,liveSync:!!info.liveSync,syncState});
-  $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
+  $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
   function topAnchor(axis,top){
@@ -147,9 +146,9 @@
   function fire(task){Promise.resolve(task).catch(brief);}
   function serial(fn){const op=tail.then(fn);tail=op.catch(brief);return op;}
   function state(s){if(!s)return;dirty=!!s.dirty;canUndo=!!s.canUndo;canRedo=!!s.canRedo;}
-  function ready(){if(!model||frozen) return false;if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
+  function ready(){if(!model||frozen) return false;if(info.liveSync&&syncState.metadataUncertain){status='Hãy tải lại Google Sheet trước khi sửa nội dung.';return false;}if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
   function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
-  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,zoom,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
+  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
     book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
@@ -158,7 +157,7 @@
     const v=(restore&&views.get(id))||{};
     const inBounds=p=>({r:clamp(p.r,1,next.maxRow),c:clamp(p.c,1,next.maxCol)});
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
-    selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;
+    selectionMode=v.selectionMode||'cells';
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
   }
   export async function load(bytes,name) {
@@ -267,7 +266,7 @@
   export async function editOverlayCell(target,value){
     // Never retarget an overlay edit to the current selection or a different sheet.
     await tail;
-    const snapshot={model,sheetId,workbook:book,editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected};
+    const snapshot={model,sheetId,workbook:book,editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)};
     assertOverlayEdit(target,snapshot);
     if(String(value)===target.raw)return;
     // Overlay edits are literal text; escape Excel's formula/apostrophe convention.
@@ -290,8 +289,8 @@
   export function setEditTools(value){fire(syncDraft());tools=!!value;}
   export function scrollByPx(d){if(port)port.scrollTop+=d;}
   export function fitWidth(){setZoomPercent(100);}
-  export function zoomBy(f){if(Number.isFinite(f)&&f>0){zoom=clamp(scale*f,.25,5);}}
-  export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);}}
+  export function zoomBy(f){if(Number.isFinite(f)&&f>0)setZoomPercent(zoom*f*100);}
+  export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);onzoomchange(zoom);}}
   export function resetView(){setZoomPercent(100);if(port){port.scrollTop=0;port.scrollLeft=0;}}
   onDestroy(()=>{book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
 
@@ -684,21 +683,22 @@
     if(previous<0)return;
     const oldName=info.sheets[previous].name;
     tabError='';working=true;pending++;frozen=true;
+    let sheetActionApplied=false;
     try{
       await syncDraft();
       await serial(async()=>{
-        remember();state(await book.sheetAction(id,action,value));info=await book.info();
+        remember();state(await book.sheetAction(id,action,value));sheetActionApplied=true;info=await book.info();
         const active=keepSelection?sheetId:action==='clone'?info.active:action==='delete'?
           (sheetId!==id?sheetId:info.sheets[Math.min(previous,info.sheets.length-1)].id):id;
-        await setSheet(active);hits=[];queryVersion++;
+        await setSheet(info.liveSync && action!=='clone' && action!=='delete' ? sheetId : active);hits=[];queryVersion++;
       });
-      status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
+      status={rename:'Đã đổi tên sheet thành '+value,clone:'Đã tạo bản sao '+model.name,
         delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
       if(dialogs?.isLookupOpen())closeLookup();else if(focus)focusGrid();
       return true;
     }catch(e){
-      tabError=e?.message||String(e);status=tabError;
+      tabError=info.liveSync&&sheetActionApplied?'Đã thực hiện thao tác sheet, nhưng không tải lại được dữ liệu. Hãy tải lại Google Sheet để kiểm tra.':e?.message||String(e);status=tabError;
       if(!dialogs?.isLookupOpen()){moreFor=id;tabForm='';modal='tab';await dialogs?.showLookup(false);}
       return false;
     }finally{working=false;pending--;frozen=false;}
@@ -852,7 +852,7 @@
     <div class="formula">
       <output>{model?addr(cell.r,cell.c):'—'}</output>
       <input aria-label="Nội dung ô đang chọn" bind:this={bar} value={draft}
-        disabled={!model||frozen||model.protected||info.readOnly}
+        disabled={!model||frozen||model.protected||info.readOnly||(info.liveSync&&syncState.metadataUncertain)}
         on:focus={()=>startEdit(undefined,'bar')} on:input={e=>draft=e.currentTarget.value}
         on:keydown={editorKey} on:blur={()=>{if(editMode==='bar')fire(commitEdit());}}>
     </div>
@@ -942,7 +942,6 @@
   bind:tabValue
   {tabError}
   {tabReason}
-  {tabPalette}
   {askLabel}
   {askKind}
   bind:askValue

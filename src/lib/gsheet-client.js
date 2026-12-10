@@ -1,6 +1,6 @@
 import { addr, position } from './grid-model.js';
 
-const UNSUPPORTED_MSG = 'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô, không hỗ trợ thao tác định dạng hoặc cấu trúc bảng.';
+const UNSUPPORTED_MSG = 'Chế độ Google Sheet chưa hỗ trợ thao tác định dạng hoặc cấu trúc hàng và cột.';
 const MAX_UNDO = 100;
 
 function isPermissionOrValidationError(err) {
@@ -39,8 +39,12 @@ export class GoogleSheetClient {
     this.redos = [];
     this.closed = false;
     this.polling = false;
+    this.structureBusy = false;
+    this.structureVersion = 0;
+    this.activeEdits = 0;
+    this.metadataUncertain = false;
     this.timer = null;
-    this.syncState = { status: 'synced', pending: 0, error: '', lastSyncedAt: 0 };
+    this.syncState = { status: 'synced', pending: 0, error: '', lastSyncedAt: 0, metadataUncertain: false };
   }
 
   _emitSync(patch = {}) {
@@ -122,7 +126,8 @@ export class GoogleSheetClient {
     this.failedQueue = [];
     this.undos = [];
     this.redos = [];
-    this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+    this.metadataUncertain = false;
+    this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
     this._startPolling();
     return this.info();
   }
@@ -135,7 +140,7 @@ export class GoogleSheetClient {
       name: this.meta.name,
       active: this.activeSheetId || this.meta.active,
       readOnly: !!this.meta.readOnly,
-      structLocked: true,
+      structLocked: false,
       liveSync: true,
       sheets: this.meta.sheets.map(s => ({ ...s })),
     };
@@ -151,21 +156,38 @@ export class GoogleSheetClient {
     if (!this.activeSheetId) this.activeSheetId = id;
     if (this.sheets.has(id)) return this.sheets.get(id);
     const tab = this._sheetMeta(id);
+    const version = this.structureVersion;
     const loaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
+    if (version !== this.structureVersion) {
+      if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại.');
+      return this.sheet(id);
+    }
     this.sheets.set(id, loaded);
     return loaded;
   }
 
   async reload() {
     if (!this.url) throw Error('Chưa mở Google Sheet để tải lại.');
+    if (this.structureBusy || this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi tải lại.');
     const prevId = this.activeSheetId;
-    this.meta = await this.api.gsheetOpen(this.url);
-    this.sheets.clear();
-    const targetId = this.meta.sheets.some(s => s.id === prevId) ? prevId : this.meta.active;
-    this.activeSheetId = targetId;
-    const loaded = await this.sheet(targetId);
-    this._emitSync({ status: this.failedQueue.length ? 'error' : 'synced', pending: this._pendingCount(), error: '', lastSyncedAt: Date.now() });
-    return { info: await this.info(), sheet: loaded };
+    this.structureBusy = true;
+    this.structureVersion++;
+    try {
+      const meta = await this.api.gsheetOpen(this.url);
+      const targetId = meta.sheets.some(s => s.id === prevId) ? prevId : meta.active;
+      const tab = meta.sheets.find(s => s.id === targetId);
+      if (!tab) throw Error('Không tìm thấy sheet để tải lại.');
+      const loaded = await this.api.gsheetReadSheet(meta.spreadsheetId, tab.id, tab.name);
+      this.meta = meta;
+      this.sheets.clear();
+      this.sheets.set(targetId, loaded);
+      this.activeSheetId = targetId;
+      this.metadataUncertain = false;
+      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
+      return { info: await this.info(), sheet: loaded };
+    } finally {
+      this.structureBusy = false;
+    }
   }
 
   async edit(id, changes) {
@@ -181,6 +203,17 @@ export class GoogleSheetClient {
   }
 
   async _applyEdit(id, changes, { recordUndo }) {
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi sửa nội dung.');
+    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại sau.');
+    this.activeEdits++;
+    try {
+      return await this._applyEditInner(id, changes, { recordUndo });
+    } finally {
+      this.activeEdits--;
+    }
+  }
+
+  async _applyEditInner(id, changes, { recordUndo }) {
     if (!changes?.length) return { ...this._statusPayload(), cells: {} };
     if (changes.some(ch => ch.format && ch.value === undefined)) {
       throw Error(UNSUPPORTED_MSG);
@@ -300,6 +333,8 @@ export class GoogleSheetClient {
   }
 
   async retryFailed() {
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
+    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
     if (!this.failedQueue.length) {
       this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
       return true;
@@ -345,16 +380,17 @@ export class GoogleSheetClient {
   }
 
   async pollNow() {
-    if (this.closed || this.polling || !this.meta || !this.activeSheetId) return false;
+    if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
     const pollSheetId = this.activeSheetId;
     const sheet = this.sheets.get(pollSheetId);
     if (!sheet) return false;
     const tab = this._sheetMeta(pollSheetId);
     const pollStartEpoch = this.writeEpoch;
+    const structureVersion = this.structureVersion;
     this.polling = true;
     try {
       const remote = await this.api.gsheetPollSheet(this.meta.spreadsheetId, tab.name);
-      if (this.closed || pollSheetId !== this.activeSheetId) return false;
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId) return false;
       const inflightSet = this.inFlight.get(pollSheetId) || new Set();
       const cellEpochs = this.cellWriteEpoch.get(pollSheetId);
       const failedKeys = new Set();
@@ -412,7 +448,7 @@ export class GoogleSheetClient {
       }
       return Object.keys(patch).length > 0;
     } catch (err) {
-      if (!this.closed) {
+      if (!this.closed && structureVersion === this.structureVersion) {
         this._emitSync({
           status: 'error',
           pending: this._pendingCount(),
@@ -426,6 +462,8 @@ export class GoogleSheetClient {
   }
 
   async undo() {
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi hoàn tác.');
+    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
     const entry = this.undos.pop();
     if (!entry) return this._statusPayload();
     await this._applyEdit(
@@ -438,6 +476,8 @@ export class GoogleSheetClient {
   }
 
   async redo() {
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi làm lại.');
+    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
     const entry = this.redos.pop();
     if (!entry) return this._statusPayload();
     await this._applyEdit(
@@ -457,8 +497,82 @@ export class GoogleSheetClient {
     throw Error(UNSUPPORTED_MSG);
   }
 
-  async sheetAction() {
-    throw Error(UNSUPPORTED_MSG);
+  async sheetAction(id, action, value) {
+    if (!this.meta) throw Error('Chưa mở Google Sheet.');
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi thao tác sheet.');
+    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
+    if (this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác sheet.');
+    const tab = this._sheetMeta(id);
+    const oldTabs = this.meta.sheets.map(s => ({ ...s }));
+    const oldIndex = oldTabs.findIndex(s => s.id === id);
+    if (!['rename', 'clone', 'move', 'color', 'delete'].includes(action)) throw Error('Thao tác sheet không hợp lệ.');
+    if (action === 'move' && (!Number.isInteger(value) || value < 0 || value >= oldTabs.length)) throw Error('Vị trí sheet không hợp lệ.');
+    if (action === 'delete' && oldTabs.length < 2) throw Error('Phải giữ lại ít nhất một sheet hiển thị.');
+    if (['rename', 'clone'].includes(action)) {
+      value = String(value ?? '').trim();
+      if (!value || oldTabs.some(s => (action === 'clone' || s.id !== id) && s.name.toLowerCase() === value.toLowerCase())) throw Error('Tên sheet không hợp lệ hoặc đã tồn tại.');
+    }
+    if (action === 'color' && value && !/^#[0-9a-f]{6}$/i.test(value)) throw Error('Màu tab không hợp lệ.');
+    if ((action === 'rename' && value === tab.name) || (action === 'move' && value === oldIndex)) return this._statusPayload();
+
+    this.structureBusy = true;
+    this.structureVersion++;
+    this._emitSync({ status: 'syncing', pending: 1, error: '' });
+    try {
+      let result;
+      try {
+        result = await this.api.gsheetSheetAction(this.meta.spreadsheetId, id, action, value ?? null, action === 'move' ? oldTabs[value].id : null);
+      } catch (err) {
+        if (isPermissionOrValidationError(err)) throw err;
+        this.metadataUncertain = true;
+        throw Error('Không xác định được kết quả thao tác sheet: ' + String(err?.message || err) + '. Hãy tải lại Google Sheet để kiểm tra trước khi thử lại.');
+      }
+      const tabs = oldTabs.map(s => ({ ...s }));
+      const affected = tabs[oldIndex];
+      if (action === 'rename') affected.name = value;
+      if (action === 'color') affected.color = value || '';
+      if (action === 'move') tabs.splice(value, 0, tabs.splice(oldIndex, 1)[0]);
+      if (action === 'delete') tabs.splice(oldIndex, 1);
+      if (action === 'clone') {
+        if (!result?.newSheetId) {
+          this.metadataUncertain = true;
+          throw Error('Đã gửi yêu cầu nhân bản nhưng không nhận được mã sheet mới. Hãy tải lại để kiểm tra.');
+        }
+        tabs.splice(oldIndex + 1, 0, { ...affected, id: String(result.newSheetId), name: value });
+      }
+      this.meta = { ...this.meta, sheets: tabs };
+      if (action === 'clone') this.activeSheetId = String(result.newSheetId);
+      else if (action === 'delete' && this.activeSheetId === id) this.activeSheetId = tabs[Math.min(oldIndex, tabs.length - 1)].id;
+
+      // Structural changes can update formula references on other sheets. Reload their cells on demand.
+      if (action === 'rename' || action === 'delete') {
+        this.sheets.clear();
+        this.undos = [];
+        this.redos = [];
+      } else if (action === 'color' && this.sheets.has(id)) {
+        this.sheets.get(id).color = value || '';
+      }
+      if (action === 'delete') {
+        this.inFlight.delete(id);
+        this.cellWriteEpoch.delete(id);
+      }
+      let warning = '';
+      try {
+        const fresh = await this.api.gsheetOpen(this.url);
+        if (!fresh.sheets.some(s => s.id === this.activeSheetId)) throw Error('Thiếu sheet vừa cập nhật.');
+        this.meta = fresh;
+      } catch (_) {
+        warning = 'Đã thực hiện thao tác; không tải lại được danh sách sheet. Hãy tải lại để kiểm tra.';
+        this.metadataUncertain = true;
+      }
+      this._emitSync({ status: warning ? 'error' : 'synced', pending: 0, error: warning, lastSyncedAt: Date.now(), metadataUncertain: this.metadataUncertain });
+      return this._statusPayload();
+    } catch (err) {
+      this._emitSync({ status: 'error', pending: 0, error: String(err?.message || err), metadataUncertain: this.metadataUncertain });
+      throw err;
+    } finally {
+      this.structureBusy = false;
+    }
   }
 
   async markSaved() {

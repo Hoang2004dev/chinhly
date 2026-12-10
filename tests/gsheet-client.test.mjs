@@ -220,7 +220,7 @@ test('undo and redo push reversed values and round-trip overlay literal strings'
   client.close();
 });
 
-test('unsupported format, row, layout and sheet structure actions reject cleanly without API calls', async () => {
+test('unsupported format, row and layout actions reject cleanly without API calls', async () => {
   const api = makeFakeApi();
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('1AbC_dEf-1234567890');
@@ -229,8 +229,131 @@ test('unsupported format, row, layout and sheet structure actions reject cleanly
   await assert.rejects(() => client.edit('10', [{ r: 1, c: 1, format: { bold: true } }]), /Google Sheet/);
   await assert.rejects(() => client.rows('10', { op: 'insert' }), /Google Sheet/);
   await assert.rejects(() => client.layout('10', { col: 1, width: 120 }), /Google Sheet/);
-  await assert.rejects(() => client.sheetAction('10', 'rename', 'New'), /Google Sheet/);
   assert.equal(api.calls.update.length, 0);
+  client.close();
+});
+
+test('sheet actions update metadata, active sheet, caches and call the service with each action', async () => {
+  let remote = [
+    { id: '10', name: 'A', color: '' },
+    { id: '20', name: 'B', color: '' },
+  ];
+  const actions = [];
+  const api = makeFakeApi({
+    async gsheetOpen() {
+      return { spreadsheetId: 'book', name: 'Book', active: '10', sheets: structuredClone(remote) };
+    },
+    async gsheetReadSheet(_book, id, title) {
+      return { id, name: title, maxRow: 1, maxCol: 1, cells: {}, merges: [] };
+    },
+    async gsheetSheetAction(spreadsheetId, id, action, value, targetSheetId) {
+      actions.push({ spreadsheetId, id, action, value, targetSheetId });
+      const at = remote.findIndex(s => s.id === id);
+      if (action === 'rename') remote[at].name = value;
+      if (action === 'color') remote[at].color = value || '';
+      if (action === 'move') remote.splice(value, 0, remote.splice(at, 1)[0]);
+      if (action === 'delete') remote.splice(at, 1);
+      if (action === 'clone') { remote.splice(at + 1, 0, { ...remote[at], id: '30', name: value }); return { newSheetId: '30' }; }
+      return { newSheetId: null };
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await client.sheet('10');
+  await client.sheetAction('10', 'rename', 'New');
+  assert.equal((await client.sheet('10')).name, 'New');
+  await client.sheetAction('20', 'color', '#00FF00');
+  await client.sheetAction('20', 'move', 0);
+  assert.deepEqual((await client.info()).sheets.map(s => s.id), ['20', '10']);
+  await client.sheetAction('20', 'clone', 'Copy');
+  assert.equal((await client.info()).active, '30');
+  assert.equal((await client.sheet('30')).name, 'Copy');
+  await client.sheetAction('10', 'delete', 'A');
+  assert.deepEqual((await client.info()).sheets.map(s => [s.id, s.name, s.color]), [
+    ['20', 'B', '#00FF00'], ['30', 'Copy', '#00FF00'],
+  ]);
+  assert.equal((await client.info()).active, '30');
+  assert.deepEqual(actions.map(a => a.action), ['rename', 'color', 'move', 'clone', 'delete']);
+  assert.equal(actions.find(a => a.action === 'move').targetSheetId, '10');
+  assert.ok(actions.every(a => a.spreadsheetId === 'book'));
+  client.close();
+});
+
+test('sheet actions wait for all pending cell changes and ignore stale poll responses', async () => {
+  let finishPoll;
+  let finishWrite;
+  let called = 0;
+  const api = makeFakeApi({
+    gsheetPollSheet() { return new Promise(resolve => { finishPoll = resolve; }); },
+    gsheetUpdateCells() { return new Promise(resolve => { finishWrite = resolve; }); },
+    async gsheetSheetAction() { called++; return { newSheetId: null }; },
+    async gsheetOpen() { return { spreadsheetId: 'book', name: 'Book', active: '10', sheets: [{id:'10',name:'A',color:''}, {id:'20',name:'B',color:''}] }; },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await client.sheet('10');
+  const poll = client.pollNow();
+  const edit = client.edit('10', [{ r: 2, c: 2, value: 'edited' }]);
+  await assert.rejects(() => client.sheetAction('10', 'rename', 'New'), /chưa đồng bộ/);
+  assert.equal(called, 0);
+  await Promise.resolve();
+  finishWrite({ B2: {raw:'edited', text:'edited'} });
+  await edit;
+  await client.sheetAction('10', 'rename', 'New');
+  finishPoll({ B2: {raw:'stale', text:'stale'} });
+  assert.equal(await poll, false);
+  assert.equal(client.getSyncState().status, 'synced');
+  assert.equal(called, 1);
+  client.close();
+});
+
+test('successful sheet action is not repeated when metadata refresh fails', async () => {
+  let opens = 0, actions = 0;
+  const api = makeFakeApi({
+    async gsheetOpen() {
+      if (++opens === 2) throw Error('offline');
+      return { spreadsheetId:'book', name:'Book', active:'10', sheets:[{id:'10', name:'A', color:''}] };
+    },
+    async gsheetSheetAction() { actions++; return { newSheetId:'20' }; },
+  });
+  const client = new GoogleSheetClient(api, { pollMs:0 });
+  await client.open('book');
+  await client.sheetAction('10', 'clone', 'Copy');
+  assert.equal(actions, 1);
+  assert.equal((await client.info()).active, '20');
+  assert.deepEqual((await client.info()).sheets.map(s => s.name), ['A','Copy']);
+  assert.match(client.getSyncState().error, /Đã thực hiện thao tác/);
+  assert.equal(client.getSyncState().metadataUncertain, true);
+  await assert.rejects(() => client.edit('10', [{ r: 1, c: 1, value: 'blocked' }]), /tải lại/);
+  await assert.rejects(() => client.sheetAction('10', 'rename', 'Blocked'), /tải lại/);
+  await assert.rejects(() => client.retryFailed(), /tải lại/);
+  await client.reload();
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  client.close();
+});
+
+test('unknown sheet action outcome blocks edits until a successful reload', async () => {
+  const api = makeFakeApi({ async gsheetSheetAction() { throw Error('OUTCOME_UNKNOWN: timeout'); } });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await assert.rejects(() => client.sheetAction('10', 'rename', 'New'), /kiểm tra trước khi thử lại/);
+  assert.equal(client.getSyncState().metadataUncertain, true);
+  await assert.rejects(() => client.edit('10', [{ r: 1, c: 1, value: 'blocked' }]), /tải lại/);
+  await client.reload();
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  await client.edit('10', [{ r: 2, c: 2, value: 'safe' }]);
+  client.close();
+});
+
+test('reload and sheet actions do not discard edits queued after a network error', async () => {
+  const api = makeFakeApi({ async gsheetUpdateCells() { throw Error('offline'); } });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await client.edit('10', [{ r: 2, c: 2, value: 'pending' }]);
+  await assert.rejects(() => client.reload(), /chưa đồng bộ/);
+  await assert.rejects(() => client.sheetAction('10', 'rename', 'New'), /chưa đồng bộ/);
+  assert.equal(client.getSyncState().pending, 1);
+  assert.equal((await client.sheet('10')).cells.B2.raw, 'pending');
   client.close();
 });
 

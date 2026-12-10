@@ -11,7 +11,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:reqwest"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:reqwest", "dep:ring"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
@@ -21,6 +21,7 @@ tauri-build = { version = "2", optional = true , features = [] }
 tauri = { version = "2", optional = true , features = [] }
 rfd = { version = "0.15", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+ring = { version = "0.17", optional = true }
 base64 = "0.22"
 url = "2"
 serde = { version = "1", features = ["derive"] }

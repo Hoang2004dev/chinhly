@@ -1,9 +1,9 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
-use crate::google_sheets::GoogleSheetsApi;
+use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::pdf_folder::scan_pdf_folder;
-use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
+use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
 use std::{
@@ -208,8 +208,11 @@ async fn remember_document(
             Source::Excel(_) => Kind::Excel,
             Source::Pdf(_) => Kind::Pdf,
         };
-        store.remember(kind, &doc.path).map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
-    }).await
+        store
+            .remember(kind, &doc.path)
+            .map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
+    })
+    .await
 }
 async fn load_pdf_folder(
     dir: PathBuf,
@@ -220,8 +223,7 @@ async fn load_pdf_folder(
         let canonical = dir
             .canonicalize()
             .map_err(|e| format!("Mở thư mục PDF: {e}"))?;
-        let entries = scan_pdf_folder(&canonical)
-            .map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
+        let entries = scan_pdf_folder(&canonical).map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
         Ok((canonical, entries))
     })
     .await?;
@@ -319,7 +321,9 @@ async fn open_pdf_entry(
         .entries
         .get(&entry_id)
         .cloned()
-        .ok_or_else(|| "Tệp PDF không còn trong danh sách thư mục. Hãy làm mới thư mục.".to_string())?;
+        .ok_or_else(|| {
+            "Tệp PDF không còn trong danh sách thư mục. Hãy làm mới thư mục.".to_string()
+        })?;
     sessions.add(blocking(move || open(path, Kind::Pdf)).await?)
 }
 #[tauri::command]
@@ -329,7 +333,12 @@ async fn restore_documents(
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Restored> {
     let store = recent.inner().clone();
-    let saved = blocking(move || store.read().map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))).await?;
+    let saved = blocking(move || {
+        store
+            .read()
+            .map_err(|e| format!("Không đọc được danh sách tệp lần trước: {e}"))
+    })
+    .await?;
     let mut result = Restored::default();
     let mut restored_pdf_path = None;
     for (kind, path) in [(Kind::Excel, saved.excel), (Kind::Pdf, saved.pdf)] {
@@ -345,10 +354,14 @@ async fn restore_documents(
                         Kind::Excel => result.excel = Some(file),
                         Kind::Pdf => result.pdf = Some(file),
                     },
-                    Err(e) => result.warnings.push(format!("Không mở lại được {name}: {e}")),
+                    Err(e) => result
+                        .warnings
+                        .push(format!("Không mở lại được {name}: {e}")),
                 }
             }
-            Err(e) => result.warnings.push(format!("Không mở lại được {name}: {e}")),
+            Err(e) => result
+                .warnings
+                .push(format!("Không mở lại được {name}: {e}")),
         }
     }
     if let Some(folder_path) = saved.pdf_folder {
@@ -491,29 +504,15 @@ fn google_auth_status(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus
 }
 
 #[tauri::command]
-fn google_save_oauth_config(
+fn google_save_service_account_config(
     raw_input: String,
-    client_secret: Option<String>,
     auth: State<'_, Arc<GoogleAuthManager>>,
 ) -> Res<AuthStatus> {
-    auth.save_config(&raw_input, client_secret.as_deref())
+    auth.save_config(&raw_input)
 }
 
 #[tauri::command]
-async fn google_sign_in(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
-    auth.sign_in().await
-}
-
-#[tauri::command]
-fn google_sign_out(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
-    auth.sign_out()
-}
-
-#[tauri::command]
-async fn gsheet_open(
-    url: String,
-    api: State<'_, Arc<GoogleSheetsApi>>,
-) -> Res<GSheetInfo> {
+async fn gsheet_open(url: String, api: State<'_, Arc<GoogleSheetsApi>>) -> Res<GSheetInfo> {
     api.open(&url).await
 }
 
@@ -524,7 +523,8 @@ async fn gsheet_read_sheet(
     sheet_title: String,
     api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<GSheetData> {
-    api.read_sheet(&spreadsheet_id, &sheet_id, &sheet_title).await
+    api.read_sheet(&spreadsheet_id, &sheet_id, &sheet_title)
+        .await
 }
 
 #[tauri::command]
@@ -537,13 +537,26 @@ async fn gsheet_poll_sheet(
 }
 
 #[tauri::command]
+async fn gsheet_sheet_action(
+    spreadsheet_id: String,
+    sheet_id: String,
+    action: String,
+    value: serde_json::Value,
+    target_sheet_id: Option<String>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<SheetActionResult> {
+    api.sheet_action(&spreadsheet_id, &sheet_id, &action, &value, target_sheet_id.as_deref()).await
+}
+
+#[tauri::command]
 async fn gsheet_update_cells(
     spreadsheet_id: String,
     sheet_title: String,
     changes: Vec<CellUpdate>,
     api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<HashMap<String, PollCell>> {
-    api.update_cells(&spreadsheet_id, &sheet_title, &changes).await
+    api.update_cells(&spreadsheet_id, &sheet_title, &changes)
+        .await
 }
 
 pub fn run() {
@@ -554,7 +567,18 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let path = data_dir.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
-            let auth = Arc::new(GoogleAuthManager::new(data_dir));
+            let config_dir = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .expect("Thiếu thư mục gốc dự án")
+                    .to_path_buf()
+            } else {
+                std::env::current_exe()?
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("Không xác định được thư mục ứng dụng"))?
+                    .to_path_buf()
+            };
+            let auth = Arc::new(GoogleAuthManager::new(config_dir.join("google-sheet.json")));
             let sheets_api = Arc::new(GoogleSheetsApi::new(auth.clone()));
             app.manage(auth);
             app.manage(sheets_api);
@@ -574,12 +598,11 @@ pub fn run() {
             save_excel,
             close_document,
             google_auth_status,
-            google_save_oauth_config,
-            google_sign_in,
-            google_sign_out,
+            google_save_service_account_config,
             gsheet_open,
             gsheet_read_sheet,
             gsheet_poll_sheet,
+            gsheet_sheet_action,
             gsheet_update_cells,
         ])
         .run(tauri::generate_context!())
