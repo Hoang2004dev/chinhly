@@ -470,6 +470,10 @@ async fn save_excel(
         Some("1") => true,
         _ => return Err("Thiếu chế độ lưu.".into()),
     };
+    let force_overwrite = headers
+        .get("x-force-overwrite")
+        .and_then(|v| v.to_str().ok())
+        == Some("1");
     let doc = sessions.get(id)?;
     if !matches!(&doc.source, Source::Excel(_)) {
         return Err("Chỉ workbook có thể lưu.".into());
@@ -505,7 +509,14 @@ async fn save_excel(
         };
         let mut baseline = baseline.lock().map_err(lock_err)?;
         let expected = (*baseline).ok_or("Chưa đọc workbook trước khi lưu.")?;
-        let (name, backup) = workbook_io::save(&doc.path, expected, &requested, copy, &bytes)?;
+        let (name, backup) = workbook_io::save_with_options(
+            &doc.path,
+            expected,
+            &requested,
+            copy,
+            force_overwrite,
+            &bytes,
+        )?;
         if !copy {
             *baseline = Some(digest(&bytes));
         }

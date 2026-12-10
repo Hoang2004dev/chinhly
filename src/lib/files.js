@@ -7,6 +7,7 @@ export async function choose(kind){
 export async function readExcel(id){return new Uint8Array(await invoke('read_excel',{id}));}
 export async function readRange(id,start,end){return new Uint8Array(await invoke('read_pdf_range',{id,start,end}));}
 export async function saveExcel(file,bytes,copy){return invoke('save_excel',bytes,{headers:{'x-document-id':file.id,'x-save-copy':copy?'1':'0'}});}
+export async function saveExcelForce(file,bytes){return invoke('save_excel',bytes,{headers:{'x-document-id':file.id,'x-save-copy':'0','x-force-overwrite':'1'}});}
 export async function closeFile(file){
   if(!file)return;
   if(file.kind==='google'){if(file.sessionId)await invoke('gsheet_close',{sessionId:file.sessionId});return;}

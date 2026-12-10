@@ -486,22 +486,57 @@ pub(crate) fn save(
     copy: bool,
     bytes: &[u8],
 ) -> Res<(String, Option<PathBuf>)> {
+    save_with_options(source, expected_source, requested, copy, false, bytes)
+}
+
+struct LockGuard {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub(crate) fn save_with_options(
+    source: &Path,
+    expected_source: Hash,
+    requested: &Path,
+    copy: bool,
+    force_overwrite: bool,
+    bytes: &[u8],
+) -> Res<(String, Option<PathBuf>)> {
     let target = output_target(source, requested, copy)?;
     let dir = target.parent().unwrap();
-    let lock = OpenOptions::new()
+    let lock_path = target.with_file_name(format!(".{}.doi_chieu.lock", label(&target)));
+    let lock_file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(target.with_file_name(format!(".{}.doi_chieu.lock", label(&target))))
+        .open(&lock_path)
         .map_err(err)?;
-    lock.try_lock_exclusive()
+    lock_file
+        .try_lock_exclusive()
         .map_err(|_| "Một phiên khác đang lưu file này.".to_owned())?;
-    unchanged(source, Some(expected_source))?;
+    let _lock_guard = LockGuard {
+        file: Some(lock_file),
+        path: lock_path,
+    };
+
+    let current_source_hash = if force_overwrite && !copy {
+        hash_file(source)?
+    } else {
+        unchanged(source, Some(expected_source))?;
+        expected_source
+    };
     let previous = if copy {
         existing_digest(&target)?
     } else {
-        Some(expected_source)
+        Some(current_source_hash)
     };
     excel_owner(&target)?;
     let mut staged = tempfile::Builder::new()
@@ -515,7 +550,7 @@ pub(crate) fn save(
         .map_err(|e| format!("Kiểm tra Excel trước khi lưu: {e}"))?;
 
     let prepare = || -> Res<Option<PathBuf>> {
-        unchanged(source, Some(expected_source))?;
+        unchanged(source, Some(current_source_hash))?;
         unchanged(&target, previous)?;
         excel_owner(&target)?;
         let backup_path = previous.map(|h| backup(&target, h)).transpose()?;
@@ -527,7 +562,7 @@ pub(crate) fn save(
             .map_err(err)?;
         }
         if copy {
-            unchanged(source, Some(expected_source))?;
+            unchanged(source, Some(current_source_hash))?;
         }
         unchanged(&target, previous)?;
         excel_owner(&target)?;
@@ -537,20 +572,37 @@ pub(crate) fn save(
         Ok(p) => p,
         Err(e) => return Err(recover(staged, &target, e)),
     };
-    let result = if previous.is_some() {
-        staged.persist(&target)
-    } else {
-        staged.persist_noclobber(&target)
-    };
-    if let Err(e) = result {
-        return Err(recover(
-            e.file,
-            &target,
-            format!("Chưa thay được file đích: {}", e.error),
-        ));
+    let mut pending_staged = staged;
+    for attempt in 0..4 {
+        let result = if previous.is_some() {
+            pending_staged.persist(&target)
+        } else {
+            pending_staged.persist_noclobber(&target)
+        };
+        match result {
+            Ok(_) => {
+                sync_dir(dir);
+                return Ok((label(&target), backup_path));
+            }
+            Err(e) => {
+                let retryable = matches!(
+                    e.error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+                );
+                if retryable && attempt < 3 {
+                    pending_staged = e.file;
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    continue;
+                }
+                return Err(recover(
+                    e.file,
+                    &target,
+                    format!("Chưa thay được file đích: {}", e.error),
+                ));
+            }
+        }
     }
-    sync_dir(dir);
-    Ok((label(&target), backup_path))
+    unreachable!()
 }
 
 #[cfg(test)]

@@ -36,6 +36,27 @@ fn save_atomically_keeps_verified_backup_and_unicode_path() {
     assert_eq!(name, "Mục lục.xlsx");
     assert_eq!(fs::read(backup.unwrap()).unwrap(), initial);
     assert_eq!(fs::read(&path).unwrap(), edited);
+    // Lock file must be cleaned up automatically after save.
+    assert!(!dir.path().join(".Mục lục.xlsx.doi_chieu.lock").exists());
+}
+
+#[test]
+fn force_overwrite_succeeds_even_if_external_edit_changed_digest_and_cleans_lock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("ext.xlsx");
+    let expected = book("1", None, false);
+    let external = book("2", None, false);
+    let edited = book("3", None, false);
+    fs::write(&path, &external).unwrap();
+    assert!(save(&path, digest(&expected), &path, false, &edited).is_err());
+    assert!(!dir.path().join(".ext.xlsx.doi_chieu.lock").exists());
+
+    let (name, backup) =
+        save_with_options(&path, digest(&expected), &path, false, true, &edited).unwrap();
+    assert_eq!(name, "ext.xlsx");
+    assert_eq!(fs::read(backup.unwrap()).unwrap(), external);
+    assert_eq!(fs::read(&path).unwrap(), edited);
+    assert!(!dir.path().join(".ext.xlsx.doi_chieu.lock").exists());
 }
 
 #[test]

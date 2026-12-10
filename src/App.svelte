@@ -5,7 +5,7 @@
   import SheetTabs from './lib/SheetTabs.svelte';
   import OverlayPresets from './lib/OverlayPresets.svelte';
   import GoogleSheetsDialog from './lib/GoogleSheetsDialog.svelte';
-  import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfParentFolder,openPdfEntry,gsheetOpen,gsheetReopen,gsheetPushSheets,gsheetSaveCopy} from './lib/files.js';
+  import {choose,readExcel,saveExcel,saveExcelForce,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfParentFolder,openPdfEntry,gsheetOpen,gsheetReopen,gsheetClose,gsheetRememberTab,gsheetReadSheet,gsheetSave,gsheetPushSheets,gsheetSaveCopy} from './lib/files.js';
   import {findMatchingPdfEntry,stepPdfEntry} from './lib/pdf/pdf-folder.js';
   import {createGoogleSheetProvider} from './lib/services/google-sheet-provider.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
@@ -78,7 +78,7 @@
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
   let enterDown=true;
   $: unsaved=!!state.dirty||!!overlayEditTarget;
-  let container, prefs, leave, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, navDraft={}, keyIssue='', dragging=false;
+  let container, prefs, leave, saveErrDialog, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, saveErrInfo=null, recording='', draft={}, navDraft={}, keyIssue='', dragging=false;
   const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
@@ -130,7 +130,7 @@
   function chooseLeave(action){if(!unsaved&&!excel?.hasPendingChanges?.())return Promise.resolve('discard');
     return new Promise(resolve=>{dirtyChoice={action,resolve};show(leave)})}
   function decide(value){leave.close();const saved=dirtyChoice;dirtyChoice=null;saved?.resolve(value)}
-  async function save(copy=false){
+  async function save(copy=false,forceOverwrite=false){
     if(!excelFile)return false;
     if(excelFile.kind==='google'){
       if(!copy){
@@ -150,13 +150,36 @@
     }
     const bytes=await excel.exportBytes();
     try {
-      const result=await saveExcel(excelFile,bytes,copy);
+      const result=forceOverwrite?await saveExcelForce(excelFile,bytes):await saveExcel(excelFile,bytes,copy);
       if(!result){tell('Đã hủy lưu.');return false}
       if(!copy)await excel.markSaved();
       integrationHub.bridge.emit('workspace:saved',{name:result.name,copy});
       tell((copy?'Đã lưu bản sao ':'Đã lưu file gốc ')+result.name+(result.backup?' · Đã tạo bản sao lưu.':''));
       return true;
+    }catch(e){
+      const msg=String(e?.message||e);
+      if(!copy&&!forceOverwrite){
+        saveErrInfo={message:msg,external:msg.includes('thay đổi bên ngoài')};
+        show(saveErrDialog);
+      }
+      throw e;
     }finally{excel.finishExport?.()}
+  }
+  async function resolveSaveErr(action){
+    saveErrDialog?.close();
+    saveErrInfo=null;
+    if(action==='overwrite')await run(()=>save(false,true));
+    else if(action==='copy')await run(()=>save(true,false));
+    else if(action==='reload'){
+      const old=excelFile;
+      if(!old)return;
+      await run(async()=>{
+        const file=await reopen(old);
+        await loadFile('excel',file);
+        await closeFile(old).catch(()=>{});
+        await rememberDocument(file).catch(()=>{});
+      });
+    }
   }
   async function guard(action){
     const answer=await chooseLeave(action);
@@ -710,6 +733,19 @@
 <dialog bind:this={leave} on:cancel={e=>{e.preventDefault();decide('cancel')}}><h2>Lưu các ô đã sửa?</h2>
   <p><strong>{excelFile?.name||'Bảng Excel'}</strong> có thay đổi. Bạn đang {dirtyChoice?.action||'rời bảng'}.</p>
   <div class="dialog-buttons"><button on:click={()=>decide('cancel')}>Quay lại</button><button on:click={()=>decide('discard')}>Bỏ thay đổi</button><button class="primary" on:click={()=>decide('save')}>Lưu rồi tiếp tục</button></div>
+</dialog>
+<dialog bind:this={saveErrDialog} on:cancel={()=>{saveErrInfo=null}}><h2>Không thể lưu {excelFile?.name||'Excel'}</h2>
+  <p>{saveErrInfo?.message||'Không ghi được tệp Excel.'}</p>
+  <div class="dialog-buttons">
+    <button on:click={()=>resolveSaveErr('close')}>Đóng</button>
+    {#if saveErrInfo?.external}
+      <button on:click={()=>resolveSaveErr('reload')}>Tải lại từ đĩa</button>
+    {/if}
+    <button on:click={()=>resolveSaveErr('copy')}>Lưu bản sao…</button>
+    {#if saveErrInfo?.external}
+      <button class="primary" on:click={()=>resolveSaveErr('overwrite')}>Lưu đè file gốc</button>
+    {/if}
+  </div>
 </dialog>
 <dialog class="preferences" bind:this={prefs} on:close={()=>{recording='';keyIssue=''}}><h2>Phím tắt thao tác nhanh</h2><p class="pref-lead">Chọn phím bên phải rồi nhấn phím hoặc tổ hợp mới để gán.</p>
   {#each Object.entries(labels) as [id,label]}
