@@ -54,7 +54,8 @@
     },
     "resources": {
       "../GIAY_PHEP_FRONTEND.txt": "GIAY_PHEP_FRONTEND.txt",
-      "../HUONG_DAN_SU_DUNG.txt": "HUONG_DAN_SU_DUNG.txt"
+      "../HUONG_DAN_SU_DUNG.txt": "HUONG_DAN_SU_DUNG.txt",
+      "../HUONG_DAN_GOOGLE_SHEET.txt": "HUONG_DAN_GOOGLE_SHEET.txt"
     }
   },
   "mainBinaryName": "doi-chieu-excel-pdf"

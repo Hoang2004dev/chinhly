@@ -1,9 +1,10 @@
-R5.5 (5.4.10) — verification after merging Linux changes into hoang
+R5.5 (5.4.10) — verification after merging dev into hoang
 
-- npm test passed all 145 JavaScript tests on a clean source snapshot.
-- npm run build produced the Vite/Svelte frontend. The build reported existing Svelte accessibility and Vite stream compatibility warnings.
-- cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --no-default-features --lib passed all 17 Rust tests.
+- npm test passed all 166 JavaScript tests on a clean source snapshot.
+- npm run build produced the Vite/Svelte frontend with accessibility, unused prop, and stream compatibility warnings.
+- cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib passed all 26 Rust tests with the desktop backend.
+- The Rust suite with --no-default-features passed all 22 tests.
 - Bash syntax checks passed for the Linux scripts and the Windows Git Bash launcher.
 - The source preflight and SHA-256 manifest verified the merged source tree.
 
-Native installers, live GUI behavior, and PDF memory usage remain unverified in this run.
+Native installers, live GUI behavior, and the connection to a live Google Sheet remain unverified in this run.

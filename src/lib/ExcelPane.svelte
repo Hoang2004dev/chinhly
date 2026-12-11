@@ -11,16 +11,19 @@
   import { DisplayHeights } from './display-heights.js';
   import { rangeTSV } from './clipboard-range.js';
   import { rememberWorkbookSheet, workbookStartSheet } from './restore-files.js';
+  import { GoogleSheetClient } from './gsheet-client.js';
+  import * as gsheetApi from './gsheet-api.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', workbookKey='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
+  let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
   let editingAt=null, input, bar, port, formatBar, dialogs;
@@ -35,15 +38,16 @@
   let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
-  const tabPalette=[['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
-  $: tabReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
+  $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
   $: if(!model||frozen)axisMenu=null;
-  $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
+  $: rowReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
+    info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
-  $: colReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
+  $: colReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
+    info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'';
   const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
@@ -68,14 +72,14 @@
   $: mergeTable=mergeIndex(model?.merges);
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
   $: exactMerged=intersectingMerges.length===1&&intersectingMerges[0].r1===region.r1&&intersectingMerges[0].c1===region.c1&&intersectingMerges[0].r2===region.r2&&intersectingMerges[0].c2===region.c2;
-  $: canMerge=!!model&&!frozen&&!info.readOnly&&!model.protected&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
-  $: canUnmerge=!!model&&!frozen&&!info.readOnly&&!model.protected&&!extras.length&&intersectingMerges.length>0;
+  $: canMerge=!!model&&!frozen&&!info.readOnly&&!info.liveSync&&!model.protected&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
+  $: canUnmerge=!!model&&!frozen&&!info.readOnly&&!info.liveSync&&!model.protected&&!extras.length&&intersectingMerges.length>0;
   $: outline=selectionMode==='cells' && region.r1===region.r2 && region.c1===region.c2
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked});
-  $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
+  $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
   function topAnchor(axis,top){
@@ -143,17 +147,18 @@
   function fire(task){Promise.resolve(task).catch(brief);}
   function serial(fn){const op=tail.then(fn);tail=op.catch(brief);return op;}
   function state(s){if(!s)return;dirty=!!s.dirty;canUndo=!!s.canUndo;canRedo=!!s.canRedo;}
-  function ready(){if(!model||frozen) return false;if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
+  function ready(){if(!model||frozen) return false;if(info.liveSync&&syncState.metadataUncertain){status='Hãy tải lại Google Sheet trước khi sửa nội dung.';return false;}if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
   function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
-  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,zoom,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
+  function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
+    book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
     model=next;sheetId=id;editMode='';editingAt=null;
     if(next.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:next.color}:s)};
     const v=(restore&&views.get(id))||{};
     const inBounds=p=>({r:clamp(p.r,1,next.maxRow),c:clamp(p.c,1,next.maxCol)});
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
-    selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;
+    selectionMode=v.selectionMode||'cells';
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
     rememberWorkbookSheet(workbookKey,id,next.name);
   }
@@ -169,13 +174,67 @@
       const id=workbookStartSheet(data,key);
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
-      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;workbookKey=key;state({});
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;workbookKey=key;
+      syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
+  export async function loadGoogleSheet(url,{onSyncState}={}) {
+    await tail;
+    const candidate=new GoogleSheetClient(gsheetApi,{
+      pollMs:4000,
+      onSyncState:s=>{syncState=s;onSyncState?.(s);},
+      getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
+      onRemoteUpdate:(id,patch)=>{
+        if(id!==sheetId||!model||!patch)return;
+        for(const [k,v] of Object.entries(patch)){
+          if(v){
+            model.cells[k]=v;
+            const p=position(k);
+            if(p){model.maxRow=Math.max(model.maxRow,p.r);model.maxCol=Math.max(model.maxCol,p.c);}
+          }else delete model.cells[k];
+        }
+        model=model;
+      }
+    });
+    frozen=true;
+    try{
+      const data=await candidate.open(url);
+      const id=data.active||data.sheets[0]?.id;
+      if(!id)throw Error('Google Sheet không có tab hiển thị.');
+      const first=await candidate.sheet(id);
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=data.name||'Google Sheet';workbookKey='';
+      syncState=candidate.getSyncState();state({});
+      await setSheet(id,first,false);old?.close();hits=[];
+      if(first.truncated)status='Đã mở '+fileName+' (giới hạn hiển thị 100.000 hàng × 512 cột).';
+      return {spreadsheetId:data.spreadsheetId,name:fileName,url,liveSync:true};
+    }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
+  }
+  export async function retryGoogleSync(){
+    if(!book?.liveSync)return false;
+    await syncDraft();
+    return book.retryFailed();
+  }
+  export async function reloadGoogleSheet(){
+    if(!book?.liveSync||frozen)return false;
+    await syncDraft();
+    frozen=true;
+    try{
+      const result=await serial(async()=>{
+        remember();
+        const reloaded=await book.reload();
+        info=reloaded.info;
+        await setSheet(reloaded.sheet.id,reloaded.sheet,true);
+        hits=[];queryVersion++;
+        return true;
+      });
+      status='Đã tải lại Google Sheet '+fileName;
+      return result;
+    }finally{frozen=false;}
+  }
   export function getSnapshot(){
     return model?{
-      fileName,sheetId,sheetName:model.name,providerKind:book?.kind||'local',
+      fileName,sheetId,sheetName:model.name,providerKind:book?.kind||(book?.liveSync?'gsheet':'local'),
       sheets:info.sheets.map(s=>({id:s.id,name:s.name})),
       cell:{...cell,address:addr(cell.r,cell.c)},
       region:{...region},selectionMode,maxRow:model.maxRow,maxCol:model.maxCol,
@@ -211,7 +270,7 @@
   export async function editOverlayCell(target,value){
     // Never retarget an overlay edit to the current selection or a different sheet.
     await tail;
-    const snapshot={model,sheetId,workbook:book,editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected};
+    const snapshot={model,sheetId,workbook:book,editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)};
     assertOverlayEdit(target,snapshot);
     if(String(value)===target.raw)return;
     // Overlay edits are literal text; escape Excel's formula/apostrophe convention.
@@ -234,8 +293,8 @@
   export function setEditTools(value){fire(syncDraft());tools=!!value;}
   export function scrollByPx(d){if(port)port.scrollTop+=d;}
   export function fitWidth(){setZoomPercent(100);}
-  export function zoomBy(f){if(Number.isFinite(f)&&f>0){zoom=clamp(scale*f,.25,5);}}
-  export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);}}
+  export function zoomBy(f){if(Number.isFinite(f)&&f>0)setZoomPercent(zoom*f*100);}
+  export function setZoomPercent(pct){if(Number.isFinite(pct)&&pct>0){zoom=clamp(pct/100,.25,5);onzoomchange(zoom);}}
   export function resetView(){setZoomPercent(100);if(port){port.scrollTop=0;port.scrollLeft=0;}}
   onDestroy(()=>{book?.close();settle?.(null);cancelAnimationFrame(gridFrame);});
 
@@ -344,6 +403,7 @@
   }
   function applyWrapMode(mode){
     if(!ready())return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     const pts=points(), next=new Map(wrapModes);
     let needFormat=false;
     for(const p of pts){
@@ -357,6 +417,7 @@
   }
   async function applyMerge(mode){
     if(!ready()||extras.length)return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     if(mode==='merge'&&(selectionMode!=='cells'||(region.r1===region.r2&&region.c1===region.c2)||exactMerged))return;
     if(mode==='unmerge'&&!intersectingMerges.length)return;
     const id=sheetId, q={...region};
@@ -377,7 +438,7 @@
       focusGrid();
     }finally{pending--;frozen=false;working=false;}
   }
-  function format(patch){if(!ready())return;fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
+  function format(patch){if(!ready())return;if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
   async function history(redo){
     if(frozen||!book)return;await syncDraft();return serial(async()=>{
       remember();state(await (redo?book.redo():book.undo()));info=await book.info();
@@ -445,6 +506,7 @@
   }
   function beginResize(e,handle){
     if(!ready())return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     e.preventDefault();e.stopPropagation();if(editMode)fire(syncDraft());focusGrid();
     const kind=handle.dataset.kind,n=Number(handle.dataset.index),axis=kind==='rows'?ys:xs;
     const indices=selectionMode=== (kind==='rows'?'rows':'columns') && (kind==='rows'?n>=region.r1&&n<=region.r2:n>=region.c1&&n<=region.c2)
@@ -625,27 +687,29 @@
     if(previous<0)return;
     const oldName=info.sheets[previous].name;
     tabError='';working=true;pending++;frozen=true;
+    let sheetActionApplied=false;
     try{
       await syncDraft();
       await serial(async()=>{
-        remember();state(await book.sheetAction(id,action,value));info=await book.info();
+        remember();state(await book.sheetAction(id,action,value));sheetActionApplied=true;info=await book.info();
         const active=keepSelection?sheetId:action==='clone'?info.active:action==='delete'?
           (sheetId!==id?sheetId:info.sheets[Math.min(previous,info.sheets.length-1)].id):id;
-        await setSheet(active);hits=[];queryVersion++;
+        await setSheet(info.liveSync && action!=='clone' && action!=='delete' ? sheetId : active);hits=[];queryVersion++;
       });
-      status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
+      status={rename:'Đã đổi tên sheet thành '+value,clone:'Đã tạo bản sao '+model.name,
         delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
       if(dialogs?.isLookupOpen())closeLookup();else if(focus)focusGrid();
       return true;
     }catch(e){
-      tabError=e?.message||String(e);status=tabError;
+      tabError=info.liveSync&&sheetActionApplied?'Đã thực hiện thao tác sheet, nhưng không tải lại được dữ liệu. Hãy tải lại Google Sheet để kiểm tra.':e?.message||String(e);status=tabError;
       if(!dialogs?.isLookupOpen()){moreFor=id;tabForm='';modal='tab';await dialogs?.showLookup(false);}
       return false;
     }finally{working=false;pending--;frozen=false;}
   }
   async function fitRowHeights(){
     if(!ready())return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     const target = new Set(points().map(p=>p.r)), sizes={};
     const ctx = document.createElement('canvas').getContext('2d');
     if(!ctx)throw Error('Không đọc được kích thước chữ trên thiết bị này.');
@@ -676,7 +740,9 @@
     if(Object.keys(sizes).length)await serial(async()=>{state(await book.layout(sheetId,{rows:sizes}));model=await book.sheet(sheetId);});
   }
   async function resizeDim(kind){
-    if(!ready())return;const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??80));
+    if(!ready())return;
+    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
+    const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??80));
     if(!Number.isFinite(n)||n<=0)return;
     const vals={};for(const p of points())vals[kind==='rows'?p.r:p.c]=n;
     await serial(async()=>{state(await book.layout(sheetId,{[kind]:vals}));model=await book.sheet(sheetId);});
@@ -762,6 +828,7 @@
     <ExcelFormatBar
       bind:this={formatBar}
       disabled={!model||frozen}
+      liveSync={!!info.liveSync}
       selectedStyle={selected.style||{}}
       bind:fontChoice
       bind:fontSize
@@ -789,7 +856,7 @@
     <div class="formula">
       <output>{model?addr(cell.r,cell.c):'—'}</output>
       <input aria-label="Nội dung ô đang chọn" bind:this={bar} value={draft}
-        disabled={!model||frozen||model.protected||info.readOnly}
+        disabled={!model||frozen||model.protected||info.readOnly||(info.liveSync&&syncState.metadataUncertain)}
         on:focus={()=>startEdit(undefined,'bar')} on:input={e=>draft=e.currentTarget.value}
         on:keydown={editorKey} on:blur={()=>{if(editMode==='bar')fire(commitEdit());}}>
     </div>
@@ -879,7 +946,6 @@
   bind:tabValue
   {tabError}
   {tabReason}
-  {tabPalette}
   {askLabel}
   {askKind}
   bind:askValue

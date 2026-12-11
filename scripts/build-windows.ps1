@@ -69,6 +69,7 @@ try {
     Copy-Item -LiteralPath $bin -Destination (Join-Path $portable 'DoiChieuExcelPDF.exe')
     Copy-Item -LiteralPath (Join-Path $root 'GIAY_PHEP_FRONTEND.txt') -Destination $portable
     Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_SU_DUNG.txt') -Destination $portable
+    Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_GOOGLE_SHEET.txt') -Destination $portable
     foreach ($item in $setup) { Copy-Item -LiteralPath $item.FullName -Destination $stage }
     Copy-Item -LiteralPath (Join-Path $root 'CAI_DAT_WIN.sh') -Destination $stage
     Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip')

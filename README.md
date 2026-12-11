@@ -1,6 +1,6 @@
 # Đối chiếu Excel PDF — R5.5 (5.4.10)
 
-Ứng dụng desktop Windows 10/11 x64 và bản chuyển đổi Linux Mint/Ubuntu, Tauri 2 + Rust + Svelte + PDF.js. Tài liệu được xử lý trên máy, không tài khoản, không API key, không máy chủ web khi chạy bản phát hành.
+Ứng dụng desktop cho Windows 10/11 x64 và Linux Mint/Ubuntu, dùng Tauri 2 + Rust + Svelte + PDF.js. Excel và PDF cục bộ được xử lý trên máy. Chế độ Google Sheets kết nối qua Google Sheets API bằng service account.
 
 ## Linux Mint / Ubuntu (ưu tiên Mint 22.x, x86_64)
 
@@ -67,11 +67,13 @@ Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, 
 - `*-setup.exe`: bộ cài NSIS (nếu chọn đóng gói bộ cài).
 - `SHA256SUMS.txt`: kiểm tra tính toàn vẹn bản phát hành.
 
-Máy người dùng không cần Node.js, Rust, Visual Studio hay Internet. EXE chưa ký chứng thư thương mại có thể gặp cảnh báo SmartScreen; kiểm tra nguồn file, không tắt bảo vệ Windows toàn hệ thống.
+Máy người dùng không cần Node.js, Rust hay Visual Studio; kết nối Google Sheets cần Internet. EXE chưa ký chứng thư thương mại có thể gặp cảnh báo SmartScreen; kiểm tra nguồn file, không tắt bảo vệ Windows toàn hệ thống.
 
 ## Sử dụng
 
-Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; tài liệu được mở thành công gần nhất được thử mở lại khi khởi động (không khôi phục các sửa đổi chưa lưu).
+Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF. Khung còn lại tự mở rộng và tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Nút Hiện khôi phục tài liệu đang mở. Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Bố cục được ghi nhớ trên máy. Khi khởi động, ứng dụng thử mở lại Excel và PDF cục bộ đã mở thành công lần gần nhất.
+
+Chọn **Mở Google Sheet…** để mở bảng tính từ đường link và đồng bộ hai chiều. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ bảng tính với email của service account có quyền chỉnh sửa. Xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết cách thiết lập. Giữ khóa JSON trên máy sử dụng ứng dụng và loại khóa khỏi Git và bộ cài.
 
 Chữ nổi bám trang hoặc cố định màn hình; có thể chỉnh màu, độ trắng nền, cỡ chữ, kéo từng ô/cả hàng và khóa vị trí. Tọa độ tương đối theo cột được lưu dùng chung, không chỉnh PDF. Khi ẩn Excel, vẫn có thể chuyển sheet, sửa chữ nổi và lưu. Ctrl+S lưu Excel gốc qua Rust, kiểm tra dữ liệu nguồn, tạo bản sao lưu; Ctrl+Shift+S lưu bản sao, không đổi nguồn đang mở. Không có tự lưu phiên chưa lưu khi ứng dụng bị tắt đột ngột.
 
