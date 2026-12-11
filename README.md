@@ -1,6 +1,33 @@
 # Đối chiếu Excel PDF — R5.5 (5.4.10)
 
-Ứng dụng Windows 10/11 x64, Tauri 2 + Rust + Svelte + PDF.js. Tài liệu được xử lý trên máy, không tài khoản, không API key, không máy chủ web khi chạy bản phát hành.
+Ứng dụng desktop Windows 10/11 x64 và bản chuyển đổi Linux Mint/Ubuntu, Tauri 2 + Rust + Svelte + PDF.js. Tài liệu được xử lý trên máy, không tài khoản, không API key, không máy chủ web khi chạy bản phát hành.
+
+## Linux Mint / Ubuntu (ưu tiên Mint 22.x, x86_64)
+
+Bản Linux dùng WebKitGTK 4.1, không dùng WebView2. Không cần Python. Node.js >= 22.13 (khuyên dùng 24 LTS) và Rust stable chỉ cần trên máy phát triển. Giữ nguyên Node/Cargo lockfile; lần đầu cần Internet.
+
+Nếu chưa có Node.js, cài NVM theo https://github.com/nvm-sh/nvm, mở lại Terminal, chạy `nvm install 24` và `nvm alias default 24`.
+
+Trong thư mục chứa mã nguồn, chạy từng lệnh:
+
+```bash
+bash CAI_DAT_LINUX.sh
+bash CHAY_DEV.sh
+```
+
+Lệnh cài đặt dùng sudo cho apt; Rust (nếu thiếu) được cài cho tài khoản hiện tại. Không chạy ứng dụng hoặc build bằng sudo. Dev script dùng lại npm dependencies nếu lockfile và phiên bản Node/npm không đổi. Không dùng máy chủ Vite trực tiếp để thao tác tệp vì app cần backend Rust.
+
+Đóng gói bản dùng hằng ngày (khuyến nghị DEB):
+
+```bash
+bash DONG_GOI_APP.sh
+```
+
+Tùy chọn `bash DONG_GOI_APP.sh --appimage` hoặc `bash DONG_GOI_APP.sh --all` để tạo AppImage hoặc cả hai. Script chạy test JS, Rust trước khi build, lưu log vào `build-logs/`, giữ cache build và chỉ xuất bản vào `RELEASE/Linux_<arch>_<timestamp>/` khi thành công. Gói có SHA256SUMS.txt. Cài DEB bằng mở file với GDebi/Software Manager hoặc `sudo apt install ./ten-goi.deb` trong thư mục chứa gói. Sau đó mở Doi Chieu Excel PDF từ Menu. AppImage có thể cần FUSE hoặc dùng `--appimage-extract-and-run` nếu hỗ trợ; không phải mọi distro đều tương thích cùng một AppImage.
+
+Nếu hộp thoại chọn file không mở: kiểm tra `xdg-desktop-portal` và `xdg-desktop-portal-gtk`, đăng xuất rồi đăng nhập lại. Nếu cửa sổ trắng/nhấp nháy do driver đồ họa, thử `WEBKIT_DISABLE_DMABUF_RENDERER=1 bash CHAY_DEV.sh` (không đặt mặc định vì có thể giảm hiệu năng). Nếu Alt+phím bị Cinnamon giữ lại, đổi phím trong app sang F7/F8 hoặc điều chỉnh phím tắt hệ thống. Đóng Excel/LibreOffice trước khi lưu; app nhận diện cả hai loại file khóa và giữ cơ chế sao lưu cũ. Test trước trên bản sao trong MAU_THU.
+
+Tình trạng: đã chỉnh cấu hình và kiểm thử phần JS không cần dependency; chưa xác nhận chạy GUI hoặc build native Linux trong môi trường kiểm tra. Xem TEST_REPORT.txt. Có workflow GitHub Actions Linux riêng để kiểm thử build trên Ubuntu 24.04.
 
 ## Đóng gói trên Windows
 
@@ -25,7 +52,7 @@ Máy người dùng không cần Node.js, Rust, Visual Studio hay Internet. EXE 
 
 ## Sử dụng
 
-Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; không tự mở lại tài liệu khi khởi động.
+Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; tài liệu được mở thành công gần nhất được thử mở lại khi khởi động (không khôi phục các sửa đổi chưa lưu).
 
 Chữ nổi bám trang hoặc cố định màn hình; có thể chỉnh màu, độ trắng nền, cỡ chữ, kéo từng ô/cả hàng và khóa vị trí. Tọa độ tương đối theo cột được lưu dùng chung, không chỉnh PDF. Khi ẩn Excel, vẫn có thể chuyển sheet, sửa chữ nổi và lưu. Ctrl+S lưu Excel gốc qua Rust, kiểm tra dữ liệu nguồn, tạo bản sao lưu; Ctrl+Shift+S lưu bản sao, không đổi nguồn đang mở. Không có tự lưu phiên chưa lưu khi ứng dụng bị tắt đột ngột.
 

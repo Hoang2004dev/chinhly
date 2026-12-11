@@ -1,10 +1,9 @@
-R5.5 (5.4.10) — Verification
+R5.5 (5.4.10) — Linux Mint adaptation, verification
 
-PASS: 53/53 Node tests that do not depend on downloaded npm packages.
-PASS: All source JavaScript modules and embedded Svelte script blocks parse as JavaScript.
-PASS: 36/36 Chromium CSS geometry simulations (3 viewport sizes, 3 split ratios, both pane orders, hide either pane): full-width visible pane; hidden dimensions and scroll retained; sheet-picker modal accessible; restore layout unchanged. This tests layout CSS, not the compiled app.
-PASS: Relative import and source package integrity checks.
-
-NOT RUN: Tests requiring jszip/sax and other npm dependencies, full Svelte compilation, Rust Windows build and runtime integration. npm ci --offline failed with ENOTCACHED; the dependency cache is incomplete. Run DONG_GOI_APP.bat on Windows to perform the full tests/build before distribution.
-
-Desktop-only release; no browser session auto-recovery. No user data or generated build directories included.
+PASS: 80/80 dependency-free Node tests (including new Linux package checks).
+PASS: Bash syntax for all four Linux shell scripts.
+PASS: Required files, case-sensitive relative imports, package SHA256 verification.
+NOT RUN: 6 dependency-requiring Node test files (jszip/sax and dependencies unavailable; npm ci --offline ENOTCACHED; online attempt timed out).
+NOT RUN: Svelte/Vite build, Cargo tests, Rust/Tauri native build, DEB/AppImage generation or actual GUI interaction. Rust and WebKitGTK development libraries are unavailable in the verification environment.
+The existing frontend PDF rendering/cache and Excel features are preserved; there is no measured Linux performance comparison.
+Run CAI_DAT_LINUX.sh then CHAY_DEV.sh on Linux Mint, using copies of the MAU_THU fixtures. Run DONG_GOI_APP.sh to execute the full test/build pipeline before distribution. The new LibreOffice lock regression is included in Rust tests but not executed here.

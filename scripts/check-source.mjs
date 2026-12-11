@@ -11,7 +11,7 @@ function exactFile(file){
   let here=root;
   try{for(const part of rel.split(path.sep)){if(!readdirSync(here).includes(part))return false;here=path.join(here,part)}return statSync(here).isFile();}catch{return false}
 }
-const required=['package.json','package-lock.json','index.html','vite.config.js','src/main.js','src/App.svelte','src/lib/ExcelPane.svelte','src/lib/PdfPane.svelte','src/lib/text-overlay.js','src/lib/pane-layout.js','tests/pane-layout.test.mjs','src/lib/PageOverlay.svelte','tests/text-overlay.test.mjs','tests/overlay-layout.test.mjs','tests/overlay-background.test.mjs','tests/overlay-lock.test.mjs','scripts/pdf-assets.mjs','src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/tauri.conf.json','src-tauri/src/desktop.rs','src-tauri/src/workbook_io.rs','src-tauri/capabilities/main.json','scripts/build-windows.ps1','SHA256SUMS.txt'];
+const required=['package.json','package-lock.json','index.html','vite.config.js','src/main.js','src/App.svelte','src/lib/ExcelPane.svelte','src/lib/PdfPane.svelte','src/lib/text-overlay.js','src/lib/pane-layout.js','tests/pane-layout.test.mjs','src/lib/PageOverlay.svelte','tests/text-overlay.test.mjs','tests/overlay-layout.test.mjs','tests/overlay-background.test.mjs','tests/overlay-lock.test.mjs','scripts/pdf-assets.mjs','src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/tauri.conf.json','src-tauri/src/desktop.rs','src-tauri/src/workbook_io.rs','src-tauri/capabilities/main.json','scripts/build-windows.ps1','scripts/linux-common.sh','src-tauri/tauri.linux.conf.json','SHA256SUMS.txt'];
 for(const rel of required)if(!exactFile(path.join(root,rel)))errors.push('Missing source: '+rel);
 function walk(dir){
   for(const e of readdirSync(dir,{withFileTypes:true})){

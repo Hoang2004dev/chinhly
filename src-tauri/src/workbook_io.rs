@@ -59,14 +59,22 @@ fn label(path: &Path) -> String {
         .unwrap_or_default()
 }
 fn excel_owner(path: &Path) -> Res<()> {
-    if path.with_file_name(format!("~${}", label(path))).exists() {
-        Err(format!(
-            "Excel đang giữ file {}. Đóng file trong Excel rồi lưu lại.",
-            label(path)
-        ))
-    } else {
-        Ok(())
+    // Office and LibreOffice use different owner-file conventions.
+    let name = path.file_name().ok_or("Tên file trống.")?;
+    for (prefix, suffix) in [("~$", ""), (".~lock.", "#")] {
+        let mut owner = std::ffi::OsString::from(prefix);
+        owner.push(name);
+        owner.push(suffix);
+        match fs::symlink_metadata(path.with_file_name(owner)) {
+            Ok(_) => return Err(format!(
+                "Excel hoặc LibreOffice đang giữ file {}. Đóng file trong ứng dụng đó rồi lưu lại.",
+                label(path)
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(err(e)),
+        }
     }
+    Ok(())
 }
 fn local_dir(path: &Path) -> Res<()> {
     match fs::create_dir(path) {

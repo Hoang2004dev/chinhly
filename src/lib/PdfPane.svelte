@@ -3,7 +3,8 @@
   import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
   import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
   import {readRange} from './files.js';
-  import {RenderCache,renderPlan,pageKey} from './pdf-cache.js';
+  import {RenderCache,pageKey} from './pdf-cache.js';
+  import {turboSettings,turboPlan,rasterScale,readPdfBytes} from './pdf-turbo.js';
   import {layoutPages, pageAt, wheelAmount, capturePageAnchor, restorePageAnchor} from './pdf-view.js';
   import {overlaySurfaceHeight,defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
@@ -27,7 +28,15 @@
   let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
   let rotation=0, zoom='fit', loading=false, issue='', pageInput='1', pageTyping=false;
   let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='';
-  const cache=new RenderCache(renderPage);
+  const speed=turboSettings(navigator.deviceMemory);
+  let renderedSinceCleanup=0;
+  const releaseCanvas=canvas=>{canvas.width=0;canvas.height=0;};
+  const cache=new RenderCache(renderPage,{limit:speed.cacheBytes,workers:speed.workers,maxEntries:speed.maxPages,dispose:releaseCanvas,onIdle:async()=>{
+    const doc=pdf;
+    if(!doc||(paneActive&&renderedSinceCleanup<24))return;
+    renderedSinceCleanup=0;
+    await doc.cleanup();
+  }});
   const pendingSizes=new Map();
   $: layout=layoutPages(pdf?.numPages||0, measured, first, viewWidth||600, zoom, rotation);
   $: currentPage=layout.pages.length ? pageAt(layout.pages,top+(overlayOn?12:Math.min(24,viewHeight/3)))+1 : 0;
@@ -38,20 +47,14 @@
     const pinned=target&&pages[target.page-1];
     return pinned&&!shown.some(p=>p.n===pinned.n)?[...shown,pinned].sort((a,b)=>a.n-b.n):shown;
   }
-  $: if(paneActive)planPages(pdf,layout.pages,top,viewHeight,rotation,direction);
-  function planPages(doc,pages,y,h,angle,dir){
+  $: if(paneActive)planPages(pdf,layout.pages,top,viewHeight,rotation,direction,editTarget);
+  else {lastPlan='';cache.clear();}
+  function planPages(doc,pages,y,h,angle,dir,target){
     if(!doc||!pages.length)return;
     const start=pageAt(pages,y),end=pageAt(pages,y+h);
-    const candidates=renderPlan(pages,start,end,dir,10,4);
-    // The adjacent DOM nodes must remain requested even when direction changes.
-    const pinned=pages.slice(Math.max(0,start-1),end+2).map(p=>pageKey(p,angle));
-    const pinnedSet=new Set(pinned),plan=[];let estimated=0;
-    for(const p of candidates){
-      const key=pageKey(p,angle),d=Math.min(window.devicePixelRatio||1,1.5,4096/Math.max(p.width,p.height),Math.sqrt(3_500_000/(p.width*p.height)));
-      const bytes=Math.ceil(p.width*d)*Math.ceil(p.height*d)*4;
-      if(pinnedSet.has(key)||estimated+bytes<=cache.limit*.88){plan.push({key,args:{doc,...p,rotation:angle}});estimated+=bytes;}
-    }
-    const signature=plan.map(x=>x.key).join('|')+';'+pinned.join('|');
+    const {items,pinned}=turboPlan(pages,start,end,dir,angle,speed,window.devicePixelRatio||1,target?.page);
+    const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle}}));
+    const signature=plan.map(x=>x.key+(x.urgent?'!':'')).join('|')+';'+pinned.join('|');
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
   }
@@ -67,31 +70,36 @@
     rangeFailure.catch(()=>{});
     try {
       if (!file.size) throw new Error('PDF trống.');
-      const chunk=1024*1024;
+      const chunk=speed.chunk;
       const assets=new URL('./pdf-assets/', document.baseURI).href;
       const options={isEvalSupported:false,cMapUrl:assets+'cmaps/',cMapPacked:true,wasmUrl:assets+'wasm/',standardFontDataUrl:assets+'standard_fonts/',iccUrl:assets+'iccs/'};
-      const head=await readRange(file.id,0,Math.min(chunk,file.size));
-      transport=new pdfjs.PDFDataRangeTransport(file.size,head,true,file.name);
-      transport.abort=()=>{alive=false};
-      transport.requestDataRange=(begin,end)=>{
-        (async()=>{
-          // PDF.js can collapse many chunk requests into one. The native bridge bounds each read.
-          const blocks=[];
-          for(let start=begin;alive&&start<end;start+=4*1024*1024){
-            blocks.push(await readRange(file.id,start,Math.min(end,start+4*1024*1024)));
-          }
-          if(!alive)return;
-          let data=blocks[0];
-          if(blocks.length>1){data=new Uint8Array(end-begin);let offset=0;for(const b of blocks){data.set(b,offset);offset+=b.length}}
-          transport.onDataRange(begin,data);
-        })().catch(e=>{if(!alive)return;rejectRange(e);if(docTask===task){issue='Không đọc được PDF: '+String(e);onmessage(issue)}task?.destroy().catch(()=>{})});
-      };
-      task=pdfjs.getDocument({...options,range:transport,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
+      const read=(start,end)=>readRange(file.id,start,end);
+      const readBytes=(start,end,check)=>readPdfBytes(read,start,end,{alive:check});
+      if(file.size<=speed.fullReadBytes){
+        // Small files: one contiguous buffer transferred to the PDF worker.
+        const data=await readBytes(0,file.size,()=>token===serial);
+        task=pdfjs.getDocument({...options,data});
+      }else{
+        // Fetch larger files on demand instead of warming the entire PDF.
+        const head=await readBytes(0,Math.min(chunk,file.size),()=>token===serial);
+        transport=new pdfjs.PDFDataRangeTransport(file.size,head,true,file.name);
+        transport.abort=()=>{alive=false};
+        transport.requestDataRange=(begin,end)=>{
+          readBytes(begin,end,()=>alive).then(data=>{
+            if(alive)transport.onDataRange(begin,data);
+          }).catch(e=>{
+            if(!alive)return;alive=false;rejectRange(e);
+            if(docTask===task){issue='Không đọc được PDF: '+String(e);onmessage(issue)}
+            task?.destroy().catch(()=>{});
+          });
+        };
+        task=pdfjs.getDocument({...options,range:transport,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
+      }
       const next=await Promise.race([task.promise,rangeFailure]);
       const firstPage=await Promise.race([next.getPage(1),rangeFailure]);
       if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
       const v=firstPage.getViewport({scale:1});
-      const previous=docTask;cache.clear();lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
+      const previous=docTask;cache.clear();renderedSinceCleanup=0;lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
       first={width:v.width,height:v.height};measured=new Map([[1,first]]);
       title=file.name;pdf=next;docTask=task;rotation=0;zoom='fit';top=0;lastTop=0;direction=1;
       await tick();host.scrollTop=0;host.scrollLeft=0;
@@ -105,6 +113,9 @@
 
   function noteSize(doc,n,size){
     if(pdf!==doc||measured.has(n)||pendingSizes.has(n))return;
+    // Uniform scan pages already have exactly the correct layout. Avoid a full
+    // layout rebuild and scroll adjustment for every prefetched page.
+    if(size.width===first.width&&size.height===first.height){measured.set(n,size);return;}
     pendingSizes.set(n,size);
     if(sizeFrame)return;
     sizeFrame=requestAnimationFrame(async()=>{
@@ -122,37 +133,44 @@
 
   async function renderPage(a,signal){
     const page=await a.doc.getPage(a.n);
-    if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
-    const raw=page.getViewport({scale:1});
-    noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
-    const angle=(page.rotate+a.rotation)%360;
-    const original=page.getViewport({scale:1,rotation:angle});
-    const width=Math.max(1,Math.round(a.width));
-    const height=width*original.height/original.width;
-    const cssScale=width/original.width;
-    // Bound rendering resolution (not PDF source quality); zoom still gives more detail.
-    const device=Math.min(window.devicePixelRatio||1,1.5,4096/Math.max(width,height),Math.sqrt(3_500_000/(width*height)));
-    const v=page.getViewport({scale:Math.max(0.01,cssScale*device),rotation:angle});
-    const canvas=document.createElement('canvas');canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height);
-    canvas.style.cssText='width:100%;height:100%;display:block';
-    const render=page.render({canvas,viewport:v});
-    const cancel=()=>render.cancel();signal.addEventListener('abort',cancel,{once:true});
-    try{await render.promise;return canvas;}finally{signal.removeEventListener('abort',cancel);}
+    let canvas,render,cancel;
+    try{
+      if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
+      const raw=page.getViewport({scale:1});
+      noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
+      const angle=(page.rotate+a.rotation)%360;
+      const original=page.getViewport({scale:1,rotation:angle});
+      const width=Math.max(1,Math.round(a.width));
+      const height=width*original.height/original.width;
+      const device=rasterScale(width,height,window.devicePixelRatio||1);
+      const v=page.getViewport({scale:Math.max(0.01,width/original.width*device),rotation:angle});
+      canvas=document.createElement('canvas');canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height);
+      canvas.style.cssText='width:100%;height:100%;display:block';
+      render=page.render({canvas,viewport:v});
+      cancel=()=>render.cancel();signal.addEventListener('abort',cancel,{once:true});
+      await render.promise;
+      if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
+      if(pdf===a.doc)renderedSinceCleanup++;
+      return canvas;
+    }catch(e){if(canvas)releaseCanvas(canvas);throw e;}
+    finally{if(cancel)signal.removeEventListener('abort',cancel);page.cleanup();}
   }
   function paint(node,args){
-    let version=0,prevKey='',lastDoc=null;
+    let version=0,prevKey='',lastDoc=null,lastActive=false,release=null;
+    function detach(){node.replaceChildren();release?.();release=null;}
     async function apply(a){
       const key=pageKey(a,a.rotation);
-      if(lastDoc===a.doc&&prevKey===key)return;
-      if(lastDoc!==a.doc)node.replaceChildren();
-      prevKey=key;lastDoc=a.doc;const id=++version;
-      if(!a.doc)return;
-      const cached=cache.get(key);
-      if(cached){node.replaceChildren(cached);return;}
-      try{const canvas=await cache.request(key,a,0);if(id===version)node.replaceChildren(canvas);}
-      catch(e){if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){node.textContent='Trang '+a.n+' · '+String(e?.message||e);}}
+      if(lastDoc===a.doc&&prevKey===key&&lastActive===a.active)return;
+      const id=++version;detach();prevKey=key;lastDoc=a.doc;lastActive=a.active;
+      if(!a.doc||!a.active)return;
+      // Keep mounted canvases alive through plan changes, zoom and scroll.
+      release=cache.hold(key);
+      try{
+        const canvas=cache.get(key)||await cache.request(key,a,0);
+        if(id===version)node.replaceChildren(canvas);
+      }catch(e){if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){node.textContent='Trang '+a.n+' · '+String(e?.message||e);}}
     }
-    apply(args);return {update:apply,destroy(){version++;node.replaceChildren();}};
+    apply(args);return {update:apply,destroy(){version++;detach();}};
   }
   function resize(node){
     const ro=new ResizeObserver(async()=>{
@@ -264,7 +282,7 @@
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
           <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
-            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation}}></div>
+            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
               <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>

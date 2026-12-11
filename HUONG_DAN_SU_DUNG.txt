@@ -1,7 +1,8 @@
 ĐỐI CHIẾU EXCEL PDF — R5.5 DESKTOP (5.4.10)
 
-Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
-Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
+Windows 10/11 x64: mở DoiChieuExcelPDF.exe hoặc cài setup; portable cần WebView2.
+Linux Mint/Ubuntu: cài gói DEB hoặc mở AppImage đã build; xem README.md.
+Không cần tài khoản hay API key.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
    App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
