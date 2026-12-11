@@ -52,7 +52,7 @@ npm run tauri -- build --target "$target" --bundles dmg -- --locked
 set -- "$bundle/"*.dmg
 [[ $# -eq 1 && -f $1 ]] || fail 'Không tìm thấy đúng một gói DMG mới.'
 dmg=$1
-xcrun lipo -verify_arch "$arch" "$release/doi-chieu-excel-pdf"
+xcrun lipo "$release/doi-chieu-excel-pdf" -verify_arch "$arch"
 hdiutil verify "$dmg"
 
 stage=$(mktemp -d "$root/RELEASE/.building-macos-XXXXXXXX")
