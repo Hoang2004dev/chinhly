@@ -1,9 +1,9 @@
-R5.5 (5.4.10) — Linux Mint adaptation, verification
+R5.5 (5.4.10) — verification after merging Linux changes into hoang
 
-PASS: 80/80 dependency-free Node tests (including new Linux package checks).
-PASS: Bash syntax for all four Linux shell scripts.
-PASS: Required files, case-sensitive relative imports, package SHA256 verification.
-NOT RUN: 6 dependency-requiring Node test files (jszip/sax and dependencies unavailable; npm ci --offline ENOTCACHED; online attempt timed out).
-NOT RUN: Svelte/Vite build, Cargo tests, Rust/Tauri native build, DEB/AppImage generation or actual GUI interaction. Rust and WebKitGTK development libraries are unavailable in the verification environment.
-The existing frontend PDF rendering/cache and Excel features are preserved; there is no measured Linux performance comparison.
-Run CAI_DAT_LINUX.sh then CHAY_DEV.sh on Linux Mint, using copies of the MAU_THU fixtures. Run DONG_GOI_APP.sh to execute the full test/build pipeline before distribution. The new LibreOffice lock regression is included in Rust tests but not executed here.
+- npm test passed all 145 JavaScript tests on a clean source snapshot.
+- npm run build produced the Vite/Svelte frontend. The build reported existing Svelte accessibility and Vite stream compatibility warnings.
+- cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --no-default-features --lib passed all 17 Rust tests.
+- Bash syntax checks passed for the Linux scripts and the Windows Git Bash launcher.
+- The source preflight and SHA-256 manifest verified the merged source tree.
+
+Native installers, live GUI behavior, and PDF memory usage remain unverified in this run.

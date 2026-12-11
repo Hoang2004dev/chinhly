@@ -40,3 +40,20 @@ export function restorePageAnchor(pages,anchor,probe=12){
   const p=anchor&&pages[anchor.page-1];
   return p?Math.max(0,p.y+anchor.fraction*p.height-probe):null;
 }
+
+export function normalizePagePosition(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null;
+}
+
+export function pageStopTop(page, position, probe) {
+  if (!page) return 0;
+  if (position === null) return Math.max(0, page.y - Math.min(12, probe));
+  const offset = Math.min(page.height * position, page.height - 1);
+  return Math.max(0, page.y + offset - probe);
+}
+
+// Leave enough space to align the final page even when it is shorter than the viewport.
+export function pdfSurfaceHeight(layout, viewHeight, position, probe) {
+  const last = layout.pages.at(-1);
+  return last ? Math.max(layout.height, pageStopTop(last, position, probe) + viewHeight) : layout.height;
+}

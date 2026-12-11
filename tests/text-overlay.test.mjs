@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,assertOverlayEdit,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
-import {layoutPages,pageAt} from '../src/lib/pdf-view.js';
+import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayCells,assertOverlayEdit} from '../src/lib/text-overlay.js';
 function fixture(){const model={name:'188-713',maxRow:7,maxCol:8,cells:{H5:{text:'1,Giấy khai sinh,4',raw:'1,Giấy khai sinh,4'},H7:{text:'1,5,TLKS',raw:'1,5,TLKS'},D5:{text:'Trích yếu',raw:'Trích yếu'}},merges:[]};return {model,workbook:{},sheetId:'s1',editable:true};}
 const at=(s,page,settings=defaultOverlay,total=3)=>overlayTarget(s,{page,total},settings);
 test('exact page to row, empty row stays empty, preserves mixed codes',()=>{const s=fixture();assert.equal(at(s,1).text,'1,Giấy khai sinh,4');assert.equal(at(s,1).address,'H5');assert.equal(at(s,2).text,'');assert.equal(at(s,2).address,'H6');assert.equal(at(s,3).text,'1,5,TLKS');assert.equal(at(s,3).address,'H7');});
@@ -32,7 +31,21 @@ test('negative and zero first rows persist and delay the first Excel row',()=>{
     assert.equal(first.warning,'');
   }
 });
-test('last short page can scroll to top without moving the mapping',()=>{const l=layoutPages(3,new Map(),{width:800,height:100},500,'fit',0);const h=700;assert.equal(overlaySurfaceHeight(l,h,false),l.height);const max=overlaySurfaceHeight(l,h,true)-h;assert.ok(max>=l.pages[2].y-12);assert.equal(pageAt(l.pages,max+24)+1,3);});
-
 test('overlay color defaults to red for new and legacy preferences and rejects invalid colors',()=>{assert.equal(defaultOverlay.color,'#ff0000');assert.equal(normalizeOverlay({size:42}).color,'#ff0000');for(const color of [null,123,'red','#fff','#12345678','url(test)',''])assert.equal(normalizeOverlay({color}).color,'#ff0000');});
 test('custom overlay color persists through settings JSON and never changes the workbook or mapping',()=>{const s=fixture(),before=JSON.stringify(s.model);const prefs=normalizeOverlay({color:'#00ABCC',size:45});assert.equal(prefs.color,'#00abcc');const restored=normalizeOverlay(JSON.parse(JSON.stringify(prefs)));assert.deepEqual(restored,prefs);assert.deepEqual(at(s,1,prefs),at(s,1));assert.equal(JSON.stringify(s.model),before);assert.equal(normalizeOverlay({...prefs,...defaultOverlay}).color,'#ff0000');});
+test('multi-select columns render and filter only selected columns such as BCDF',()=>{
+  const s=fixture();
+  s.model.cells.B5={text:'Cot B',raw:'Cot B'};
+  s.model.cells.C5={text:'Cot C',raw:'Cot C'};
+  s.model.cells.D5={text:'Trích yếu',raw:'Trích yếu'};
+  s.model.cells.F5={text:'Cot F',raw:'Cot F'};
+  const prefs=normalizeOverlay({column:-2,columns:[6,2,4,3,2,999,-1]});
+  assert.deepEqual(prefs.columns,[2,3,4,6]);
+  const cells=overlayCells(s,{page:1,total:3},prefs);
+  assert.deepEqual(cells.map(c=>c.address),['B5','C5','D5','F5']);
+  assert.equal(cells.every(c=>c.editable),true);
+  assert.equal(at(s,1,prefs).ready,true);
+  assert.equal(at(s,1,prefs).address,'B5, C5, D5, F5');
+  assert.equal(at(s,1,{column:-2,columns:[]}).ready,false);
+  assert.equal(at(s,1,{column:-2,columns:[4]}).editable,true);
+});

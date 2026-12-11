@@ -11,7 +11,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:webkit2gtk"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
@@ -30,6 +30,9 @@ quick-xml = "0.38"
 roxmltree = "0.20"
 fs2 = "0.4"
 same-file = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2", optional = true, features = ["v2_28"] }
 
 
 [profile.release]

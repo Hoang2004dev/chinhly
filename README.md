@@ -27,7 +27,24 @@ Tùy chọn `bash DONG_GOI_APP.sh --appimage` hoặc `bash DONG_GOI_APP.sh --all
 
 Nếu hộp thoại chọn file không mở: kiểm tra `xdg-desktop-portal` và `xdg-desktop-portal-gtk`, đăng xuất rồi đăng nhập lại. Nếu cửa sổ trắng/nhấp nháy do driver đồ họa, thử `WEBKIT_DISABLE_DMABUF_RENDERER=1 bash CHAY_DEV.sh` (không đặt mặc định vì có thể giảm hiệu năng). Nếu Alt+phím bị Cinnamon giữ lại, đổi phím trong app sang F7/F8 hoặc điều chỉnh phím tắt hệ thống. Đóng Excel/LibreOffice trước khi lưu; app nhận diện cả hai loại file khóa và giữ cơ chế sao lưu cũ. Test trước trên bản sao trong MAU_THU.
 
-Tình trạng: đã chỉnh cấu hình và kiểm thử phần JS không cần dependency; chưa xác nhận chạy GUI hoặc build native Linux trong môi trường kiểm tra. Xem TEST_REPORT.txt. Có workflow GitHub Actions Linux riêng để kiểm thử build trên Ubuntu 24.04.
+Xem kết quả kiểm thử trong `TEST_REPORT.txt`. Workflow GitHub Actions Linux kiểm thử build trên Ubuntu 24.04.
+
+## PDF Rolling Cache
+
+- Mặc định ngân sách ảnh 96 MiB, tối đa mục tiêu 12 canvas, 2 tác vụ render, 6 trang tải trước/2 trang phía sau theo hướng đọc. Nếu WebView báo RAM <=4 GiB: 48 MiB, 7 canvas, 1 tác vụ, 3 trước/1 sau.
+- Loại ảnh ngoài vùng đọc ngay, hủy render lỗi thời, giữ trang hiển thị/đang sửa; giải phóng backing store của canvas. Không render toàn bộ PDF. Tắt tự tải trước dữ liệu với PDF lớn hơn 8 MiB, đọc theo khối tối đa 4 MiB mỗi IPC.
+- Khi ẩn PDF hoặc chuyển tab sang file khác, xóa cache ảnh cũ. Backend chỉ mở file PDF được chọn, không mở tất cả các file trong thư mục.
+- Giữ giới hạn chất lượng raster cũ; tránh tính lại bố cục với các trang cùng kích thước. Không sửa/xóa PDF gốc.
+- Ngân sách cache chỉ tính canvas đã render, có thể vượt tạm thời do trang được giữ, tác vụ đang chạy, PDF.js/WebKitGTK và bộ nhớ Excel. Không phải giới hạn RSS toàn ứng dụng.
+
+## Cài bản Windows
+
+Giải nén bản phát hành Windows x64 rồi chạy tệp `*-setup.exe`. Trong Git Bash, có thể dùng `bash CAI_DAT_WIN.sh` ngay tại thư mục release hoặc truyền đường dẫn thư mục release. Script kiểm tra SHA-256 của bộ cài theo `SHA256SUMS.txt` khi tệp này có trong thư mục.
+
+```bash
+bash CAI_DAT_WIN.sh
+bash CAI_DAT_WIN.sh "RELEASE/R5_5_x64_<thoi-diem>"
+```
 
 ## Đóng gói trên Windows
 
@@ -40,6 +57,8 @@ Giải nén mã nguồn vào thư mục mới và chạy `DONG_GOI_APP.bat`:
 .\DONG_GOI_APP.bat -PortableOnly      # EXE chạy trực tiếp
 .\DONG_GOI_APP.bat -OnlineInstaller   # Portable và NSIS nhỏ, tải WebView2 nếu cần
 ```
+
+Trong Git Bash tại thư mục mã nguồn, dùng `bash CAI_DAT_WIN.sh --build` hoặc thêm `--portable-only` hay `--online-installer`.
 
 Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, build Svelte và Tauri release. Nếu lỗi, xem `build-logs/`; không phát hành gói chưa hoàn chỉnh. Sau khi thành công, mở `RELEASE/R5_5_x64_<thời điểm>/`:
 

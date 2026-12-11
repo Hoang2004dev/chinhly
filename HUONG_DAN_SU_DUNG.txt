@@ -6,6 +6,7 @@ Không cần tài khoản hay API key.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
    App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
+   Mỗi tệp Excel mở lại sheet được xem lần cuối nếu sheet đó còn trong bảng.
    Nếu tệp đã bị chuyển, xóa hoặc không đọc được, app báo và vẫn mở tệp còn lại.
    Chọn lại bằng nút Mở/Đổi để cập nhật tệp dùng cho lần khởi động tiếp theo.
 2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
@@ -22,14 +23,14 @@ Không cần tài khoản hay API key.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
-   Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
+   Kéo trực tiếp ô chữ nổi để di chuyển từng ô hoặc cả hàng. Tọa độ tự lưu theo cột.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
    Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
    Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.
    Lưu bộ mới không ghi đè bộ cũ. Dùng lại giữ cột, hàng đầu, màu và cỡ chữ.
    Cũng có thể mở danh sách từ Tùy chọn → Vị trí chữ nổi đã lưu…
    Khóa vị trí giữ nguyên chữ. Neo theo trang hoặc cố định màn hình.
-   Nhấp đúp chữ/ô trống để sửa; Enter nhận ngay, không cần tích xác nhận.
+   Nhấp đúp chữ/ô trống để sửa. Nhấn Enter để nhận sửa.
    Shift+Enter xuống dòng, Esc hủy.
    Kiểm tra cảnh báo khi số dòng và số trang không khớp.
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
@@ -42,6 +43,8 @@ Không cần tài khoản hay API key.
    Bấm vùng trang PDF để dùng phím đã gán; phím không chiếm thao tác nhập/sửa ô,
    chọn sheet hoặc bấm nút. F7/F8 dùng từ cả hai khung nếu không nhập liệu/sửa ô.
    Alt+Home / Alt+End: trang PDF đầu / cuối.
+   Nhóm nút Tệp hoặc Alt+Shift+PageUp / Alt+Shift+PageDown mở tệp PDF trước / sau
+   theo tên trong thư mục của tệp đang xem.
    Chọn “Phím tắt…” để đổi riêng các phím cuộn và chuyển trang; tự lưu cài đặt.
    Phím đã gán cho một lệnh khác sẽ được báo trùng để chọn lại.
    Phím cuộn/chuyển trang tạm ngưng khi nhập liệu, sửa ô hoặc mở hộp thoại.
@@ -50,3 +53,8 @@ Không cần tài khoản hay API key.
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
+
+7. Mở thư mục PDF bằng nút mở thư mục, chọn tab file phía dưới.
+   Cache cuốn chiếu tự bỏ ảnh trang cũ, giữ trang gần vị trí xem.
+   Đóng/mở lại khung PDF sẽ tạo lại ảnh cần dùng; PDF gốc không thay đổi.
+   Đóng tài liệu trong LibreOffice trước khi lưu Excel gốc hoặc ghi đè bản sao.

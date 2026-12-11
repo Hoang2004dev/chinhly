@@ -78,3 +78,12 @@ export function resolvePart(base,target) {
   }
   return parts.join('/');
 }
+const afterMerges=['phoneticPr','conditionalFormatting','dataValidations','hyperlinks','printOptions','pageMargins','pageSetup','headerFooter','rowBreaks','colBreaks','customProperties','cellWatches','ignoredErrors','smartTags','drawing','legacyDrawing','drawingHF','picture','oleObjects','controls','webPublishItems','tableParts','extLst'];
+export function writeMerges(root,merges){
+  const existing=one(root,'mergeCells');
+  if(existing)remove(root,existing);
+  if(!merges?.length)return;
+  const group=element(root,'mergeCells',{count:String(merges.length)});
+  for(const m of merges)group.children.push(element(group,'mergeCell',{ref:ref(m.r1,m.c1)+':'+ref(m.r2,m.c2)}));
+  insert(root,group,afterMerges);
+}

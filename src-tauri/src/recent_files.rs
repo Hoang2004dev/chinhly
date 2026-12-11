@@ -18,6 +18,7 @@ pub enum DocumentKind {
 pub struct RecentFiles {
     pub excel: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
+    pub pdf_folder: Option<PathBuf>,
 }
 
 // Paths stay in native app data. The frontend can only remember an issued file ID.
@@ -47,7 +48,7 @@ impl RecentStore {
             .map_err(|_| io::Error::other("Danh sách tệp đang bận."))?;
         self.read_unlocked()
     }
-    pub fn remember(&self, kind: DocumentKind, path: &Path) -> io::Result<()> {
+    fn update(&self, mutate: impl FnOnce(&mut RecentFiles)) -> io::Result<()> {
         let _guard = self
             .lock
             .lock()
@@ -58,10 +59,7 @@ impl RecentStore {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => RecentFiles::default(),
             Err(e) => return Err(e),
         };
-        match kind {
-            DocumentKind::Excel => recent.excel = Some(path.to_owned()),
-            DocumentKind::Pdf => recent.pdf = Some(path.to_owned()),
-        }
+        mutate(&mut recent);
         let parent = self
             .path
             .parent()
@@ -73,6 +71,17 @@ impl RecentStore {
         staged.as_file().sync_all()?;
         staged.persist(&self.path).map_err(|e| e.error)?;
         Ok(())
+    }
+    pub fn remember(&self, kind: DocumentKind, path: &Path) -> io::Result<()> {
+        self.update(|recent| match kind {
+            DocumentKind::Excel => recent.excel = Some(path.to_owned()),
+            DocumentKind::Pdf => recent.pdf = Some(path.to_owned()),
+        })
+    }
+    pub fn remember_pdf_folder(&self, path: &Path) -> io::Result<()> {
+        self.update(|recent| {
+            recent.pdf_folder = Some(path.to_owned());
+        })
     }
 }
 
@@ -146,5 +155,26 @@ mod tests {
             .remember(DocumentKind::Excel, Path::new("a.xlsx"))
             .is_err());
         assert_eq!(fs::read_to_string(parent).unwrap(), "keep");
+    }
+    #[test]
+    fn pdf_folder_persists_independently_and_legacy_json_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.json");
+        fs::write(&path, r#"{"excel":"a.xlsx","pdf":"b.pdf"}"#).unwrap();
+        let store = RecentStore::new(path.clone());
+        let legacy = store.read().unwrap();
+        assert_eq!(legacy.excel, Some(PathBuf::from("a.xlsx")));
+        assert_eq!(legacy.pdf, Some(PathBuf::from("b.pdf")));
+        assert!(legacy.pdf_folder.is_none());
+
+        let folder = dir.path().join("HoSoPDF");
+        store.remember_pdf_folder(&folder).unwrap();
+        store
+            .remember(DocumentKind::Pdf, Path::new("c.pdf"))
+            .unwrap();
+        let updated = RecentStore::new(path).read().unwrap();
+        assert_eq!(updated.excel, Some(PathBuf::from("a.xlsx")));
+        assert_eq!(updated.pdf, Some(PathBuf::from("c.pdf")));
+        assert_eq!(updated.pdf_folder, Some(folder));
     }
 }

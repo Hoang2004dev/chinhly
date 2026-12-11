@@ -1,5 +1,5 @@
 import {checkDrawingParts,drawingRelationships} from './workbook-drawings.js';
-import {element,kids,local,one,parseXml,relFile,resolvePart,text,xmlBytes} from './workbook-xml.js';
+import {element,kids,local,one,parseXml,relFile,resolvePart,text,xmlBytes,writeMerges} from './workbook-xml.js';
 
 const office=['http://schemas.openxmlformats.org/officeDocument/2006/relationships/','http://purl.oclc.org/ooxml/officeDocument/relationships/'];
 const threads='http://schemas.microsoft.com/office/2017/10/relationships/threadedComment';
@@ -123,8 +123,9 @@ export async function prepareClone(model,sheet,metadata){
     }
     noteParts.set(relFile(metadata.path),xmlBytes(rr));
   }
+  if(sheet.merges!==null)writeMerges(xml.root,sheet.merges);
   return {...sheet,...metadata,rowXml:xmlBytes(xml),noteParts,cloneTypes,
-    base:model.readBase(xml.root),edits:new Map(sheet.edits),sizes:new Map(sheet.sizes)};
+    base:model.readBase(xml.root),edits:new Map(sheet.edits),sizes:new Map(sheet.sizes),merges:null};
 }
 export function writeCloneTypes(root,sheet){
   for(const [path,ContentType] of sheet.cloneTypes||[]){
