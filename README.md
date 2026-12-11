@@ -69,6 +69,22 @@ Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, 
 
 Máy người dùng không cần Node.js, Rust, Visual Studio hay Internet. EXE chưa ký chứng thư thương mại có thể gặp cảnh báo SmartScreen; kiểm tra nguồn file, không tắt bảo vệ Windows toàn hệ thống.
 
+## Đóng gói trên macOS
+
+Cài Node.js >= 22.13 (khuyên dùng 24 LTS) và Rust stable trên máy build. Nếu máy chưa có Xcode Command Line Tools, chạy `xcode-select --install` và chờ cài xong. Sau đó, tại thư mục mã nguồn, chạy:
+
+```bash
+bash DONG_GOI_MACOS.sh
+```
+
+Script dùng kiến trúc của Rust đang cài (`arm64` cho Apple Silicon hoặc `x86_64` cho Intel), chạy kiểm thử JavaScript và Rust, rồi tạo bộ cài `.dmg`. Bộ cài, hướng dẫn và `SHA256SUMS.txt` nằm trong `RELEASE/macOS_<kien-truc>_<thoi-diem>/`. Xem log ở `build-logs/macos_*.txt` nếu build lỗi.
+
+Trên GitHub, workflow **Build macOS desktop** tạo cả hai bản. Workflow chạy khi push thay đổi workflow, script hoặc cấu hình đóng gói macOS. Khi workflow đã có trên nhánh mặc định, mở **Actions → Build macOS desktop → Run workflow** và chọn nhánh cần build. Tải artifact `Doi-Chieu-Excel-PDF-macOS-arm64` cho Apple Silicon hoặc `Doi-Chieu-Excel-PDF-macOS-x86_64` cho Intel.
+
+Trên Windows, cài GitHub CLI, đăng nhập một lần bằng `gh auth login`, rồi nhấp đúp `DONG_GOI_MACOS.bat` trong thư mục repo Git. BAT tìm lượt build của commit mới nhất trên GitHub cho nhánh đang mở. Nếu chưa có lượt build, BAT có thể yêu cầu tạo lượt mới khi workflow đã có trên nhánh mặc định. Sau khi build thành công, BAT tải hai bộ cài đã xác minh SHA-256 vào `RELEASE/macOS_CI_<run-id>/`. [Tải GitHub CLI](https://cli.github.com/)
+
+Sau khi giải nén artifact, có thể chạy `shasum -a 256 -c SHA256SUMS.txt` trong thư mục chứa `.dmg` để xác minh. Mở `.dmg` rồi kéo ứng dụng vào **Applications**. Bản mặc định dùng chữ ký ad hoc để thử nghiệm. Khi phát hành cho người dùng khác, cần ký bằng Developer ID và công chứng với Apple để Gatekeeper chấp nhận. [Hướng dẫn ký ứng dụng macOS của Tauri](https://v2.tauri.app/distribute/sign/macos/)
+
 ## Sử dụng
 
 Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; tài liệu được mở thành công gần nhất được thử mở lại khi khởi động (không khôi phục các sửa đổi chưa lưu).
