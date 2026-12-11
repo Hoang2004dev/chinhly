@@ -27,11 +27,22 @@ try {
 
     Write-Host "Looking for a macOS build for $repo ($branch on GitHub)."
     # Query runs at the repository level so a push build can be found before the workflow reaches the default branch.
-    $response = & gh api --hostname github.com "$api/actions/runs?branch=$branchRef&head_sha=$commit&per_page=30"
+    $response = & gh api --hostname github.com "$api/actions/runs?branch=$branchRef&per_page=30"
     if ($LASTEXITCODE -ne 0) { throw "Could not list GitHub Actions runs for $branch." }
-    $run = ($response | ConvertFrom-Json).workflow_runs | Where-Object {
+    $macRuns = ($response | ConvertFrom-Json).workflow_runs | Where-Object {
         ($_.path -split '@', 2)[0] -eq '.github/workflows/macos.yml'
-    } | Select-Object -First 1
+    }
+    $run = $macRuns | Where-Object { $_.head_sha -eq $commit } | Select-Object -First 1
+    if (-not $run) {
+        # A download-only fix can reuse an existing package if its build inputs match.
+        $previousRun = $macRuns | Where-Object { $_.conclusion -eq 'success' } | Select-Object -First 1
+        if ($previousRun -and $commit -eq (& git rev-parse HEAD)) {
+            & git diff --quiet $previousRun.head_sha $commit -- . ':(exclude)DONG_GOI_MACOS.bat' `
+                ':(exclude)scripts/build-macos-ci.ps1' ':(exclude)SHA256SUMS.txt'
+            if ($LASTEXITCODE -eq 0) { $run = $previousRun }
+        }
+    }
+
     if ($run) {
         $runId = $run.id
     } else {
@@ -64,11 +75,11 @@ try {
             & gh run download $runId --repo "github.com/$repo" --name "Doi-Chieu-Excel-PDF-macOS-$arch" --dir $folder
             if ($LASTEXITCODE -ne 0) { throw "Could not download the $arch artifact from $runUrl" }
 
-            $installers = @(Get-ChildItem -LiteralPath $folder -Filter '*.dmg' -File)
+            $installers = @(Get-ChildItem -LiteralPath $folder -Filter '*.dmg' -File -Recurse)
             if ($installers.Count -ne 1) { throw "Expected one .dmg in the $arch artifact." }
             $installer = $installers[0]
             $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ("$hash  $($installer.Name)" -notin (Get-Content -LiteralPath (Join-Path $folder 'SHA256SUMS.txt'))) {
+            if ("$hash  $($installer.Name)" -notin (Get-Content -LiteralPath (Join-Path $installer.DirectoryName 'SHA256SUMS.txt'))) {
                 throw "The $arch installer does not match SHA256SUMS.txt."
             }
         }
