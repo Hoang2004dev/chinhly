@@ -39,12 +39,15 @@ Xem kết quả kiểm thử trong `TEST_REPORT.txt`. Workflow GitHub Actions Li
 
 ## Cài bản Windows
 
-Giải nén bản phát hành Windows x64 rồi chạy tệp `*-setup.exe`. Trong Git Bash, có thể dùng `bash CAI_DAT_WIN.sh` ngay tại thư mục release hoặc truyền đường dẫn thư mục release. Script kiểm tra SHA-256 của bộ cài theo `SHA256SUMS.txt` khi tệp này có trong thư mục.
+Giải nén bản phát hành Windows x64 rồi nhấp đúp vào `CAI_DAT_WIN.bat` hoặc chạy tệp `*-setup.exe` trực tiếp. Giữ thư mục `scripts` đi kèm khi dùng tệp BAT. Tệp BAT kiểm tra SHA-256 của bộ cài nếu có `SHA256SUMS.txt` trong cùng thư mục. Nếu chạy BAT từ thư mục mã nguồn mà không truyền đường dẫn, script tìm bản phát hành mới nhất có bộ cài trong `RELEASE`.
 
-```bash
-bash CAI_DAT_WIN.sh
-bash CAI_DAT_WIN.sh "RELEASE/R5_5_x64_<thoi-diem>"
+```powershell
+.\CAI_DAT_WIN.bat
+.\CAI_DAT_WIN.bat "D:\Duong dan\Thu muc release"
+.\CAI_DAT_WIN.bat "D:\Duong dan\TenUngDung-setup.exe"
 ```
+
+Có thể dùng `bash CAI_DAT_WIN.sh` trong Git Bash với cùng cách chọn bộ cài.
 
 ## Đóng gói trên Windows
 
@@ -58,7 +61,7 @@ Giải nén mã nguồn vào thư mục mới và chạy `DONG_GOI_APP.bat`:
 .\DONG_GOI_APP.bat -OnlineInstaller   # Portable và NSIS nhỏ, tải WebView2 nếu cần
 ```
 
-Trong Git Bash tại thư mục mã nguồn, dùng `bash CAI_DAT_WIN.sh --build` hoặc thêm `--portable-only` hay `--online-installer`.
+Tại thư mục mã nguồn, có thể dùng `.\CAI_DAT_WIN.bat --build` trong PowerShell hoặc `bash CAI_DAT_WIN.sh --build` trong Git Bash. Thêm `--portable-only` hoặc `--online-installer` ngay sau `--build` để chọn kiểu đóng gói.
 
 Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, build Svelte và Tauri release. Nếu lỗi, xem `build-logs/`; không phát hành gói chưa hoàn chỉnh. Sau khi thành công, mở `RELEASE/R5_5_x64_<thời điểm>/`:
 
