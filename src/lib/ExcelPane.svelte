@@ -1,6 +1,6 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
-  import { assertOverlayEdit, overlayHighlightFormat } from './text-overlay.js';
+  import { assertOverlayEdit } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
@@ -309,13 +309,6 @@
     status='Đã sửa '+target.address+' · '+model.name;
   }
   export function getLocation(){return model?{sheetId,sheet:model.name,cell:addr(cell.r,cell.c)}:null;}
-  export async function toggleOverlayHighlight(target,color){
-    const change={r:target.row,c:target.col};
-    await queueEdit(target.sheetId,[change],()=>overlayHighlightFormat(target,{
-      model,sheetId,workbook:book,editable:ready()&&!editMode
-    },color));
-    status=(change.format.fill?'Đã tô màu ô ':'Đã xóa màu nền ô ')+target.address+' · '+target.sheet;
-  }
   export async function goToLocation(location){
     const p=position(String(location?.cell||'')),id=location?.sheetId;
     if(!book||!p||!info.sheets.some(s=>s.id===id))throw Error('Sheet hoặc địa chỉ của mốc không còn trong workbook.');

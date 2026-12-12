@@ -18,7 +18,7 @@
   export let pdfPagePosition=null, onpositionchange=()=>true;
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
-  export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{}, onoverlayhighlight=()=>{};
+  export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
   export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
@@ -436,7 +436,7 @@
             use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
             </div>
           {/if}
         {/each}
@@ -457,7 +457,7 @@
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
     <div class="screen-layer" style:height={viewHeight+'px'}>
-    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
+    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
     </div>
   {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}

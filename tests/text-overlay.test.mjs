@@ -1,34 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayCells,assertOverlayEdit,overlayHighlightFormat} from '../src/lib/text-overlay.js';
+import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayCells,assertOverlayEdit} from '../src/lib/text-overlay.js';
 function fixture(){const model={name:'188-713',maxRow:7,maxCol:8,cells:{H5:{text:'1,Giấy khai sinh,4',raw:'1,Giấy khai sinh,4'},H7:{text:'1,5,TLKS',raw:'1,5,TLKS'},D5:{text:'Trích yếu',raw:'Trích yếu'}},merges:[]};return {model,workbook:{},sheetId:'s1',editable:true};}
 const at=(s,page,settings=defaultOverlay,total=3)=>overlayTarget(s,{page,total},settings);
-test('grip toggles the mapped cell fill using the current color, including on formulas and empty cells',()=>{
-  const s=fixture(), h5=s.model.cells.H5;
-  h5.formula=true;
-  h5.style={fill:'#336699'};
-  const target=at(s,1);
-  assert.equal(target.editable,false);
-  assert.deepEqual(overlayHighlightFormat(target,s,'#bbccdd'),{fill:'#bbccdd'});
-  h5.style.fill='#BBCCDD';
-  assert.deepEqual(overlayHighlightFormat(target,s,'#bbccdd'),{fill:null});
-  assert.deepEqual(overlayHighlightFormat(at(s,2),s,'#ff0000'),{fill:'#ff0000'});
-  assert.throws(()=>overlayHighlightFormat(target,{...s,editable:false},'#ff0000'));
-  assert.throws(()=>overlayHighlightFormat(target,{...s,workbook:{}},'#ff0000'));
-  assert.throws(()=>overlayHighlightFormat(target,{...s,sheetId:'other'},'#ff0000'));
-  s.model.merges=[{r1:5,r2:5,c1:7,c2:8}];
-  assert.equal(at(s,1).highlightable,false);
-  assert.throws(()=>overlayHighlightFormat(target,s,'#ff0000'));
-  assert.equal(at(s,1,{column:7}).highlightable,true);
-});
-test('Google Sheets grip toggles the directly applied fill under conditional formatting',()=>{
-  const s=fixture(), h5=s.model.cells.H5;
-  s.workbook.liveSync=true;
-  h5.style={fill:'#ffffff'};
-  assert.deepEqual(overlayHighlightFormat(at(s,1),s,'#ffffff'),{fill:'#ffffff'});
-  h5.enteredFormat={fill:{colorStyle:{rgbColor:{blue:1}},legacyColor:{red:1}}};
-  assert.deepEqual(overlayHighlightFormat(at(s,1),s,'#0000ff'),{fill:null});
-});
 test('exact page to row, empty row stays empty, preserves mixed codes',()=>{const s=fixture();assert.equal(at(s,1).text,'1,Giấy khai sinh,4');assert.equal(at(s,1).address,'H5');assert.equal(at(s,2).text,'');assert.equal(at(s,2).address,'H6');assert.equal(at(s,3).text,'1,5,TLKS');assert.equal(at(s,3).address,'H7');});
 test('auto column and adjustable first row; no fallback on missing column',()=>{const s=fixture();assert.equal(overlayColumn({maxCol:2},0),2);assert.equal(overlayColumn({maxCol:7},0),4);assert.equal(at(s,1,{firstRow:7,column:8}).text,'1,5,TLKS');assert.equal(at(s,1,{column:9}).ready,false);assert.equal(at(s,1,{column:4}).text,'Trích yếu');});
 test('out of bounds and row count warning',()=>{const s=fixture();assert.equal(at(s,4,defaultOverlay,4).ready,false);assert.match(at(s,1,defaultOverlay,4).warning,/3 dòng/);assert.equal(at(s,1).warning,'');});

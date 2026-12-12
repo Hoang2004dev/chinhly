@@ -28,8 +28,6 @@ Tệp Excel và PDF cục bộ được xử lý trên máy. Xem HUONG_DAN_GOOGL
    trang PDF hiện tại. Ô đang chọn và vị trí cuộn ngang được giữ nguyên.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
    Kéo trực tiếp ô chữ nổi để di chuyển từng ô hoặc cả hàng. Tọa độ tự lưu theo cột.
-   Nhấp đúp ✥ cạnh địa chỉ ô để tô nền ô tương ứng trong bảng tính. Nhấp đúp lần nữa để xóa màu.
-   Để đổi màu đỏ mặc định, mở Cài đặt → Màu đánh dấu ô.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
    Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
    Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.
