@@ -982,6 +982,144 @@ async fn gsheet_delete_comment(
     blocking(move || google_sheets::delete_comment(&session_id, &comment_id, &store, &auth_st, &reg)).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyLogData {
+    path: String,
+    text: String,
+}
+fn resolve_daily_log_path(store: &RecentStore) -> Res<PathBuf> {
+    let saved = store.read().unwrap_or_default();
+    if let Some(custom) = saved.daily_log_path {
+        return Ok(custom);
+    }
+    let dir = store
+        .app_data_dir()
+        .ok_or_else(|| "Không xác định được thư mục lưu log báo cáo.".to_string())?;
+    Ok(dir.join("daily-report-log.txt"))
+}
+fn write_atomic_txt(path: &Path, text: &str) -> Res<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Đường dẫn file log không hợp lệ.".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("Không tạo được thư mục log: {e}"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Không tạo được file tạm log: {e}"))?;
+    staged
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("Không ghi được log báo cáo: {e}"))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("Không đồng bộ được log báo cáo: {e}"))?;
+    staged
+        .persist(path)
+        .map_err(|e| format!("Không lưu được file log báo cáo: {}", e.error))?;
+    Ok(())
+}
+#[tauri::command]
+async fn read_daily_report_log(recent: State<'_, Arc<RecentStore>>) -> Res<DailyLogData> {
+    let store = recent.inner().clone();
+    blocking(move || {
+        let path = resolve_daily_log_path(&store)?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(format!("Không đọc được file log {}: {err}", path.display())),
+        };
+        Ok(DailyLogData {
+            path: path.to_string_lossy().into_owned(),
+            text,
+        })
+    })
+    .await
+}
+#[tauri::command]
+async fn write_daily_report_log(text: String, recent: State<'_, Arc<RecentStore>>) -> Res<String> {
+    let store = recent.inner().clone();
+    blocking(move || {
+        let path = resolve_daily_log_path(&store)?;
+        write_atomic_txt(&path, &text)?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+}
+#[tauri::command]
+async fn select_daily_report_log(
+    window: WebviewWindow,
+    create_new: bool,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<DailyLogData>> {
+    let store = recent.inner().clone();
+    let current = blocking(move || resolve_daily_log_path(&store)).await.ok();
+    let mut dialog = AsyncFileDialog::new()
+        .set_parent(&window)
+        .add_filter("Log báo cáo (.txt)", &["txt"]);
+    if let Some(dir) = current.as_deref().and_then(Path::parent).filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let picked = if create_new {
+        dialog
+            .set_title("Chọn nơi lưu file log báo cáo (.txt)")
+            .set_file_name("daily-report-log.txt")
+            .save_file()
+            .await
+    } else {
+        dialog
+            .set_title("Chọn file log báo cáo (.txt) để đọc & đồng bộ")
+            .pick_file()
+            .await
+    };
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.path().to_path_buf();
+    let store = recent.inner().clone();
+    blocking(move || {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(format!("Không đọc được file log {}: {err}", path.display())),
+        };
+        store
+            .remember_daily_log_path(Some(&path))
+            .map_err(|e| format!("Không lưu được đường dẫn file log: {e}"))?;
+        Ok(Some(DailyLogData {
+            path: path.to_string_lossy().into_owned(),
+            text,
+        }))
+    })
+    .await
+}
+#[tauri::command]
+async fn import_daily_report_log(
+    window: WebviewWindow,
+    recent: State<'_, Arc<RecentStore>>,
+) -> Res<Option<DailyLogData>> {
+    let store = recent.inner().clone();
+    let current = blocking(move || resolve_daily_log_path(&store)).await.ok();
+    let mut dialog = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Nhập thêm dữ liệu từ file log (.txt)")
+        .add_filter("Log báo cáo (.txt)", &["txt"]);
+    if let Some(dir) = current.as_deref().and_then(Path::parent).filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(picked) = dialog.pick_file().await else {
+        return Ok(None);
+    };
+    let path = picked.path().to_path_buf();
+    blocking(move || {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Không đọc được file log {}: {e}", path.display()))?;
+        Ok(Some(DailyLogData {
+            path: path.to_string_lossy().into_owned(),
+            text,
+        }))
+    })
+    .await
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
@@ -1027,6 +1165,10 @@ pub fn run() {
             gsheet_add_comment,
             gsheet_reply_comment,
             gsheet_delete_comment,
+            read_daily_report_log,
+            write_daily_report_log,
+            select_daily_report_log,
+            import_daily_report_log,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");

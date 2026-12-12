@@ -3,9 +3,10 @@ export const defaultScroll = {excelUp:'Alt+ArrowUp', excelDown:'Alt+ArrowDown',
 export const defaultPdfPages = {pdfPrev:'Alt+PageUp',pdfNext:'Alt+PageDown',pdfFirst:'Alt+Home',pdfLast:'Alt+End'};
 export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown',pdfFileMark:'Alt+M'};
 export const defaultExcelFiles = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
+export const defaultDailyReport = {dailyReportOpen:'Alt+B',dailyCheckRaSoat:'Alt+R',dailyCheckDay:'Alt+D'};
 export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
 export const defaultGridNav = {cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'};
-export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfFiles,...defaultExcelFiles,...defaultOverlayRow};
+export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfFiles,...defaultExcelFiles,...defaultDailyReport,...defaultOverlayRow};
 export const reservedKeys = new Set(['Mod+O','Mod+Alt+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+Shift+G','Mod+H',
   'Mod+C','Mod+X','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z','Mod+D','Mod+A','Mod+PageUp','Mod+PageDown',
   'Mod+Shift+E','Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
@@ -44,7 +45,7 @@ export function normalizeKeymap(saved={}) {
   }
   for(const id of ids){
     if(result[id])continue;
-    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+1','Alt+Shift+2','Alt+Shift+M','Alt+Shift+E']
+    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+1','Alt+Shift+2','Alt+Shift+M','Alt+Shift+E','Alt+Shift+B','Alt+Shift+R','Alt+Shift+D']
       .find(value=>!used.has(value));
     result[id]=key;used.add(key);
   }
@@ -59,6 +60,7 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   if(protectedFocus&&!validScroll(code))return '';
   if(action.startsWith('pdfFile')){if(!pdfVisible)return '';}
   else if(action.startsWith('excelFile')){if(!excelVisible)return '';}
+  else if(action.startsWith('daily')){}
   else if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible||action.startsWith('overlay')&&!pdfVisible)return '';
   return action;
 }

@@ -23,7 +23,7 @@
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='', syncPdfWithSheet=false;
-  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, onsynctoggle=()=>{};
+  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, onsynctoggle=()=>{}, onmarkchange=()=>{};
   let fileTabs;
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
@@ -203,6 +203,8 @@
   export function scrollByPx(delta){host?.scrollBy({top:delta})}
   export function currentNumber(){return currentPage}
   export function toggleActivePdfMark(){return fileTabs?.toggleActiveMark?.()||null;}
+  export function ensureActivePdfMarked(markId='done'){return fileTabs?.ensureActiveMarked?.(markId)||null;}
+  export function clearAllPdfMarks(){fileTabs?.clearAllSavedMarks?.();}
   export function getSnapshot(){
     return {title,loaded:!!pdf,page:currentPage,total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100)};
   }
@@ -388,6 +390,7 @@
       onrefresh={onrefreshfolder}
       onselect={onselectentry}
       {onsynctoggle}
+      {onmarkchange}
     />
   </footer>
 </section>

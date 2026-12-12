@@ -34,7 +34,8 @@ fn save_atomically_keeps_verified_backup_and_unicode_path() {
     fs::write(&path, &initial).unwrap();
     let (name, backup) = save(&path, digest(&initial), &path, false, &edited).unwrap();
     assert_eq!(name, "Mục lục.xlsx");
-    assert_eq!(fs::read(backup.unwrap()).unwrap(), initial);
+    assert!(backup.is_none());
+    assert!(!dir.path().join(".doi_chieu_backup").exists());
     assert_eq!(fs::read(&path).unwrap(), edited);
     // Lock file must be cleaned up automatically after save.
     assert!(!dir.path().join(".Mục lục.xlsx.doi_chieu.lock").exists());
@@ -121,7 +122,7 @@ fn backup_failure_recovers_valid_staged_workbook() {
     let edited = book("2", None, false);
     fs::write(&path, &old).unwrap();
     fs::write(dir.path().join(".doi_chieu_backup"), b"blocked").unwrap();
-    let message = save(&path, digest(&old), &path, false, &edited).unwrap_err();
+    let message = save_with_options(&path, digest(&old), &path, false, true, &edited).unwrap_err();
     assert!(message.contains(".doi_chieu_recovery"));
     let recovered = fs::read_dir(dir.path().join(".doi_chieu_recovery"))
         .unwrap()

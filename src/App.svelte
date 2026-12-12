@@ -5,7 +5,10 @@
   import SheetTabs from './lib/SheetTabs.svelte';
   import OverlayPresets from './lib/OverlayPresets.svelte';
   import GoogleSheetsDialog from './lib/GoogleSheetsDialog.svelte';
-  import {choose,readExcel,saveExcel,saveExcelForce,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfParentFolder,openPdfEntry,selectExcelFolder,refreshExcelFolder,openExcelParentFolder,openExcelEntry,gsheetOpen,gsheetReopen,gsheetClose,gsheetRememberTab,gsheetReadSheet,gsheetSave,gsheetPushSheets,gsheetSaveCopy} from './lib/files.js';
+  import DailyReportDialog from './lib/DailyReportDialog.svelte';
+  import {DAILY_REPORT_STORAGE_KEY,LAST_CHECK_DATE_KEY,todayKey,formatDateVi,normalizeDailyReport,upsertDailyEntry,toggleDailyEntry,updateDailyEntry,removeDailyEntry,clearDailyDate,serializeDailyReportTxt,parseDailyReportTxt,mergeDailyReports} from './lib/daily-report.js';
+  import {stripBookExt} from './lib/pdf/pdf-folder.js';
+  import {choose,readExcel,saveExcel,saveExcelForce,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfParentFolder,openPdfEntry,selectExcelFolder,refreshExcelFolder,openExcelParentFolder,openExcelEntry,readDailyReportLog,writeDailyReportLog,selectDailyReportLog,importDailyReportLog,gsheetOpen,gsheetReopen,gsheetClose,gsheetRememberTab,gsheetReadSheet,gsheetSave,gsheetPushSheets,gsheetSaveCopy} from './lib/files.js';
   import {findMatchingPdfEntry,stepPdfEntry} from './lib/pdf/pdf-folder.js';
   import {createGoogleSheetProvider} from './lib/services/google-sheet-provider.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
@@ -79,13 +82,196 @@
   let enterDown=true;
   $: unsaved=!!state.dirty||!!overlayEditTarget;
   let container, prefs, leave, saveErrDialog, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, saveErrInfo=null, recording='', draft={}, navDraft={}, keyIssue='', dragging=false;
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',dailyReportOpen:'Báo cáo: mở danh sách theo ngày',dailyCheckRaSoat:'Báo cáo: check Rà soát file đang xem',dailyCheckDay:'Báo cáo: check Đẩy file đang xem',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
   let windowApi, closeListener, resizeListener, closing=false, alive=true, nativeFullscreen=false, chromeHidden=false;
   let marksDialog, marks=[];
-  let positionPresets, gsheetsDialog;
+  let positionPresets, gsheetsDialog, dailyReportDialog, newDayDialog;
+  let dailyReport={}, dailyLogPath='', dailyLogWriteQueue=Promise.resolve(), newDayFromDate='';
+  function syncDailyLogFile(next){
+    const text=serializeDailyReportTxt(next);
+    dailyLogWriteQueue=dailyLogWriteQueue
+      .then(()=>writeDailyReportLog(text))
+      .then(path=>{if(path)dailyLogPath=path;})
+      .catch(e=>{tell('Chưa ghi được file log .txt: '+String(e?.message||e));});
+    return dailyLogWriteQueue;
+  }
+  function persistDailyReport(next,writeDisk=true){
+    dailyReport=next;
+    try{localStorage.setItem(DAILY_REPORT_STORAGE_KEY,JSON.stringify(next));}catch{}
+    try{localStorage.setItem(LAST_CHECK_DATE_KEY,todayKey());}catch{}
+    if(writeDisk)syncDailyLogFile(next);
+  }
+  function hasSavedTabMarks(){
+    try{
+      const p=JSON.parse(localStorage.getItem('doi-chieu.pdfMarks.v1')||'{}');
+      const e=JSON.parse(localStorage.getItem('doi-chieu.excelMarks.v1')||'{}');
+      return Object.values(p).some(m=>m&&Object.keys(m).length>0)||Object.values(e).some(m=>m&&Object.keys(m).length>0);
+    }catch{return false;}
+  }
+  function resetAllTabMarks(){
+    excel?.clearAllExcelMarks?.();
+    pdf?.clearAllPdfMarks?.();
+    try{
+      localStorage.removeItem('doi-chieu.pdfMarks.v1');
+      localStorage.removeItem('doi-chieu.excelMarks.v1');
+    }catch{}
+    if(newDayDialog?.open)newDayDialog.close();
+    tell('Đã reset các dấu check tab để bắt đầu ngày mới (lịch sử log .txt vẫn được giữ nguyên).');
+  }
+  async function initDailyLogFromDisk(){
+    try{
+      const today=todayKey();
+      let prevDate='';
+      try{prevDate=localStorage.getItem(LAST_CHECK_DATE_KEY)||'';}catch{}
+      const data=await readDailyReportLog();
+      if(data){
+        dailyLogPath=data.path||'';
+        const diskReport=parseDailyReportTxt(data.text||'');
+        const merged=mergeDailyReports(dailyReport,diskReport);
+        const diskSerialized=serializeDailyReportTxt(diskReport);
+        const mergedSerialized=serializeDailyReportTxt(merged);
+        persistDailyReport(merged,mergedSerialized!==diskSerialized);
+      }
+      try{localStorage.setItem(LAST_CHECK_DATE_KEY,today);}catch{}
+      if(prevDate&&prevDate!==today&&hasSavedTabMarks()&&newDayDialog&&!newDayDialog.open){
+        newDayFromDate=prevDate;
+        newDayDialog.showModal();
+      }
+    }catch{}
+  }
+  async function chooseDailyLogFile(createNew){
+    try{
+      const data=await selectDailyReportLog(createNew);
+      if(!data)return;
+      dailyLogPath=data.path||'';
+      const diskReport=parseDailyReportTxt(data.text||'');
+      const merged=mergeDailyReports(dailyReport,diskReport);
+      persistDailyReport(merged,true);
+      tell('Đã chọn file log .txt: '+dailyLogPath);
+    }catch(e){error(e);}
+  }
+  async function importDailyLogFile(){
+    try{
+      const data=await importDailyReportLog();
+      if(!data)return;
+      const incoming=parseDailyReportTxt(data.text||'');
+      const count=Object.values(incoming).reduce((sum,arr)=>sum+arr.length,0);
+      if(!count){tell('File .txt được chọn chưa có dòng báo cáo hợp lệ.');return;}
+      const merged=mergeDailyReports(dailyReport,incoming);
+      persistDailyReport(merged,true);
+      tell(`Đã nhập ${count} mục từ file .txt và lưu vào log hiện tại.`);
+    }catch(e){error(e);}
+  }
+  function activeReportItem(kind){
+    if(kind==='excel'){
+      if(excelFile?.kind==='google'){
+        const tabName=state.sheet||excelFile.name;
+        return {code:tabName,fileName:tabName,folder:excelFile.name||'',sourceKind:'google'};
+      }
+      const entry=excelFolder?.entries?.find(e=>e.id===activeExcelEntryId);
+      if(entry)return {code:stripBookExt(entry.name),fileName:entry.name,folder:excelFolder.name||'',sourceKind:'excel'};
+      if(excelFile)return {code:stripBookExt(excelFile.name),fileName:excelFile.name,folder:excelFolder?.name||'',sourceKind:'excel'};
+      return null;
+    }
+    const entry=pdfFolder?.entries?.find(e=>e.id===activePdfEntryId);
+    if(entry)return {code:stripBookExt(entry.name),fileName:entry.name,folder:pdfFolder.name||'',sourceKind:'pdf'};
+    if(pdfFile)return {code:stripBookExt(pdfFile.name),fileName:pdfFile.name,folder:pdfFolder?.name||'',sourceKind:'pdf'};
+    return null;
+  }
+  $: activeExcelReportItem=(excelFile,excelFolder,activeExcelEntryId,state.sheet,activeReportItem('excel'));
+  $: activePdfReportItem=(pdfFile,pdfFolder,activePdfEntryId,activeReportItem('pdf'));
+  $: todayReportCount=(dailyReport[todayKey()]||[]).length;
+  function checkCurrentFile(category){
+    const target=category==='day'?(activePdfReportItem||activeExcelReportItem):(activeExcelReportItem||activePdfReportItem);
+    if(!target){tell('Chưa mở file nào để đánh check.');return;}
+    const dateKey=todayKey();
+    const vbCount=target.sourceKind!=='pdf'?(excel?.countActiveSheetRecords?.(5)??null):null;
+    const res=toggleDailyEntry(dailyReport,dateKey,{...target,category,vbCount});
+    persistDailyReport(res.report);
+    if(res.checked){
+      if(category==='day'){pdf?.ensureActivePdfMarked?.('info');}
+      else{excel?.ensureActiveExcelMarked?.('done');}
+    }
+    const label=category==='day'?'Đẩy':'Rà soát';
+    tell(res.checked
+      ?`Đã check ${label} “${target.code}”${vbCount?` (${vbCount} VB)`:''} cho ngày ${formatDateVi(dateKey)}.`
+      :`Đã bỏ check ${label} “${target.code}” khỏi ngày ${formatDateVi(dateKey)}.`);
+  }
+  function handleTabMarkChange(category,info){
+    if(!info?.name)return;
+    const dateKey=todayKey();
+    const folder=info.folder||'';
+    if(info.marked){
+      const isCurrentExcel=category==='ra_soat'&&excelFile&&excelFile.kind!=='google'&&info.fileName===excelFile.name;
+      const vbCount=isCurrentExcel?(excel?.countActiveSheetRecords?.(5)??null):null;
+      const res=upsertDailyEntry(dailyReport,dateKey,{
+        code:info.name,
+        fileName:info.fileName||info.name,
+        folder,
+        category,
+        sourceKind:category==='day'?'pdf':'excel',
+        vbCount
+      });
+      persistDailyReport(res.report);
+    }else{
+      const list=dailyReport[dateKey]||[];
+      const existing=list.find(e=>e.category===category&&e.folder.toLowerCase()===folder.toLowerCase()&&e.code.toLowerCase()===info.name.toLowerCase());
+      if(existing)persistDailyReport(removeDailyEntry(dailyReport,dateKey,existing.id));
+    }
+  }
+  function handleSheetTabMark(info){
+    if(!info?.name)return;
+    const dateKey=todayKey();
+    const folder=excelFile?.name||excelFolder?.name||'';
+    if(info.marked){
+      const res=upsertDailyEntry(dailyReport,dateKey,{
+        code:info.name,
+        fileName:info.name,
+        folder,
+        category:'ra_soat',
+        sourceKind:excelFile?.kind==='google'?'google':'excel',
+        vbCount:info.vbCount
+      });
+      persistDailyReport(res.report);
+      tell(`Đã ghi nhận rà soát tab “${info.name}” (${info.vbCount} VB từ hàng 5) vào báo cáo ngày ${formatDateVi(dateKey)}.`);
+    }else{
+      const list=dailyReport[dateKey]||[];
+      const existing=list.find(e=>e.category==='ra_soat'&&e.folder.toLowerCase()===folder.toLowerCase()&&e.code.toLowerCase()===info.name.toLowerCase());
+      if(existing)persistDailyReport(removeDailyEntry(dailyReport,dateKey,existing.id));
+    }
+  }
+  async function scanMarkedSheetsForReport(dateKey=todayKey()){
+    const items=await excel?.collectMarkedSheets?.(5);
+    if(!items?.length){
+      tell('Chưa có tab sheet nào được tô màu đánh dấu trong bảng đang mở.');
+      return;
+    }
+    const folder=excelFile?.name||excelFolder?.name||'';
+    const sourceKind=excelFile?.kind==='google'?'google':'excel';
+    let next=dailyReport;
+    let totalVb=0;
+    for(const item of items){
+      totalVb+=item.vbCount||0;
+      next=upsertDailyEntry(next,dateKey,{
+        code:item.name,
+        fileName:item.name,
+        folder,
+        category:'ra_soat',
+        sourceKind,
+        vbCount:item.vbCount
+      }).report;
+    }
+    persistDailyReport(next);
+    tell(`Đã quét ${items.length} tab sheet có đánh dấu (${totalVb} VB từ hàng 5) vào ngày ${formatDateVi(dateKey)}.`);
+  }
+  function openDailyReport(){
+    menu=false;viewMenu=false;settingsMenu=false;
+    if(busy||overlayEditTarget)return;
+    dailyReportDialog?.open(todayKey());
+  }
   function showGoogleSheets(mode='open'){
     menu=false;viewMenu=false;settingsMenu=false;
     if(busy||overlayEditTarget||state.editing)return;
@@ -621,6 +807,9 @@
         tell(res?(res.marked?'Đã đánh dấu xong tab Excel “'+res.name+'”.':'Đã bỏ đánh dấu tab Excel “'+res.name+'”.'):'Chưa chọn file Excel trong thư mục để đánh dấu.');
         return;
       }
+      if(scrollKey==='dailyReportOpen'){openDailyReport();return;}
+      if(scrollKey==='dailyCheckRaSoat'){checkCurrentFile('ra_soat');return;}
+      if(scrollKey==='dailyCheckDay'){checkCurrentFile('day');return;}
       const which=scrollKey.startsWith('pdf')?'pdf':'excel';
       const page={pdfPrev:pageInfo.page-1,pdfNext:pageInfo.page+1,pdfFirst:1,pdfLast:pageInfo.total}[scrollKey];
       if(page!==undefined)pdf?.goPage(page);
@@ -653,6 +842,7 @@
       split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;
       syncPdfWithSheet=localStorage.getItem('doi-chieu.pdfSync.v1')==='1';
       gsheetRealtime=localStorage.getItem('doi-chieu.gsheetRealtime.v1')!=='0';
+      try{dailyReport=normalizeDailyReport(JSON.parse(localStorage.getItem(DAILY_REPORT_STORAGE_KEY)||'null'));}catch{dailyReport={};}
       try{gridNav=normalizeGridNav(JSON.parse(localStorage.getItem('doi-chieu.gridNav.v1')||'null'));}catch{gridNav={...defaultGridNav};}
       overlaySettings=normalizeOverlay(s.overlaySettings);
       excel.setEditTools?.(editTools);
@@ -678,6 +868,7 @@
     });
     document.addEventListener('keydown',handleKey,true);
     restoreLastFiles();
+    initDailyLogFromDisk();
     (async()=>{
       try {
         const {getCurrentWindow}=await import('@tauri-apps/api/window');if(!alive)return;
@@ -765,6 +956,10 @@
         <button disabled={busy} on:click={()=>showGoogleSheets('open')}>Mở Google Sheets… <kbd>{mod}+Alt+O</kbd></button>
         <button disabled={!excelFile||busy} on:click={()=>showGoogleSheets('push')}>Đẩy bảng hiện tại lên Google Sheets…</button>
         <hr/>
+        <button disabled={busy} on:click={()=>menuAction(openDailyReport)}>Báo cáo đã check theo ngày… <kbd>{readable(keymap.dailyReportOpen)}</kbd></button>
+        <button disabled={busy||(!excelFile&&!pdfFile)} on:click={()=>menuAction(()=>checkCurrentFile('ra_soat'))}>Check Rà soát file đang xem <kbd>{readable(keymap.dailyCheckRaSoat)}</kbd></button>
+        <button disabled={busy||(!excelFile&&!pdfFile)} on:click={()=>menuAction(()=>checkCurrentFile('day'))}>Check Đẩy file đang xem <kbd>{readable(keymap.dailyCheckDay)}</kbd></button>
+        <hr/>
         <button disabled={busy} on:click={()=>menuAction(openExcelFolder)}>Mở thư mục Excel…</button>
         {#if excelFolder?.entries?.length}<button disabled={busy} on:click={()=>menuAction(openQuickExcelFinder)}>Tìm nhanh file Excel ({excelFolder.entries.length}) <kbd>{mod}+Shift+E</kbd></button>{/if}
         <button disabled={busy} on:click={()=>menuAction(openPdfFolder)}>Mở thư mục PDF…</button>
@@ -787,6 +982,9 @@
         <button on:click={()=>show(help)}>Hướng dẫn <kbd>F1</kbd></button><button on:click={()=>show(about)}>Thông tin phiên bản</button>
       </div>{/if}
     </div>
+    <button class="report-btn" class:has-items={todayReportCount>0} on:click={openDailyReport} disabled={busy} title={'Báo cáo các file đã check theo ngày ('+readable(keymap.dailyReportOpen)+')'}>
+      Báo cáo{todayReportCount?` (${todayReportCount})`:''}
+    </button>
     <div class="settings-menu-wrap">
       <button class="icon-tool" class:view-active={settingsMenu} title="Cài đặt" aria-label="Cài đặt" aria-haspopup="menu" aria-expanded={settingsMenu} on:click={toggleSettingsMenu}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -833,13 +1031,13 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList} onmarkchange={info=>handleTabMarkChange('ra_soat',info)} onsheetmark={handleSheetTabMark}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet} onmarkchange={info=>handleTabMarkChange('day',info)}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -866,6 +1064,7 @@
     {#if id==='pdfPrev'}<div class="page-key-note"><strong>Chuyển trang PDF</strong><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{#if keyIssue&&!recording}<p class="key-alert" role="alert">{keyIssue}</p>{/if}{/if}
     {#if id==='pdfFilePrev'}<div class="page-key-note"><strong>Chuyển file PDF trong thư mục</strong></div>{/if}
     {#if id==='excelFilePrev'}<div class="page-key-note"><strong>Chuyển file Excel trong thư mục</strong></div>{/if}
+    {#if id==='dailyReportOpen'}<div class="page-key-note"><strong>Báo cáo đã check theo ngày</strong></div>{/if}
     {#if id==='overlayRowDec'}<div class="page-key-note"><strong>Chữ nổi PDF (Từ hàng)</strong></div>{/if}
     <div class="keyrow"><span>{label}</span><div class="binding-controls"><button aria-label={'Đổi phím '+label} on:click={()=>{recording=id;keyIssue=''}}>{recording===id?'Nhấn phím mới…':readable(draft[id]||defaultKeys[id])}</button>{#if recording===id}<button class="cancel-recording" on:click={()=>{recording='';keyIssue=''}}>Hủy gán</button>{/if}</div></div>
     {#if keyIssue&&recording===id}<p class="key-alert" role="alert">{keyIssue}</p>{/if}
@@ -905,6 +1104,32 @@
 
 
 <OverlayPresets bind:this={positionPresets} onapply={changeOverlay} onmessage={tell}/>
+<DailyReportDialog
+  bind:this={dailyReportDialog}
+  report={dailyReport}
+  logPath={dailyLogPath}
+  activeExcel={activeExcelReportItem}
+  activePdf={activePdfReportItem}
+  reportKeys={keymap}
+  oncheck={(dateKey,category,item)=>{const res=upsertDailyEntry(dailyReport,dateKey,{...item,category});persistDailyReport(res.report);}}
+  onupdate={(dateKey,entryId,patch)=>persistDailyReport(updateDailyEntry(dailyReport,dateKey,entryId,patch))}
+  onremove={(dateKey,entryId)=>persistDailyReport(removeDailyEntry(dailyReport,dateKey,entryId))}
+  onclearday={(dateKey)=>persistDailyReport(clearDailyDate(dailyReport,dateKey))}
+  onselectlog={chooseDailyLogFile}
+  onimportlog={importDailyLogFile}
+  onscanmarked={scanMarkedSheetsForReport}
+  onresettabmarks={resetAllTabMarks}
+  onnotice={tell}
+/>
+<dialog bind:this={newDayDialog} aria-label="Đã sang ngày mới">
+  <h2>Đã sang ngày mới ({formatDateVi(todayKey())})</h2>
+  <p>Các dấu check tab trên thanh thư mục từ ngày <strong>{formatDateVi(newDayFromDate)}</strong> vẫn đang được đánh dấu. Bạn có muốn reset (xóa) các dấu check tab cũ để bắt đầu check ngày hôm nay không?</p>
+  <p><small>Lưu ý: Lịch sử báo cáo các ngày trước trong file log <code>.txt</code> vẫn được giữ nguyên.</small></p>
+  <div class="dialog-buttons">
+    <button on:click={()=>newDayDialog?.close()}>Giữ dấu cũ</button>
+    <button class="primary" on:click={resetAllTabMarks}>Reset dấu check tab</button>
+  </div>
+</dialog>
 <GoogleSheetsDialog
   bind:this={gsheetsDialog}
   hasWorkbook={!!excelFile}
@@ -926,7 +1151,7 @@
   .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:#ca8b27}
   .view-menu-wrap,.settings-menu-wrap{position:relative}
   .view-menulist{left:0;right:auto;width:215px}
-  .chrome-hidden>.global,.chrome-hidden>footer{display:none}
+  .chrome-hidden>.global,.chrome-hidden>footer,.is-fullscreen>footer{display:none}
   .fullscreen-float{position:fixed;top:6px;right:10px;z-index:80;display:flex;gap:5px;padding:4px 6px;background:rgba(241,245,247,.92);border:1px solid #b7c6d1;border-radius:6px;box-shadow:0 3px 14px rgba(24,57,75,.18);opacity:.48;transition:opacity .15s ease}
   .fullscreen-float:hover,.fullscreen-float:focus-within{opacity:1}
   .fullscreen-float button{font-size:12px;padding:2px 8px}
@@ -938,6 +1163,8 @@
   .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:650}
   .gsheets-btn{color:#1f5c46;border-color:#acc8ba}
   .gsheets-active{background:#dff0e6;border-color:#7fb098;color:#184f3b;font-weight:650}
+  .report-btn{height:27px;padding:0 9px;font-size:12px;color:#1f4f73;border-color:#b8cbda}
+  .report-btn.has-items{background:#e2effa;border-color:#84b4d8;color:#165685;font-weight:650}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */
   .panes>.parked{position:absolute;inset:0 auto auto 0;width:var(--park-width);height:var(--park-height);visibility:hidden;pointer-events:none;overflow:hidden}

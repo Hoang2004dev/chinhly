@@ -27,6 +27,7 @@
   export let onrefresh = () => {};
   export let onselect = () => {};
   export let onsynctoggle = () => {};
+  export let onmarkchange = () => {};
 
   const fmtKey = (k) => String(k || '').replace('Mod', 'Ctrl');
 
@@ -71,18 +72,30 @@
   $: reveal(activeId, entries);
   $: if (!folderName) tabMenu = null;
 
-  function applyMark(entry, markId = 'done', toggleSame = true) {
+  function applyMark(entry, markId = 'done', toggleSame = true, notify = true) {
     if (!entry?.name || !folderName) return null;
     const next = setPdfMark(pdfMarks, folderName, entry.name, markId, toggleSame);
     persistMarks(next);
     tabMenu = null;
     const after = getPdfMark(next, folderName, entry.name);
-    return { name: stripPdfExt(entry.name), mark: after, marked: !!after };
+    const info = { entry, name: stripPdfExt(entry.name), fileName: entry.name, folder: folderName, mark: after, marked: !!after };
+    if (notify) onmarkchange(info);
+    return info;
   }
 
   export function toggleActiveMark() {
     if (disabled || !activeEntry) return null;
-    return applyMark(activeEntry, 'done', true);
+    return applyMark(activeEntry, 'done', true, true);
+  }
+
+  export function ensureActiveMarked(markId = 'done') {
+    if (disabled || !activeEntry || activeMark) return null;
+    return applyMark(activeEntry, markId, false, false);
+  }
+
+  export function clearAllSavedMarks() {
+    persistMarks({});
+    tabMenu = null;
   }
 
   function clearAllMarks() {

@@ -3,6 +3,7 @@
   import { assertOverlayEdit } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import ExcelFileTabs from './excel/ExcelFileTabs.svelte';
+  import { countSheetRecordsFromRow } from './daily-report.js';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
@@ -22,7 +23,7 @@
   export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, overlayEditing = false, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
   export let folderName = '', folderEntries = [], activeFolderEntryId = '', loadingEntryId = '';
   export let excelFileKeys = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
-  export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {};
+  export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {}, onmarkchange = () => {}, onsheetmark = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
@@ -31,6 +32,20 @@
   let editingAt=null, input, bar, port, formatBar, dialogs, fileTabs;
   export function findExcelFile(){fileTabs?.openFinder();}
   export function toggleActiveExcelMark(){return fileTabs?.toggleActiveMark()??null;}
+  export function ensureActiveExcelMarked(markId='done'){return fileTabs?.ensureActiveMarked(markId)??null;}
+  export function clearAllExcelMarks(){fileTabs?.clearAllSavedMarks?.();}
+  export function countActiveSheetRecords(startRow=5){return model?countSheetRecordsFromRow(model.cells,startRow):0;}
+  export async function collectMarkedSheets(startRow=5){
+    if(!book)return [];
+    await syncDraft();
+    const marked=info.sheets.filter(s=>s.visible!==false&&!!s.color);
+    const out=[];
+    for(const s of marked){
+      const sh=s.id===sheetId&&model?model:await book.sheet(s.id);
+      out.push({sheetId:s.id,name:s.name,color:s.color,vbCount:countSheetRecordsFromRow(sh?.cells,startRow)});
+    }
+    return out;
+  }
   let zoom=1, width=0, height=0, sx=0, sy=0;
   const zoomPresets=[25,50,75,90,100,125,200,500];
   let wrapModes=new Map();
@@ -815,6 +830,12 @@
           (sheetId!==id?sheetId:info.sheets[Math.min(previous,info.sheets.length-1)].id):id;
         await setSheet(active);hits=[];queryVersion++;
       });
+      if(action==='color'){
+        const targetSheet=info.sheets.find(s=>s.id===id);
+        const cells=id===sheetId&&model?model.cells:(await book.sheet(id).catch(()=>null))?.cells;
+        const vbCount=countSheetRecordsFromRow(cells,5);
+        onsheetmark({sheetId:id,name:targetSheet?.name||oldName,color:value||'',marked:!!value,vbCount});
+      }
       status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
         delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
@@ -1243,6 +1264,7 @@
       {onopenfolder}
       onrefresh={onrefreshfolder}
       onselect={onselectentry}
+      {onmarkchange}
     />
   </div>
 </section>

@@ -553,7 +553,11 @@ pub(crate) fn save_with_options(
         unchanged(source, Some(current_source_hash))?;
         unchanged(&target, previous)?;
         excel_owner(&target)?;
-        let backup_path = previous.map(|h| backup(&target, h)).transpose()?;
+        let backup_path = if force_overwrite {
+            previous.map(|h| backup(&target, h)).transpose()?
+        } else {
+            None
+        };
         if previous.is_some() {
             fs::set_permissions(
                 staged.path(),

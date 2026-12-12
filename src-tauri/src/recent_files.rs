@@ -40,6 +40,7 @@ pub struct RecentFiles {
     pub pdf: Option<PathBuf>,
     pub pdf_folder: Option<PathBuf>,
     pub service_account: Option<PathBuf>,
+    pub daily_log_path: Option<PathBuf>,
     pub google_sheet: Option<RecentGoogleSheet>,
     pub recent_google_sheets: Vec<RecentGoogleSheet>,
     pub active_table: ActiveTableKind,
@@ -115,9 +116,17 @@ impl RecentStore {
             recent.excel_folder = Some(path.to_owned());
         })
     }
+    pub fn app_data_dir(&self) -> Option<&Path> {
+        self.path.parent()
+    }
     pub fn remember_service_account(&self, path: &Path) -> io::Result<()> {
         self.update(|recent| {
             recent.service_account = Some(path.to_owned());
+        })
+    }
+    pub fn remember_daily_log_path(&self, path: Option<&Path>) -> io::Result<()> {
+        self.update(|recent| {
+            recent.daily_log_path = path.map(Path::to_path_buf);
         })
     }
     pub fn remember_google_sheet(&self, entry: RecentGoogleSheet, make_active: bool) -> io::Result<()> {

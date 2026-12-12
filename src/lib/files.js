@@ -50,3 +50,7 @@ export async function gsheetReplyComment(sessionId,commentId,content='',action='
 export async function gsheetDeleteComment(sessionId,commentId){
   return invoke('gsheet_delete_comment',{sessionId,commentId});
 }
+export async function readDailyReportLog(){return invoke('read_daily_report_log');}
+export async function writeDailyReportLog(text){return invoke('write_daily_report_log',{text});}
+export async function selectDailyReportLog(createNew=false){return invoke('select_daily_report_log',{createNew});}
+export async function importDailyReportLog(){return invoke('import_daily_report_log');}
