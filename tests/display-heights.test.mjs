@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DisplayHeights } from '../src/lib/display-heights.js';
+import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from '../src/lib/display-heights.js';
 
 test('tallest cell determines view height; smaller edits release space without changing source heights',()=>{
   const source={2:35};
@@ -22,4 +22,17 @@ test('merged heading expands by its remaining deficit while hidden rows stay hid
   rows.measure('A1',1,4,94);
   rows.measure('G2',2,2,300);
   assert.deepEqual([...rows.offsets()],[0,30,30,94,94]);
+});
+
+test('Google default rows fit zoomed wrapped data while explicit sizes and hidden rows stay fixed',()=>{
+  const source={1:21,2:21,3:61,4:0,5:21};
+  const fixed=fixedDisplayRows(source,new Map([[5,21]]),true);
+  const rows=new DisplayHeights(6,source,0.75,fixed,GOOGLE_DEFAULT_ROW_HEIGHT);
+  rows.measure('A1',1,1,24);
+  rows.measure('D2',2,2,59.4);
+  rows.measure('C3',3,3,100);
+  rows.measure('B4',4,4,90);
+  rows.measure('A5',5,5,80);
+  assert.deepEqual([...rows.offsets()],[0,24,84,129.75,129.75,145.5,161.25]);
+  assert.equal(source[2],21);
 });

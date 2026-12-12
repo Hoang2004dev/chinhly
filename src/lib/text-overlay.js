@@ -54,21 +54,48 @@ export function overlayTarget(snapshot,pageInfo,settings){
     return {...info,ready:true,text:values.join('\n'),address:picked.map(c=>addr(row,c)).join(', '),reason:'Nhấp đúp từng ô chữ nổi trên PDF để sửa.'};
   }
   const address=addr(row,col),cell=m.cells[address]||{};
-  const merged=(m.merges||[]).some(v=>v.r1<=row&&row<=v.r2&&v.c1<=col&&col<=v.c2);
+  const merged=overlayMerge(m,row,col);
   const editable=Boolean(snapshot.editable&&!cell.formula&&!merged);
-  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,
+  const highlightable=Boolean(snapshot.editable&&(!merged||(row===merged.r1&&col===merged.c1)));
+  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,highlightable,
     reason:editable?'':cell.formula?'Ô công thức chỉ xem.':merged?'Ô gộp chỉ xem.':'Excel đang bận hoặc chỉ đọc.',
     workbook:snapshot.workbook,model:m,sheetId:snapshot.sheetId};
 }
-export function assertOverlayEdit(target,snapshot){
+function overlayMerge(model,row,col){
+  return model.merges?.find(m=>m.r1<=row&&row<=m.r2&&m.c1<=col&&col<=m.c2);
+}
+function assertOverlayAddress(target,snapshot){
   const m=snapshot?.model;
-  if(!target?.editable||!snapshot?.editable||!m||target.workbook!==snapshot.workbook||target.model!==m||target.sheetId!==snapshot.sheetId)
+  if(!target||!snapshot?.editable||!m||target.workbook!==snapshot.workbook||target.model!==m||target.sheetId!==snapshot.sheetId)
     throw Error('Sheet hoặc trạng thái Excel đã thay đổi. Hãy mở lại ô cần sửa.');
   if(!Number.isInteger(target.row)||!Number.isInteger(target.col)||target.row<1||target.row>m.maxRow||target.col<1||target.col>m.maxCol||target.address!==addr(target.row,target.col))
     throw Error('Địa chỉ ô không hợp lệ.');
-  const cell=m.cells[target.address]||{};
-  if(cell.formula||(m.merges||[]).some(v=>v.r1<=target.row&&target.row<=v.r2&&v.c1<=target.col&&target.col<=v.c2)||String(cell.raw??'')!==target.raw)
+}
+export function assertOverlayEdit(target,snapshot){
+  assertOverlayAddress(target,snapshot);
+  const m=snapshot.model,cell=m.cells[target.address]||{};
+  if(!target.editable||cell.formula||overlayMerge(m,target.row,target.col)||String(cell.raw??'')!==target.raw)
     throw Error('Ô đã thay đổi, là ô công thức hoặc ô gộp. Hãy kiểm tra lại.');
+}
+export function overlayHighlightFormat(target,snapshot,color){
+  assertOverlayAddress(target,snapshot);
+  const merged=overlayMerge(snapshot.model,target.row,target.col);
+  if(!target.highlightable||(merged&&(target.row!==merged.r1||target.col!==merged.c1)))
+    throw Error('Hãy chọn ô đầu tiên của vùng gộp để tô màu.');
+  const cell=snapshot.model.cells[target.address];
+  let current=cell?.style?.fill;
+  if(snapshot.workbook.liveSync){
+    // Conditional formatting can hide the directly applied color.
+    const entered=cell?.enteredFormat?.fill;
+    const style=entered?.colorStyle??entered;
+    const rgb=style?.rgbColor??entered?.legacyColor;
+    if(rgb){
+      current='#'+['red','green','blue'].map(k=>Math.round((rgb[k]??0)*255).toString(16).padStart(2,'0')).join('');
+    }else if(!entered){
+      current=null;
+    }
+  }
+  return {fill:current?.toLowerCase()===color.toLowerCase()?null:color};
 }
 // Allow even the final short page to reach the same top anchor as earlier pages.
 export function overlaySurfaceHeight(layout,viewHeight,enabled){

@@ -18,6 +18,7 @@
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true, excelZoom=1;
+  let quickHighlightColor='#ff0000';
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
   let paneMode='both', excelSlot, pdfSlot;
@@ -50,6 +51,7 @@
   }
   function revealPane(kind){setPaneMode(showPaneMode(paneMode,kind));}
   $: overlay=overlayTarget(overlaySnapshot,pageInfo,overlaySettings);
+  $: overlayRow=overlayOn && excelVisible && pdfVisible && overlay.ready ? overlay.row : 0;
   function changeOverlay(patch){overlaySettings=normalizeOverlay({...overlaySettings,...patch});return remember();}
   function stepOverlayFirstRow(delta){
     const next=normalizeOverlay({...overlaySettings,firstRow:overlaySettings.firstRow+delta}).firstRow;
@@ -61,6 +63,10 @@
   function moveOverlay(positions){
     const saved=changeOverlay({positions:{...overlaySettings.positions,...positions}});
     tell(saved?'Đã lưu bố cục chữ nổi theo cột.':'Đã di chuyển chữ; không lưu được cài đặt vị trí trên máy.');
+  }
+  async function highlightOverlayCell(target){
+    if(!pdfVisible||!overlayOn||!target?.highlightable||busy||overlayEditTarget||dialogOpen())return;
+    try{await excel.toggleOverlayHighlight(target,quickHighlightColor);}catch(e){error(e);}
   }
   function openOverlayEdit(target){
     if(!pdfVisible||!overlayOn||!target?.editable||busy||overlayEditTarget||dialogOpen())return;
@@ -92,7 +98,7 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,excelZoom}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,excelZoom,quickHighlightColor}));return true;}catch{return false;}}
   function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
   function adjust(kind,input){const n=stepValue(input.value,steps[kind]);steps={...steps,[kind]:n};input.value=n;remember()}
   function dialogOpen(){return !!document.querySelector('dialog[open]')}
@@ -361,6 +367,7 @@
       keymap=normalizeKeymap(s.keymap);
       split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;
       overlaySettings=normalizeOverlay(s.overlaySettings);
+      if(typeof s.quickHighlightColor==='string' && /^#[0-9a-f]{6}$/i.test(s.quickHighlightColor))quickHighlightColor=s.quickHighlightColor.toLowerCase();
       excelZoom=typeof s.excelZoom==='number'&&Number.isFinite(s.excelZoom)&&s.excelZoom>=0.25&&s.excelZoom<=5?s.excelZoom:1;
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
@@ -487,6 +494,13 @@
       {#if settingsMenu}
         <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
           <button on:click={showKeys}><span>Phím tắt</span></button>
+          <label class="setting-row">
+            <span>Màu đánh dấu ô</span>
+            <input type="color" value={quickHighlightColor} on:change={e=>{
+              quickHighlightColor=e.currentTarget.value;
+              if(!remember())tell('Không lưu được màu đánh dấu ô trên máy.');
+            }}/>
+          </label>
           <hr/>
           <div class="setting-section">Tốc độ cuộn (px)</div>
           {#each ['excel','pdf'] as kind}
@@ -509,13 +523,13 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -574,6 +588,7 @@
   .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}
   .setting-row{justify-content:space-between;padding:4px 6px;font-size:12.5px}
   .setting-row input{width:76px;height:26px;text-align:right}
+  .setting-row input[type="color"]{width:38px;padding:2px;cursor:pointer}
   .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:600}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */

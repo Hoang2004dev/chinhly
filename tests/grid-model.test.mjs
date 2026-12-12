@@ -1,11 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {addr,position,selectedPoints,offsets,indexAt,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,sheetMatches} from '../src/lib/grid-model.js';
+import {addr,position,selectedPoints,offsets,indexAt,scrollTopForRow,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,sheetMatches} from '../src/lib/grid-model.js';
 
 test('1-based addresses and native scroll skip zero-height rows',()=>{
   for(const c of [1,26,27,52,255,512])assert.deepEqual(position(addr(193,c)),{r:193,c});
   const y=offsets(6,{2:0,3:50},20,2);
   assert.equal(indexAt(y,39),1);assert.equal(indexAt(y,40),3);assert.equal(y[3],140);
+});
+test('following the overlay reveals the mapped row with the least vertical scroll',()=>{
+  const y=offsets(5,{2:0,3:75,5:180},20,1);
+  assert.equal(scrollTopForRow(y,3,0,80),15);
+  assert.equal(scrollTopForRow(y,3,15,80),15);
+  assert.equal(scrollTopForRow(y,3,110,80),20);
+  assert.equal(scrollTopForRow(y,5,0,80),115);
+  assert.equal(scrollTopForRow(y,2,80,80),80);
+  assert.equal(scrollTopForRow(y,6,80,80),80);
 });
 test('viewport renders merge owner above viewport without covered duplicate cells',()=>{
   const y=offsets(100000,{},24,1),x=offsets(512,{},80,1);

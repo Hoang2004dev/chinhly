@@ -1,6 +1,6 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
-  import { assertOverlayEdit } from './text-overlay.js';
+  import { assertOverlayEdit, overlayHighlightFormat } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
@@ -8,16 +8,18 @@
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
   import { editorMove, dragSize } from './interaction.js';
-  import { DisplayHeights } from './display-heights.js';
+  import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
+  import { googleCellBorders } from './gsheet-borders.js';
   import { rangeTSV } from './clipboard-range.js';
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
   import {
-    LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt,
+    LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
   } from './grid-model.js';
 
   export let enterDown = true;
+  export let overlayRow = 0;
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
@@ -29,7 +31,9 @@
   let zoom=1, width=0, height=0, sx=0, sy=0;
   const zoomPresets=[25,50,75,90,100,125,200,500];
   let wrapModes=new Map();
-  $: currentWrapMode=selected.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(cell.r,cell.c))||'clip');
+  $: defaultStyle=info.liveSync?model?.defaultStyle||{}:{};
+  $: defaultWrap=info.liveSync?defaultStyle.wrapMode||'overflow':'';
+  $: currentWrapMode=selected.style?.wrapMode||(selected.style?.wrap?'wrap':wrapModes.get(sheetId+':'+addr(cell.r,cell.c)))||defaultWrap||'clip';
   let fontChoice='Times New Roman', fontSize='15';
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
   let askLabel='', askValue='', askKind='', settle, modal='', query='', replacement='', scope='sheet';
@@ -41,14 +45,11 @@
   $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
   $: if(!model||frozen)axisMenu=null;
-  $: rowReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
-    info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
-    model?.protected?'Sheet đang được bảo vệ.':
-    selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
-  $: colReason=info.liveSync?'Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.':
-    info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
-    model?.protected?'Sheet đang được bảo vệ.':
-    selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'';
+  $: editReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi chỉnh sửa.':
+    info.readOnly?'Workbook đang ở chế độ chỉ đọc.':model?.protected?'Sheet đang được bảo vệ.':'';
+  $: editDisabled=!model||frozen||!!editReason;
+  $: rowReason=editReason||(selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'');
+  $: colReason=editReason||(selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'');
   const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
   const empty={cells:[],rows:[],cols:[]};
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
@@ -60,19 +61,22 @@
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
   $: selected=model?.cells[addr(cell.r,cell.c)]||{};
   $: if(!editMode) draft=String(selected.raw??'');
-  $: fontChoice=selected.style?.font||'Times New Roman';
-  $: fontSize=String(selected.style?.size||15);
+  $: selectedStyle={...defaultStyle,...selected.style};
+  $: fontChoice=selectedStyle.font||'Times New Roman';
+  $: fontSize=String(selectedStyle.size||15);
   $: nr=Math.min(100000,Math.max(1,model?.maxRow||1));
   $: nc=Math.min(512,Math.max(1,model?.maxCol||1));
   $: scale=zoom;
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
-  $: configureHeights(model,nr,scale);
+  let pendingOverlayRow;
+  $: pendingOverlayRow=overlayRow;
+  $: configureHeights(model,nr,scale,info.liveSync);
   $: mergeTable=mergeIndex(model?.merges);
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
   $: exactMerged=intersectingMerges.length===1&&intersectingMerges[0].r1===region.r1&&intersectingMerges[0].c1===region.c1&&intersectingMerges[0].r2===region.r2&&intersectingMerges[0].c2===region.c2;
-  $: canMerge=!!model&&!frozen&&!info.readOnly&&!info.liveSync&&!model.protected&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
-  $: canUnmerge=!!model&&!frozen&&!info.readOnly&&!info.liveSync&&!model.protected&&!extras.length&&intersectingMerges.length>0;
+  $: canMerge=!editDisabled&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
+  $: canUnmerge=!editDisabled&&!extras.length&&intersectingMerges.length>0;
   $: outline=selectionMode==='cells' && region.r1===region.r2 && region.c1===region.c2
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
@@ -101,12 +105,12 @@
       }
     });
   }
-  function configureHeights(sheet, rows, factor){
+  function configureHeights(sheet, rows, factor, liveSync){
     if (heightModel === sheet && heightScale === factor && heightLayout.base.length === rows+1) return;
     const at=heightModel && heightModel.id===sheet?.id ? topAnchor(ys,sy) : null;
     heightModel=sheet; heightScale=factor;
-    const fixed=new Set([...(fixedRows.get(sheet?.id)||[])].filter(([r,v])=>Math.abs((sheet?.heights?.[r]??-1)-v)<1).map(([r])=>r));
-    heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed);
+    const fixed=fixedDisplayRows(sheet?.heights,fixedRows.get(sheet?.id),liveSync);
+    heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed,liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24);
     installHeights(heightLayout.base,at);
   }
   afterUpdate(()=>{
@@ -117,11 +121,23 @@
       const node=label.parentElement;
       // The inner span is never flex-shrunk. It is laid out by the actual
       // WebView using the same font, width, zoom and wrapping as the user sees.
-      const required=label.getBoundingClientRect().height+5; // 2px per edge + bottom rule
+      const required=label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight);
       if(heightLayout.measure(node.id,Number(node.getAttribute('aria-rowindex')),Number(node.dataset.endrow),required)) changed=true;
     }
-    if(!changed) return;
-    installHeights(heightLayout.offsets(),topAnchor(ys,sy));
+    if(changed) {
+      installHeights(heightLayout.offsets(),topAnchor(ys,sy));
+      return;
+    }
+    if(!pendingOverlayRow || frozen || editMode || port.clientHeight<=TOP) return;
+    const previous=port.scrollTop;
+    const next=scrollTopForRow(ys,pendingOverlayRow,previous,port.clientHeight-TOP);
+    if(Math.abs(next-previous)>0.5) {
+      port.scrollTop=next;
+      sy=port.scrollTop;
+      // A newly visible wrapped row may be measured on the next render.
+      if(sy!==previous) return;
+    }
+    pendingOverlayRow=0;
   });
 
   function editRect(p,mt,xx,yy){
@@ -131,11 +147,12 @@
   function rect(r,c,r2,c2,xx,yy){
     return 'left:'+(LEFT+xx[c-1])+'px;top:'+(TOP+yy[r-1])+'px;width:'+(xx[Math.min(xx.length-1,c2)]-xx[c-1])+'px;height:'+(yy[Math.min(yy.length-1,r2)]-yy[r-1])+'px;';
   }
-  function styles(s={},factor=1,mode='',hasText=false){
+  function styles(cellStyle={},factor=1,mode='',hasText=false,defaults={}){
+    const s={...defaults,...cellStyle};
     const hex=x=>/^#[0-9a-f]{6}$/i.test(x||'')?x:'';
     const family=String(s.font||'Calibri').replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
     const align=['left','center','right'].includes(s.align)?s.align:'left';
-    const bg=hex(s.fill)||(hasText?'white':'transparent');
+    const bg=hex(cellStyle.fill)||(hasText?hex(defaults.fill)||'white':'transparent');
     const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
     return 'font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
@@ -150,6 +167,7 @@
   function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
   function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
+    const switchingSheet=id!==sheetId || !restore;
     book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
     model=next;sheetId=id;editMode='';editingAt=null;
@@ -159,6 +177,7 @@
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
     selectionMode=v.selectionMode||'cells';
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
+    if(switchingSheet)pendingOverlayRow=overlayRow;
   }
   export async function load(bytes,name) {
     return loadProvider(assertSheetProvider(providerFactory()),name,bytes);
@@ -182,8 +201,21 @@
       pollMs:4000,
       onSyncState:s=>{syncState=s;onSyncState?.(s);},
       getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
-      onRemoteUpdate:(id,patch)=>{
-        if(id!==sheetId||!model||!patch)return;
+      onRemoteUpdate:(id,patch,updatedSheet,historyState)=>{
+        if(candidate!==book||id!==sheetId||!model)return;
+        if(updatedSheet){
+          if(Math.min(100000,updatedSheet.maxRow)!==nr)fixedRows.delete(id);
+          model=updatedSheet;
+          const inBounds=p=>({r:clamp(p.r,1,model.maxRow),c:clamp(p.c,1,model.maxCol)});
+          cell=inBounds(cell);anchor=inBounds(anchor);
+          extras=extras.filter(p=>p.r<=model.maxRow&&p.c<=model.maxCol);
+          const tab=info.sheets.find(s=>s.id===id);
+          if(tab&&tab.color!==model.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:model.color}:s)};
+          state(historyState);
+          hits=[];queryVersion++;
+          return;
+        }
+        if(!patch)return;
         for(const [k,v] of Object.entries(patch)){
           if(v){
             model.cells[k]=v;
@@ -275,6 +307,13 @@
     status='Đã sửa '+target.address+' · '+model.name;
   }
   export function getLocation(){return model?{sheetId,sheet:model.name,cell:addr(cell.r,cell.c)}:null;}
+  export async function toggleOverlayHighlight(target,color){
+    const change={r:target.row,c:target.col};
+    await queueEdit(target.sheetId,[change],()=>overlayHighlightFormat(target,{
+      model,sheetId,workbook:book,editable:ready()&&!editMode
+    },color));
+    status=(change.format.fill?'Đã tô màu ô ':'Đã xóa màu nền ô ')+target.address+' · '+target.sheet;
+  }
   export async function goToLocation(location){
     const p=position(String(location?.cell||'')),id=location?.sheetId;
     if(!book||!p||!info.sheets.some(s=>s.id===id))throw Error('Sheet hoặc địa chỉ của mốc không còn trong workbook.');
@@ -318,11 +357,15 @@
       remember();await setSheet(info.sheets[next].id);return true;
     });}finally{frozen=false;}
   }
-  function queueEdit(id,changes){
+  function queueEdit(id,changes,resolveFormat=null){
     if(!changes.length)return Promise.resolve();
     if(changes.length>LIMIT)return Promise.reject(Error('Mỗi thao tác tối đa 50.000 ô.'));
     pending++;
     return serial(async()=>{
+      if(resolveFormat){
+        const format=await resolveFormat();
+        for(const change of changes)change.format=format;
+      }
       const result=await book.edit(id,changes);state(result);hits=[];queryVersion++;
       if(sheetId===id){
         if(result.cells){
@@ -399,7 +442,7 @@
   }
   function applyWrapMode(mode){
     if(!ready())return;
-    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
+    if(info.liveSync){format({wrapMode:mode});focusGrid();return;}
     const pts=points(), next=new Map(wrapModes);
     let needFormat=false;
     for(const p of pts){
@@ -413,14 +456,23 @@
   }
   async function applyMerge(mode){
     if(!ready()||extras.length)return;
-    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     if(mode==='merge'&&(selectionMode!=='cells'||(region.r1===region.r2&&region.c1===region.c2)||exactMerged))return;
     if(mode==='unmerge'&&!intersectingMerges.length)return;
-    const id=sheetId, q={...region};
-    await syncDraft();
+    const id=sheetId, q=info.liveSync&&mode==='unmerge'&&region.r1===region.r2&&region.c1===region.c2
+      ? {...intersectingMerges[0]} : {...region};
     working=true;pending++;frozen=true;
     try{
+      await syncDraft();
       await serial(async()=>{
+        if(info.liveSync&&mode==='merge'){
+          const anchorRef=addr(q.r1,q.c1);
+          const losesContent=Object.entries(model.cells).some(([ref,value])=>{
+            if(ref===anchorRef||String(value.raw??'')==='')return false;
+            const p=position(ref);
+            return p&&inside(q,p.r,p.c);
+          });
+          if(losesContent&&await ask('Gộp vùng này và xóa nội dung ở các ô ngoài '+anchorRef+'?','confirm')===null)return;
+        }
         state(await book.merge(id,q,mode));
         hits=[];queryVersion++;
         if(id===sheetId){
@@ -428,13 +480,27 @@
           if(mode==='merge')select({r:q.r1,c:q.c1});
           else if(selectionMode==='cells'){anchor={r:q.r1,c:q.c1};cell={r:q.r2,c:q.c2};}
           await tick();reveal(cell);
-          status=(mode==='merge'?'Đã gộp vùng ':'Đã hủy gộp vùng ')+addr(q.r1,q.c1)+':'+addr(q.r2,q.c2)+'. Ctrl+Z / ⌘Z để hoàn tác.';
+          status=(mode==='merge'?'Đã gộp vùng ':'Đã hủy gộp vùng ')+addr(q.r1,q.c1)+':'+addr(q.r2,q.c2)+(info.liveSync?'.':'. Ctrl+Z / ⌘Z để hoàn tác.');
         }
       });
       focusGrid();
     }finally{pending--;frozen=false;working=false;}
   }
-  function format(patch){if(!ready())return;if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}fire((async()=>{await syncDraft();await queueEdit(sheetId,points().map(p=>({...p,format:patch})));})());}
+  function format(patch,toggleField){
+    if(!ready())return;
+    fire((async()=>{
+      const id=sheetId, changes=points().map(p=>({...p,format:patch}));
+      const ref=addr(cell.r,cell.c);
+      const toggle=info.liveSync&&toggleField?async()=>{
+        const sheet=await book.sheet(id);
+        const current=sheet.cells[ref]?.style?.[toggleField]??sheet.defaultStyle?.[toggleField];
+        return {[toggleField]:!current};
+      }:null;
+      await syncDraft();
+      try{await queueEdit(id,changes,toggle);}
+      catch(error){if(id===sheetId)model=model;throw error;}
+    })());
+  }
   async function history(redo){
     if(frozen||!book)return;await syncDraft();return serial(async()=>{
       remember();state(await (redo?book.redo():book.undo()));info=await book.info();
@@ -488,7 +554,7 @@
     if(!mod&&dir[k]){e.preventDefault();move(...dir[k],e.shiftKey);return;}
     if(mod&&['pageup','pagedown'].includes(k)){e.preventDefault();const idx=info.sheets.findIndex(s=>s.id===sheetId);changeSheet(info.sheets[clamp(idx+(k==='pagedown'?1:-1),0,info.sheets.length-1)].id);return;}
     if(mod&&['z','y','b','i','u','d'].includes(k)){e.preventDefault();if(k==='z'||k==='y')fire(history(k==='y'||e.shiftKey));
-      else if(k==='d')fire(fillDown());else {const prop={b:'bold',i:'italic',u:'underline'}[k];format({[prop]:!selected.style?.[prop]});}return;}
+      else if(k==='d')fire(fillDown());else {const prop={b:'bold',i:'italic',u:'underline'}[k];format({[prop]:!selectedStyle[prop]},prop);}return;}
     if(mod)return;
     if(k==='f2'||k==='enter'){e.preventDefault();startEdit();}
     else if(k==='tab'){e.preventDefault();move(0,e.shiftKey?-1:1);}
@@ -502,7 +568,6 @@
   }
   function beginResize(e,handle){
     if(!ready())return;
-    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
     e.preventDefault();e.stopPropagation();if(editMode)fire(syncDraft());focusGrid();
     const kind=handle.dataset.kind,n=Number(handle.dataset.index),axis=kind==='rows'?ys:xs;
     const indices=selectionMode=== (kind==='rows'?'rows':'columns') && (kind==='rows'?n>=region.r1&&n<=region.r2:n>=region.c1&&n<=region.c2)
@@ -517,15 +582,29 @@
     resizeGuide={kind:d.kind,edge:d.edge+(d.value-d.size)*d.scale};
   }
   function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
+  async function applyLayout(id,options,fixHeight=false){
+    pending++;
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        state(await book.layout(id,options));
+        if(fixHeight){
+          const rows=fixedRows.get(id)||new Map();
+          for(const [index,size] of Object.entries(options.rows))rows.set(Number(index),size);
+          fixedRows.set(id,rows);
+        }
+        if(options.autoRows){
+          const rows=fixedRows.get(id);
+          for(const row of options.autoRows)rows?.delete(row);
+        }
+        if(id===sheetId)model=await book.sheet(id);
+      });
+    }finally{pending--;}
+  }
   async function applyResize(d){
     if(!d||d.value===undefined||!ready()||d.id!==sheetId)return;
     const vals=Object.fromEntries(d.indices.map(n=>[n,d.value]));
-    await syncDraft();await serial(async()=>{
-      state(await book.layout(d.id,{[d.kind]:vals}));
-      if(d.kind==='rows'){const rows=fixedRows.get(d.id)||new Map();d.indices.forEach(n=>rows.set(n,d.value));fixedRows.set(d.id,rows);}
-      else {zoom=scale;}
-      model=await book.sheet(d.id);
-    });
+    await applyLayout(d.id,{[d.kind]:vals},d.kind==='rows');
   }
   function down(e){
     if(frozen||!model||e.button!==0||e.target===input||e.target?.closest('textarea'))return;
@@ -703,9 +782,19 @@
       return false;
     }finally{working=false;pending--;frozen=false;}
   }
+  function selectedDimensions(kind){
+    const rows=kind==='rows', start=rows?region.r1:region.c1, end=rows?region.r2:region.c2;
+    const indices=new Set(Array.from({length:end-start+1},(_,i)=>start+i));
+    for(const p of extras)indices.add(rows?p.r:p.c);
+    return Array.from(indices);
+  }
   async function fitRowHeights(){
     if(!ready())return;
-    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
+    const id=sheetId;
+    if(info.liveSync){
+      await applyLayout(id,{autoRows:selectedDimensions('rows')});
+      return;
+    }
     const target = new Set(points().map(p=>p.r)), sizes={};
     const ctx = document.createElement('canvas').getContext('2d');
     if(!ctx)throw Error('Không đọc được kích thước chữ trên thiết bị này.');
@@ -733,15 +822,15 @@
       }
       sizes[p.r]=Math.min(545,Math.max(sizes[p.r]||16,Math.ceil(lines*px*1.22+5)));
     }
-    if(Object.keys(sizes).length)await serial(async()=>{state(await book.layout(sheetId,{rows:sizes}));model=await book.sheet(sheetId);});
+    if(Object.keys(sizes).length)await applyLayout(id,{rows:sizes});
   }
   async function resizeDim(kind){
     if(!ready())return;
-    if(info.liveSync){status='Chế độ Google Sheet chỉ hỗ trợ sửa nội dung ô.';return;}
+    const id=sheetId, indices=selectedDimensions(kind);
     const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??80));
     if(!Number.isFinite(n)||n<=0)return;
-    const vals={};for(const p of points())vals[kind==='rows'?p.r:p.c]=n;
-    await serial(async()=>{state(await book.layout(sheetId,{[kind]:vals}));model=await book.sheet(sheetId);});
+    const vals=Object.fromEntries(indices.map(i=>[i,info.liveSync?Math.max(1,Math.round(n)):n]));
+    await applyLayout(id,{[kind]:vals},info.liveSync&&kind==='rows');
   }
   async function showAxisMenu(kind,e){
     if(!model||frozen)return;
@@ -790,6 +879,7 @@
         const opts=col?{action:action==='delete'?'delete':'insert',start,count,templateCol:before}
           :{action:action==='delete'?'delete':'insert',start,count,templateRow:before};
         const result=await (col?book.cols(id,opts):book.rows(id,opts));
+        if(info.liveSync&&!col)fixedRows.delete(id);
         state(result);hits=[];queryVersion++;
         if(id===sheetId){
           model=await book.sheet(id);
@@ -797,7 +887,7 @@
           pick(Math.min(start,max));
           if(action!=='delete')pick(Math.min(start+count-1,max),true);
           await tick();reveal(col?{r:1,c:Math.min(start,max)}:{r:Math.min(start,max),c:1});
-          status=(action==='delete'?'Đã xóa ':'Đã chèn ')+count+' '+noun+'. Ctrl+Z / ⌘Z để hoàn tác.';
+          status=(action==='delete'?'Đã xóa ':'Đã chèn ')+count+' '+noun+(info.liveSync?'.':'. Ctrl+Z / ⌘Z để hoàn tác.');
         }
       });
       axisMenu=null;focusGrid();
@@ -823,9 +913,8 @@
   {#if tools}
     <ExcelFormatBar
       bind:this={formatBar}
-      disabled={!model||frozen}
-      liveSync={!!info.liveSync}
-      selectedStyle={selected.style||{}}
+      disabled={editDisabled}
+      {selectedStyle}
       bind:fontChoice
       bind:fontSize
       {currentWrapMode}
@@ -852,7 +941,7 @@
     <div class="formula">
       <output>{model?addr(cell.r,cell.c):'—'}</output>
       <input aria-label="Nội dung ô đang chọn" bind:this={bar} value={draft}
-        disabled={!model||frozen||model.protected||info.readOnly||(info.liveSync&&syncState.metadataUncertain)}
+        disabled={editDisabled}
         on:focus={()=>startEdit(undefined,'bar')} on:input={e=>draft=e.currentTarget.value}
         on:keydown={editorKey} on:blur={()=>{if(editMode==='bar')fire(commitEdit());}}>
     </div>
@@ -872,17 +961,18 @@
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
       on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
       {#if model}
-        <div class="space" style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
+        <div class="space" class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
             {@const value=model.cells[addr(p.r,p.c)]}
             {@const active=cell.r===p.r&&cell.c===p.c}
             {@const extra=extraKeys.has(addr(p.r,p.c))}
             {@const chosen=inside(region,p.r,p.c)||extra}
-            {@const wrapMode=value?.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(p.r,p.c))||'')}
+            {@const wrapMode=value?.style?.wrapMode||(value?.style?.wrap?'wrap':wrapModes.get(sheetId+':'+addr(p.r,p.c)))||defaultWrap}
+            {@const borders=info.liveSync?googleCellBorders(model.cells,p,scale):''}
             <div role="gridcell" id={'dc-'+addr(p.r,p.c)} aria-rowindex={p.r} aria-colindex={p.c}
               aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
-              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text)}><span class="cell-value">{value?.text??''}</span></div>
+              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text,defaultStyle)+borders}><span class="cell-value">{value?.text??''}</span></div>
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
@@ -898,7 +988,7 @@
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
-              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true)} on:keydown={editorKey}
+              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true,defaultStyle)} on:keydown={editorKey}
               on:blur={()=>{if(editMode==='cell')fire(commitEdit());}}></textarea>
           {/if}
         </div>
@@ -970,6 +1060,7 @@
   .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
   .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
   .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .hide-gridlines .data{border-color:transparent}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}

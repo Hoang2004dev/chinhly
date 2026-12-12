@@ -25,6 +25,10 @@ export async function gsheetUpdateCells(spreadsheetId, sheetTitle, changes) {
   return invoke('gsheet_update_cells', { spreadsheetId, sheetTitle, changes });
 }
 
+export function gsheetGridUpdate(spreadsheetId, sheetId, operations) {
+  return invoke('gsheet_grid_update', { spreadsheetId, sheetId, operations });
+}
+
 export async function gsheetSheetAction(spreadsheetId, sheetId, action, value, targetSheetId = null) {
   return invoke('gsheet_sheet_action', { spreadsheetId, sheetId, action, value, targetSheetId });
 }

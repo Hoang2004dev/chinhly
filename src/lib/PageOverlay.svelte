@@ -2,8 +2,9 @@
   import {tick} from 'svelte';
   import {moveOverlayCells,overlayBackground} from './text-overlay.js';
   export let cells=[], settings, page, blocked=false, editTarget=null, draft='', saving=false, error='';
-  export let onmove=()=>{}, onedit=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  export let onmove=()=>{}, onedit=()=>{}, onhighlight=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   let layer, editor, drag=null, preview={};
+  let stationaryReleases=0;
   let focusedTarget=null;
   $: backing=overlayBackground(settings);
   $: canDrag=settings.dragMode!=='off'&&!blocked&&!editTarget;
@@ -13,23 +14,34 @@
     if(blocked||editTarget||settings.dragMode==='off'||e.button!==0||!e.isPrimary||drag)return;
     const b=layer.getBoundingClientRect();if(!b.width||!b.height)return;
     e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);
-    drag={pointer:e.pointerId,node:e.currentTarget,x:e.clientX,y:e.clientY,width:b.width,height:b.height,
+    drag={pointer:e.pointerId,node:e.currentTarget,x:e.clientX,y:e.clientY,width:b.width,height:b.height,moved:false,
       cells,columns:settings.dragMode==='row'?cells.map(c=>c.col):[cell.col]};
     preview={};
   }
   function move(e){
     if(!drag||drag.pointer!==e.pointerId)return;
-    preview=moveOverlayCells(drag.cells,drag.columns,(e.clientX-drag.x)*100/drag.width,(e.clientY-drag.y)*100/drag.height);
+    const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+    if(Math.abs(dx)>1||Math.abs(dy)>1)drag.moved=true;
+    if(drag.moved)preview=moveOverlayCells(drag.cells,drag.columns,dx*100/drag.width,dy*100/drag.height);
   }
   function finish(e,cancel=false){
     if(!drag||drag.pointer!==e.pointerId)return;
     if(!cancel)move(e);
     const saved=preview, d=drag;drag=null;preview={};
     if(d.node.hasPointerCapture(e.pointerId))d.node.releasePointerCapture(e.pointerId);
-    if(!cancel&&Object.keys(saved).length&&(Math.abs(e.clientX-d.x)>1||Math.abs(e.clientY-d.y)>1))onmove(saved);
+    stationaryReleases=cancel||d.moved?0:Math.min(2,stationaryReleases+1);
+    if(!cancel&&Object.keys(saved).length)onmove(saved);
+  }
+  function highlight(cell){
+    if(canDrag&&cell.highlightable)onhighlight(cell);
   }
   function nudge(e,c){
     if(blocked||editTarget||settings.dragMode==='off')return;
+    if((e.key==='Enter'||e.key===' ')&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)highlight(c);
+      return;
+    }
     const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
     if(!delta)return;e.preventDefault();e.stopPropagation();const f=e.shiftKey?5:1;
     onmove(moveOverlayCells(cells,settings.dragMode==='row'?cells.map(c=>c.col):[c.col],delta[0]*f,delta[1]*f));
@@ -55,7 +67,12 @@
       {:else}
         <div class="cell-tools">
           <!-- Keep the grip in layout when locked: removing it shifts the value upward. -->
-          <button class="grip" class:grip-hidden={!canDrag} disabled={!canDrag} aria-label={'Kéo '+(settings.dragMode==='row'?'cả hàng':'ô '+c.address)} title="Kéo để đặt vị trí; phím mũi tên để chỉnh nhẹ" on:pointerdown={e=>start(e,c)} on:pointermove={move} on:pointerup={e=>finish(e)} on:pointercancel={e=>finish(e,true)} on:lostpointercapture={e=>finish(e,true)} on:keydown={e=>nudge(e,c)}>✥</button>
+          <button class="grip" class:grip-hidden={!canDrag} disabled={!canDrag} type="button"
+            aria-label={'Kéo '+(settings.dragMode==='row'?'cả hàng':'ô '+c.address)+(c.highlightable?'. Nhấp đúp hoặc nhấn Enter để tô hoặc xóa màu nền ô '+c.address:'')}
+            title={'Kéo để đặt vị trí. Dùng phím mũi tên để chỉnh nhẹ.'+(c.highlightable?' Nhấp đúp hoặc nhấn Enter để tô hoặc xóa màu nền ô '+c.address+'.':'')}
+            on:pointerdown={e=>start(e,c)} on:pointermove={move} on:pointerup={e=>finish(e)}
+            on:pointercancel={e=>finish(e,true)} on:lostpointercapture={e=>finish(e,true)}
+            on:dblclick={()=>{if(stationaryReleases===2)highlight(c)}} on:keydown={e=>nudge(e,c)}>✥</button>
           {#if settings.labels}<span class="caption" style:opacity={settings.textOpacity/100}>{c.address}</span>{/if}
         </div>
         {#if c.editable&&!blocked&&!editTarget}

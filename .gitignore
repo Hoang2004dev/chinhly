@@ -57,13 +57,6 @@ pnpm-debug.log*
 # Local environment and signing credentials
 .env
 google-sheet.json
-.env.*
-!.env.example
-!.env.*.example
-!.env.sample
-!.env.*.sample
-!.env.template
-!.env.*.template
 *.local
 *.pem
 *.key
@@ -117,3 +110,7 @@ $RECYCLE.BIN/
 
 # Intentionally tracked: package-lock.json, src-tauri/Cargo.lock,
 # MAU_THU/ fixtures, src-tauri/icons/, .github/, licenses and SHA256SUMS.txt.
+
+
+# Cau hinh service account
+google-sheet.json

@@ -1,5 +1,6 @@
 use crate::{
     google_auth::GoogleAuthManager,
+    gsheet_grid::GridOperation,
     gsheet_model::{
         a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_spreadsheet_info,
         parse_sheet_url, quote_sheet_title, CellUpdate, GSheetData, GSheetInfo, PollCell,
@@ -10,6 +11,18 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
+const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
+
+fn sheet_read_fields() -> String {
+    format!(
+        "properties(defaultFormat({STYLE_FIELDS},borders),spreadsheetTheme(primaryFontFamily,themeColors(colorType,color))),\
+         sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,\
+         protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),\
+         data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),\
+         rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,\
+         effectiveFormat({STYLE_FIELDS},borders),userEnteredFormat({STYLE_FIELDS})))))"
+    )
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,7 +180,7 @@ impl GoogleSheetsApi {
                     if api_msg.is_empty() { String::new() } else { format!(" ({api_msg})") }
                 ),
                 404 => "Không tìm thấy Google Sheet. Kiểm tra lại đường link hoặc quyền chia sẻ.".into(),
-                429 => "NETWORK: Đang vượt giới hạn tốc độ tạm thời của Google Sheets. Thử lại sau vài giây.".into(),
+                429 => "RATE_LIMIT: Đang vượt giới hạn tốc độ tạm thời của Google Sheets. Thử lại sau vài giây.".into(),
                 code if code >= 500 => format!("NETWORK: Máy chủ Google Sheets tạm thời gặp lỗi ({code})."),
                 code => format!(
                     "Lỗi Google Sheets ({code}){}",
@@ -187,7 +200,7 @@ impl GoogleSheetsApi {
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
         endpoint.query_pairs_mut().append_pair(
             "fields",
-            "spreadsheetId,properties.title,sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor,gridProperties))",
+            "spreadsheetId,properties(title,spreadsheetTheme(themeColors(colorType,color))),sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor,gridProperties))",
         );
         let endpoint_str = endpoint.to_string();
         let body = self
@@ -251,6 +264,30 @@ impl GoogleSheetsApi {
         Ok(SheetActionResult { new_sheet_id })
     }
 
+    pub async fn grid_update(
+        &self,
+        spreadsheet_id: &str,
+        sheet_id: &str,
+        operations: &[GridOperation],
+    ) -> Result<(), String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let sheet = sheet_id.parse::<i32>().ok().filter(|id| *id >= 0).ok_or("Mã sheet không hợp lệ.")?;
+        let requests: Vec<_> = operations.iter().map(|op| op.request(sheet)).collect::<Result<_, _>>()?;
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+        let body = json!({"requests": requests});
+        self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&body))
+            .await
+            .map_err(|e| if e.starts_with("NETWORK:") {
+                format!("OUTCOME_UNKNOWN: Hãy tải lại Google Sheet để kiểm tra thao tác đã được áp dụng hay chưa. ({e})")
+            } else { e })?;
+        Ok(())
+    }
+
     pub async fn read_sheet(
         &self,
         spreadsheet_id: &str,
@@ -263,10 +300,7 @@ impl GoogleSheetsApi {
             .query_pairs_mut()
             .append_pair("ranges", &quote_sheet_title(sheet_title))
             .append_pair("includeGridData", "true")
-            .append_pair(
-                "fields",
-                "sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,effectiveFormat(horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle))))))",
-            );
+            .append_pair("fields", &sheet_read_fields());
         let endpoint_str = endpoint.to_string();
         let body = self
             .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
@@ -411,6 +445,40 @@ mod sheet_action_tests {
             {"properties": {"sheetId": 22, "index": 2}},
             {"properties": {"sheetId": 33, "index": 3}}
         ]})
+    }
+
+    #[test]
+    fn grid_read_fields_select_styles_and_dimensions_from_the_correct_objects() {
+        let mask = sheet_read_fields();
+        let mut path = Vec::new();
+        let mut leaves = Vec::new();
+        let mut start = 0;
+        for (i, ch) in mask.char_indices() {
+            if !matches!(ch, '(' | ')' | ',') { continue; }
+            let name = &mask[start..i];
+            if ch == '(' {
+                assert!(!name.is_empty());
+                path.push(name);
+            } else {
+                if !name.is_empty() {
+                    leaves.push(format!("{}.{}", path.join("."), name));
+                }
+                if ch == ')' { path.pop().expect("unmatched closing parenthesis"); }
+            }
+            start = i + 1;
+        }
+        assert!(path.is_empty());
+        assert_eq!(start, mask.len());
+        for prefix in ["properties.defaultFormat", "sheets.data.rowData.values.effectiveFormat", "sheets.data.rowData.values.userEnteredFormat"] {
+            for field in ["wrapStrategy", "backgroundColorStyle", "textFormat.foregroundColorStyle", "textFormat.fontSize", "textFormat.bold"] {
+                assert!(leaves.contains(&format!("{prefix}.{field}")));
+            }
+        }
+        for field in ["properties.spreadsheetTheme.themeColors.color", "properties.defaultFormat.borders",
+            "sheets.data.rowData.values.effectiveFormat.borders", "sheets.merges",
+            "sheets.data.columnMetadata.pixelSize", "sheets.data.rowMetadata.pixelSize", "sheets.data.rowData.values.userEnteredValue"] {
+            assert!(leaves.iter().any(|leaf| leaf == field));
+        }
     }
 
     #[test]

@@ -20,8 +20,12 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Chuyển sheet không tự đổi PDF đang mở.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
+   Khi hai khung cùng mở, Excel tự cuộn dọc để hiển thị hàng của Chữ nổi trên
+   trang PDF hiện tại. Ô đang chọn và vị trí cuộn ngang được giữ nguyên.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
    Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
+   Nhấp đúp ✥ cạnh địa chỉ ô để tô nền ô tương ứng trong bảng tính. Nhấp đúp lần nữa để xóa màu.
+   Để đổi màu đỏ mặc định, mở Cài đặt → Màu đánh dấu ô.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
    Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
    Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.

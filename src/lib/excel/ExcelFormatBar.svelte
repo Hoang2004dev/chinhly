@@ -4,7 +4,6 @@
   import { shouldAlignRight } from '../ui/popover.js';
 
   export let disabled = true;
-  export let liveSync = false;
   export let selectedStyle = {};
   export let fontChoice = 'Times New Roman';
   export let fontSize = '15';
@@ -38,13 +37,9 @@
   let colorWrapEl;
   let wrapPickerEl;
 
-  $: fmtDisabled = disabled || liveSync;
-
-  $: if (fmtDisabled) {
+  $: if (disabled) {
     colorMenu = '';
     wrapMenu = false;
-  }
-  $: if (disabled) {
     zoomOpen = false;
   }
 
@@ -61,7 +56,7 @@
   }
 
   function toggleColorMenu(kind, e) {
-    if (fmtDisabled) return;
+    if (disabled) return;
     if (colorMenu === kind) {
       colorMenu = '';
       return;
@@ -78,7 +73,7 @@
   }
 
   function toggleWrapMenu(e) {
-    if (fmtDisabled) return;
+    if (disabled) return;
     if (wrapMenu) {
       wrapMenu = false;
       return;
@@ -120,7 +115,7 @@
     list="dc-fonts"
     bind:value={fontChoice}
     on:change={() => fontChoice && onformat({ font: fontChoice })}
-    disabled={fmtDisabled}
+    {disabled}
   />
   <datalist id="dc-fonts">
     <option>Times New Roman</option>
@@ -137,16 +132,16 @@
     max="96"
     bind:value={fontSize}
     on:change={() => Number(fontSize) > 0 && onformat({ size: Number(fontSize) })}
-    disabled={fmtDisabled}
+    {disabled}
   />
 
   <div class="group">
     {#each [['B', 'bold', 'Đậm'], ['I', 'italic', 'Nghiêng'], ['U', 'underline', 'Gạch chân']] as item}
       <button
-        title={liveSync ? 'Không hỗ trợ trên Google Sheet' : item[2]}
+        title={item[2]}
         class:pressed={selectedStyle?.[item[1]]}
-        on:click={() => onformat({ [item[1]]: !selectedStyle?.[item[1]] })}
-        disabled={fmtDisabled}
+        on:click={() => onformat({ [item[1]]: !selectedStyle?.[item[1]] }, item[1])}
+        {disabled}
       >
         <span class={item[1]}>{item[0]}</span>
       </button>
@@ -160,11 +155,11 @@
       ['right', 'Căn phải', [[2, 14], [6, 14], [2, 14], [7, 14]]]
     ] as [align, label, lines]}
       <button
-        title={liveSync ? 'Không hỗ trợ trên Google Sheet' : label}
+        title={label}
         aria-label={label}
         class:pressed={selectedStyle?.align === align}
         on:click={() => onformat({ align })}
-        disabled={fmtDisabled}
+        {disabled}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
           {#each lines as [x1, x2], i}
@@ -178,11 +173,11 @@
   <div class="group aligns">
     {#each [['top', 'Căn trên', 2.5], ['center', 'Căn giữa dọc', 5], ['bottom', 'Căn dưới', 7.5]] as [valign, label, topY]}
       <button
-        title={liveSync ? 'Không hỗ trợ trên Google Sheet' : label}
+        title={label}
         aria-label={label}
         class:pressed={selectedStyle?.valign === valign}
         on:click={() => onformat({ valign })}
-        disabled={fmtDisabled}
+        {disabled}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
           {#each [[2, 14], [3.5, 12.5], [2, 14]] as [x1, x2], i}
@@ -203,7 +198,7 @@
       aria-expanded={colorMenu === 'color'}
       aria-haspopup="dialog"
       on:click={(e) => toggleColorMenu('color', e)}
-      disabled={fmtDisabled}
+      {disabled}
     >
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -219,7 +214,7 @@
       aria-expanded={colorMenu === 'fill'}
       aria-haspopup="dialog"
       on:click={(e) => toggleColorMenu('fill', e)}
-      disabled={fmtDisabled}
+      {disabled}
     >
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <path d="M7.5 2.5L12 7L7 12L2.5 7.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
@@ -250,7 +245,7 @@
       aria-expanded={wrapMenu}
       aria-haspopup="menu"
       on:click={toggleWrapMenu}
-      disabled={fmtDisabled}
+      {disabled}
     >
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         {#if currentWrapMode === 'overflow'}
@@ -337,7 +332,7 @@
   </div>
 
   <div class="group icon-group">
-    <button type="button" class="icon-btn" title={liveSync ? 'Không hỗ trợ trên Google Sheet' : 'Chiều rộng cột'} aria-label="Chiều rộng cột" on:click={() => onresizedim('cols')} disabled={fmtDisabled}>
+    <button type="button" class="icon-btn" title="Chiều rộng cột" aria-label="Chiều rộng cột" on:click={() => onresizedim('cols')} {disabled}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="2.5" y1="2.5" x2="2.5" y2="13.5" />
         <line x1="13.5" y1="2.5" x2="13.5" y2="13.5" />
@@ -346,7 +341,7 @@
         <polyline points="9.7,6.2 11.5,8 9.7,9.8" />
       </svg>
     </button>
-    <button type="button" class="icon-btn" title={liveSync ? 'Không hỗ trợ trên Google Sheet' : 'Chiều cao hàng'} aria-label="Chiều cao hàng" on:click={() => onresizedim('rows')} disabled={fmtDisabled}>
+    <button type="button" class="icon-btn" title="Chiều cao hàng" aria-label="Chiều cao hàng" on:click={() => onresizedim('rows')} {disabled}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="2.5" y1="2.5" x2="13.5" y2="2.5" />
         <line x1="2.5" y1="13.5" x2="13.5" y2="13.5" />
@@ -355,7 +350,7 @@
         <polyline points="6.2,9.7 8,11.5 9.8,9.7" />
       </svg>
     </button>
-    <button type="button" class="icon-btn" title={liveSync ? 'Không hỗ trợ trên Google Sheet' : 'Auto fix row height'} aria-label="Auto fix row height" on:click={onfitrows} disabled={fmtDisabled}>
+    <button type="button" class="icon-btn" title="Tự điều chỉnh chiều cao hàng" aria-label="Tự điều chỉnh chiều cao hàng" on:click={onfitrows} {disabled}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="2" y1="2.5" x2="14" y2="2.5" />
         <line x1="2" y1="13.5" x2="14" y2="13.5" />
@@ -389,8 +384,8 @@
     aria-label="Thao tác hàng"
     aria-haspopup="menu"
     aria-expanded={axisMenuKind === 'row'}
-    title={liveSync ? 'Không hỗ trợ trên Google Sheet' : 'Chèn hoặc xóa hàng đã chọn'}
-    disabled={fmtDisabled}
+    title="Chèn hoặc xóa hàng đã chọn"
+    {disabled}
     on:click={(e) => onaxismenu('row', e)}
   >Hàng ▾</button>
 
@@ -400,8 +395,8 @@
     aria-label="Thao tác cột"
     aria-haspopup="menu"
     aria-expanded={axisMenuKind === 'col'}
-    title={liveSync ? 'Không hỗ trợ trên Google Sheet' : 'Chèn hoặc xóa cột đã chọn'}
-    disabled={fmtDisabled}
+    title="Chèn hoặc xóa cột đã chọn"
+    {disabled}
     on:click={(e) => onaxismenu('col', e)}
   >Cột ▾</button>
 

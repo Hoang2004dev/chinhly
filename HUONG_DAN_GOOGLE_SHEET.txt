@@ -44,5 +44,13 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
   hoặc nhấn Ctrl+S để gửi lại các ô đang chờ sau khi xử lý lỗi.
 - Có thể đổi tên, nhân bản, di chuyển, đổi màu hoặc xóa tab Google Sheet từ menu
   tab. Thay đổi được gửi trực tiếp lên Google Sheet; thao tác xóa cần xác nhận.
-- F5 tải lại danh sách tab, ô gộp và dữ liệu. Định dạng ô và thay đổi cấu trúc
-  hàng, cột vẫn chưa được hỗ trợ ở chế độ Google Sheet.
+- Dùng thanh công cụ để đổi phông, cỡ và màu chữ, tô nền, căn lề hoặc chọn cách
+  ngắt dòng. Các thay đổi được lưu trực tiếp vào vùng đã chọn trên Google Sheet.
+- Có thể gộp và tách ô, chỉnh chiều rộng cột, chiều cao hàng hoặc tự điều chỉnh
+  chiều cao theo nội dung. Menu Hàng và Cột cho phép chèn hoặc xóa vùng đã chọn.
+- Khi gộp hoặc tách ô, chèn hoặc xóa hàng/cột, ứng dụng xóa lịch sử hoàn tác
+  trong phiên để các lần hoàn tác sau đó không ghi vào địa chỉ ô cũ.
+- Khi tab đang mở, ứng dụng kiểm tra thay đổi từ Google mỗi 4 giây, gồm nội dung,
+  định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
+  hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
+  lại ngay cả dữ liệu và danh sách tab.
