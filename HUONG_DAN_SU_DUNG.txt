@@ -2,7 +2,8 @@
 
 Windows 10/11 x64: mở DoiChieuExcelPDF.exe hoặc cài setup; portable cần WebView2.
 Linux Mint/Ubuntu: cài gói DEB hoặc mở AppImage đã build; xem README.md.
-Không cần tài khoản hay API key.
+Tệp Excel và PDF cục bộ được xử lý trên máy. Xem HUONG_DAN_GOOGLE_SHEET.txt
+để kết nối Google Sheets bằng tài khoản dịch vụ.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
    App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
@@ -15,6 +16,7 @@ Không cần tài khoản hay API key.
    Luôn giữ ít nhất một khung. Tỷ lệ chia khung được ghi nhớ.
 3. Thanh danh sách hiển thị nhiều tab sheet, cuộn ngang để xem thêm.
    Cuộn con lăn ngay trên thanh tab để lướt ngang; giữ chuột trái kéo tab và thả để đổi thứ tự.
+   Nhấp đúp tên tab để đổi màu tab đó thành đen.
    Khi kéo sát mép, thanh tự lướt. Thứ tự mới có thể hoàn tác Ctrl+Z và lưu vào Excel bằng Ctrl+S.
    Nhấp tab để chuyển sheet; nhấp phải để đổi tên, màu, vị trí hoặc nhân bản.
    Dùng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
@@ -22,8 +24,12 @@ Không cần tài khoản hay API key.
    Chuyển sheet không tự đổi PDF đang mở.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
+   Khi hai khung cùng mở, Excel tự cuộn dọc để hiển thị hàng của Chữ nổi trên
+   trang PDF hiện tại. Ô đang chọn và vị trí cuộn ngang được giữ nguyên.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
    Kéo trực tiếp ô chữ nổi để di chuyển từng ô hoặc cả hàng. Tọa độ tự lưu theo cột.
+   Nhấp đúp ✥ cạnh địa chỉ ô để tô nền ô tương ứng trong bảng tính. Nhấp đúp lần nữa để xóa màu.
+   Để đổi màu đỏ mặc định, mở Cài đặt → Màu đánh dấu ô.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
    Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
    Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.

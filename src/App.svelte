@@ -4,7 +4,9 @@
   import PdfPane from './lib/PdfPane.svelte';
   import SheetTabs from './lib/SheetTabs.svelte';
   import OverlayPresets from './lib/OverlayPresets.svelte';
+  import GoogleSheetDialog from './lib/GoogleSheetDialog.svelte';
   import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,stepPdfFile} from './lib/files.js';
+  import {rememberRecentSheet} from './lib/gsheet-url.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
   import {defaultOverlay,normalizeOverlay,overlayTarget,assertOverlayEdit} from './lib/text-overlay.js';
   import {chord,defaultKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
@@ -16,7 +18,8 @@
   const integrationHub=createIntegrationHub();
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
-  let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true;
+  let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true, excelZoom=1;
+  let quickHighlightColor='#ff0000';
   let pdfPagePosition=null;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
@@ -50,6 +53,7 @@
   }
   function revealPane(kind){setPaneMode(showPaneMode(paneMode,kind));}
   $: overlay=overlayTarget(overlaySnapshot,pageInfo,overlaySettings);
+  $: overlayRow=overlayOn && excelVisible && pdfVisible && overlay.ready ? overlay.row : 0;
   function changeOverlay(patch){overlaySettings=normalizeOverlay({...overlaySettings,...patch});return remember();}
   function stepOverlayFirstRow(delta){
     const next=normalizeOverlay({...overlaySettings,firstRow:overlaySettings.firstRow+delta}).firstRow;
@@ -62,6 +66,10 @@
     const saved=changeOverlay({positions:{...overlaySettings.positions,...positions}});
     if(fromPointer)pdf?.focusViewer();
     tell(saved?'Đã lưu bố cục chữ nổi theo cột.':'Đã di chuyển chữ; không lưu được cài đặt vị trí trên máy.');
+  }
+  async function highlightOverlayCell(target){
+    if(!pdfVisible||!overlayOn||!target?.highlightable||busy||overlayEditTarget||dialogOpen())return;
+    try{await excel.toggleOverlayHighlight(target,quickHighlightColor);}catch(e){error(e);}
   }
   function openOverlayEdit(target){
     if(!pdfVisible||!overlayOn||!target?.editable||busy||overlayEditTarget||dialogOpen())return;
@@ -80,16 +88,17 @@
     try{
       await excel.editOverlayCell(target,overlayDraft);
       await closeOverlayEdit();
-      tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+' (Ctrl+S để lưu Excel).');
+      tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+(excelFile?.liveSync?' (đã đồng bộ Google Sheet).':' (Ctrl+S để lưu Excel).'));
       return true;
     }
     catch(e){overlayError=String(e?.message||e);return false;}finally{overlaySaving=false;}
   }
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
   let enterDown=true;
-  $: unsaved=!!state.dirty||!!overlayEditTarget;
-  let container, prefs, leave, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'PDF: tệp trước',pdfFileNext:'PDF: tệp sau',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
+  $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
+  let container, prefs, leave, help, about, gsheetDialog, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
   let windowApi, closeListener, closing=false, alive=true, nativeFullscreen=false;
@@ -102,7 +111,7 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,excelZoom,quickHighlightColor}));return true;}catch{return false;}}
   function changePdfPagePosition(position){pdfPagePosition=position;return remember();}
   function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
   function adjust(kind,input){const n=stepValue(input.value,steps[kind]);steps={...steps,[kind]:n};input.value=n;remember()}
@@ -122,6 +131,12 @@
   function decide(value){leave.close();const saved=dirtyChoice;dirtyChoice=null;saved?.resolve(value)}
   async function save(copy=false){
     if(!excelFile)return false;
+    if(excelFile.liveSync){
+      if(copy){tell('Google Sheet tự đồng bộ trực tiếp, không lưu bản sao cục bộ.');return false;}
+      await excel.retryGoogleSync();
+      tell('Đã đồng bộ Google Sheet '+excelFile.name+'.');
+      return true;
+    }
     const bytes=await excel.exportBytes();
     try {
       const result=await saveExcel(excelFile,bytes,copy);
@@ -223,15 +238,47 @@
     }
     revealPane(kind);
     marks=[];
-    await closeFile(old).catch(()=>{});
+    if(old&&!old.liveSync)await closeFile(old).catch(()=>{});
     try{await rememberDocument(file);}
     catch(e){restoreNotice='Đã mở tệp nhưng chưa nhớ được cho lần sau: '+String(e?.message||e);}
+  }
+  async function openGoogleSheet(url){
+    if(busy||overlayEditTarget)return false;
+    menu=false;viewMenu=false;settingsMenu=false;
+    busy=true;
+    let opened=false;
+    try{
+      const old=excelFile;
+      if(!(await guard('mở Google Sheet')))return false;
+      const loaded=await excel.loadGoogleSheet(url);
+      excelFile={...loaded,kind:'gsheet'};
+      rememberRecentSheet(localStorage,loaded);
+      revealPane('excel');
+      marks=[];
+      if(old&&!old.liveSync)await closeFile(old).catch(()=>{});
+      integrationHub.bridge.emit('excel:loaded',{name:loaded.name});
+      tell('Đã mở Google Sheet '+loaded.name+' (đồng bộ realtime).');
+      opened=true;
+    }catch(e){
+      error(e);
+      throw e;
+    }finally{
+      busy=false;
+    }
+    if(opened){await tick();excel.focusGrid();}
+    return opened;
   }
   async function open(kind,reload=false) {
     let focusExcel=false;
     await run(async()=>{
       const old=kind==='excel'?excelFile:pdfFile;
       if(reload&&!old)return;
+      if(kind==='excel'&&reload&&old?.liveSync){
+        if(!(await guard('tải lại Google Sheet')))return;
+        await excel.reloadGoogleSheet();
+        focusExcel=true;
+        return;
+      }
       if(kind==='excel'&&!(await guard(reload?'tải lại Excel':'đổi Excel')))return;
       const file=reload?await reopen(old):await choose(kind);
       if(!file)return;
@@ -341,8 +388,11 @@
       split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;
       overlaySettings=normalizeOverlay(s.overlaySettings);
       pdfPagePosition=normalizePagePosition(s.pdfPagePosition);
+      if(typeof s.quickHighlightColor==='string' && /^#[0-9a-f]{6}$/i.test(s.quickHighlightColor))quickHighlightColor=s.quickHighlightColor.toLowerCase();
+      excelZoom=typeof s.excelZoom==='number'&&Number.isFinite(s.excelZoom)&&s.excelZoom>=0.25&&s.excelZoom<=5?s.excelZoom:1;
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
+      excel.setZoomPercent(excelZoom*100);
     }catch{}
     const disposeTools=registerWorkspaceTools(integrationHub.bridge,{
       getContext:()=>({
@@ -387,6 +437,9 @@
       {@const name=kind==='excel'?'Excel':'PDF'}
       {@const file=kind==='excel'?excelFile:pdfFile}
       <button class="open" on:click={()=>open(kind)} disabled={busy} title={kind==='excel'?mod+'+O':mod+'+Shift+O'}>{file?'Đổi':'Mở'} {name}</button>
+      {#if kind==='excel'}
+        <button class="gsheet-btn" on:click={()=>gsheetDialog.open(excelFile?.liveSync?excelFile.url:'')} disabled={busy} title="Mở và sửa trực tiếp Google Sheet từ đường link">Mở Google Sheet…</button>
+      {/if}
     {/each}
     <div class="view-menu-wrap">
       <button class:view-active={viewMenu||paneMode!=='both'} aria-haspopup="menu" aria-expanded={viewMenu} on:click={()=>{viewMenu=!viewMenu;menu=false;settingsMenu=false;}}>View ▾</button>
@@ -404,18 +457,31 @@
         {/each}
       </div>{/if}
     </div>
-    <i></i><button class="icon-tool" class:dirty-save={unsaved} on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 2.5H11.2L13.5 4.8V13A.5.5 0 0 1 13 13.5H3A.5.5 0 0 1 2.5 13V3A.5.5 0 0 1 3 2.5Z"/>
-        <path d="M5 2.5V6H10.2V2.5"/><rect x="4.8" y="9" width="6.4" height="4.5"/>
-      </svg>{#if unsaved}<span class="save-dot" aria-hidden="true"></span>{/if}
-    </button><button class="icon-tool" on:click={()=>run(()=>save(true))} disabled={busy||!excelFile} title={'Lưu bản sao ('+mod+'+Shift+S)'} aria-label="Lưu bản sao">
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 2.5H10.5L12.5 4.5V8M3 2.5A.5.5 0 0 0 2.5 3V13A.5.5 0 0 0 3 13.5H7.5"/>
-        <path d="M4.8 2.5V5.5H9.5V2.5"/><path d="M4.8 13.5V9H8"/>
-        <path d="M12 9.5V14.5M9.5 12H14.5"/>
-      </svg>
-    </button>
+    <i></i>{#if excelFile?.liveSync}
+      <button
+        class="sync-pill"
+        class:syncing={liveSyncState.status==='syncing'}
+        class:error={liveSyncState.status==='error'}
+        disabled={busy}
+        title={liveSyncState.error||'Google Sheet tự động đồng bộ hai chiều (bấm để thử đồng bộ ngay)'}
+        on:click={()=>run(()=>save(false))}
+      >
+        {liveSyncState.status==='error'?'● Lỗi đồng bộ · Thử lại':liveSyncState.status==='syncing'?'● Đang đồng bộ…':'● Đã đồng bộ'}
+      </button>
+    {:else}
+      <button class="icon-tool" class:dirty-save={unsaved} on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 2.5H11.2L13.5 4.8V13A.5.5 0 0 1 13 13.5H3A.5.5 0 0 1 2.5 13V3A.5.5 0 0 1 3 2.5Z"/>
+          <path d="M5 2.5V6H10.2V2.5"/><rect x="4.8" y="9" width="6.4" height="4.5"/>
+        </svg>{#if unsaved}<span class="save-dot" aria-hidden="true"></span>{/if}
+      </button><button class="icon-tool" on:click={()=>run(()=>save(true))} disabled={busy||!excelFile} title={'Lưu bản sao ('+mod+'+Shift+S)'} aria-label="Lưu bản sao">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 2.5H10.5L12.5 4.5V8M3 2.5A.5.5 0 0 0 2.5 3V13A.5.5 0 0 0 3 13.5H7.5"/>
+          <path d="M4.8 2.5V5.5H9.5V2.5"/><path d="M4.8 13.5V9H8"/>
+          <path d="M12 9.5V14.5M9.5 12H14.5"/>
+        </svg>
+      </button>
+    {/if}
     <datalist id="px-presets">{#each [20,40,80,100,160,250,400,800] as v}<option value={v}></option>{/each}</datalist>
     <div class="options"><button aria-haspopup="menu" aria-expanded={menu} on:click={()=>{menu=!menu;viewMenu=false;settingsMenu=false;}}>Tùy chọn ▾</button>
       {#if menu}<div class="menulist" role="group" aria-label="Tùy chọn">
@@ -449,6 +515,13 @@
       {#if settingsMenu}
         <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
           <button on:click={showKeys}><span>Phím tắt</span></button>
+          <label class="setting-row">
+            <span>Màu đánh dấu ô</span>
+            <input type="color" value={quickHighlightColor} on:change={e=>{
+              quickHighlightColor=e.currentTarget.value;
+              if(!remember())tell('Không lưu được màu đánh dấu ô trên máy.');
+            }}/>
+          </label>
           <hr/>
           <div class="setting-section">Tốc độ cuộn (px)</div>
           {#each ['excel','pdf'] as kind}
@@ -465,19 +538,19 @@
   {#if restoreNotice}<div class="restore-notice" role="status"><span>{restoreNotice}</span><button aria-label="Đóng thông báo mở lại tệp" on:click={()=>restoreNotice=''}>Đóng</button></div>{/if}
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
     <button aria-label="Tab trước" title="Tab Excel trước" disabled={!excelFile||state.sheetIndex<=0} on:click={()=>run(()=>excel.stepSheet(-1))}>‹ Trước</button>
-    <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)}/>
+    <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)} onmarkblack={state.canReorderSheets?id=>excel.markSheetBlack(id):null}/>
     <button title="Tìm sheet (Ctrl+G)" disabled={!excelFile||state.frozen} on:click={()=>excel.findSheet()}>{state.sheetCount?state.sheetIndex+1:0}/{state.sheetCount||0} ▾</button>
     <button aria-label="Tab sau" title="Tab Excel sau" disabled={!excelFile||state.sheetIndex>=state.sheetCount-1} on:click={()=>run(()=>excel.stepSheet(1))}>Sau ›</button>
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfPagePosition} onpositionchange={changePdfPagePosition} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfPagePosition} onpositionchange={changePdfPagePosition} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -503,7 +576,7 @@
   <dl><dt>{mod}+O / {mod}+Shift+O</dt><dd>Mở Excel / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu file gốc / lưu bản sao</dd></dl>
   <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Kéo trực tiếp ô chữ để di chuyển. Nhấp đúp vào ô chữ để sửa, rồi nhấn Enter để nhận sửa.</p>
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
-  <p>Thanh sheet hiển thị các tab, có thể cuộn ngang; nhấp để chuyển sheet, nhấp phải để mở thao tác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
+  <p>Nhấp tên tab để chuyển sheet. Nhấp đúp để đổi màu tab thành đen. Nhấp phải để mở các thao tác khác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc trong Tùy chọn) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
   <p>Dùng nhóm nút “Tệp” trên thanh công cụ PDF để mở tệp trước hoặc sau theo tên trong thư mục của PDF đang xem. Phím tắt là {readable(keymap.pdfFilePrev)} và {readable(keymap.pdfFileNext)}.</p>
   <p>Thanh công cụ PDF hiển thị trang hiện tại và tổng số trang. Dùng ↑/↓ hoặc nhập số trang rồi nhấn Enter. Cuộn đến chỗ muốn dừng, chọn “Vị trí dừng” → “Lưu vị trí hiện tại” để dùng lại vị trí đó khi chuyển trang. Chọn “Đặt lại về đầu trang” để khôi phục cách cuộn mặc định.</p>
@@ -525,6 +598,7 @@
 
 
 <OverlayPresets bind:this={positionPresets} onapply={changeOverlay} onmessage={tell}/>
+<GoogleSheetDialog bind:this={gsheetDialog} onopen={openGoogleSheet} onstatus={tell}/>
 
 <style>
   .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:#fff3df;color:#85561c;border-bottom:1px solid #e6cd9d;font-size:12px}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
@@ -538,12 +612,17 @@
   .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}
   .setting-row{justify-content:space-between;padding:4px 6px;font-size:12.5px}
   .setting-row input{width:76px;height:26px;text-align:right}
+  .setting-row input[type="color"]{width:38px;padding:2px;cursor:pointer}
   .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:600}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */
   .panes>.parked{position:absolute;inset:0 auto auto 0;width:var(--park-width);height:var(--park-height);visibility:hidden;pointer-events:none;overflow:hidden}
   /* A modal sheet picker may be opened from the visible PDF navigation. */
   .panes>.parked :global(dialog[open]){visibility:visible;pointer-events:auto}
+  .gsheet-btn{font-size:12px;color:#1e6b46;border-color:#9fc7b3;background:#f0f8f4}
+  .sync-pill{font-size:12px;color:#1e6b46;background:#e6f4ec;border-color:#98c4ad;font-weight:600}
+  .sync-pill.syncing{color:#8a5a14;background:#fff4df;border-color:#e5c588}
+  .sync-pill.error{color:#a82424;background:#fdecec;border-color:#e2a2a2}
   .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:#eef4f1;border-bottom:1px solid #cddad3;min-width:0}.sheet-switch>button{flex:none}
   .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:#4a6070}.preference-hint{color:#718491;font-size:12px;margin:12px 0 0}
   .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}

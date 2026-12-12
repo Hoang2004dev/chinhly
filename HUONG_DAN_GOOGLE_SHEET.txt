@@ -1,0 +1,56 @@
+HƯỚNG DẪN KẾT NỐI GOOGLE SHEET BẰNG SERVICE ACCOUNT
+====================================================
+
+Ứng dụng kết nối trực tiếp Google Sheets API bằng service account, không cần đăng
+nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho service account.
+
+1. TẠO SERVICE ACCOUNT VÀ BẬT API
+
+- Truy cập https://console.cloud.google.com/, chọn hoặc tạo một project.
+- Trong APIs & Services > Library, bật Google Sheets API cho project.
+- Trong IAM & Admin > Service Accounts, tạo service account và ghi lại email của
+  tài khoản, có dạng ten@project.iam.gserviceaccount.com.
+- Chọn service account > Keys > Add key > Create new key > JSON để tải tệp khóa.
+  Nội dung tệp chứa khóa bí mật: không đưa lên Git, không gửi kèm bộ cài hay
+  chia sẻ cho người không được phép.
+
+2. CẤU HÌNH TRÊN MÁY CHẠY ỨNG DỤNG
+
+- Trong ứng dụng, bấm "Mở Google Sheet…", mở phần cấu hình tài khoản dịch vụ.
+  Mở tệp JSON đã tải bằng trình soạn thảo văn bản, sao chép toàn bộ nội dung,
+  dán vào ô cấu hình rồi lưu.
+- Ứng dụng tự tạo hoặc cập nhật tệp google-sheet.json để dùng lại lần sau.
+  Bản portable và bản cài đặt lưu tệp cạnh chương trình; khi chạy từ mã nguồn,
+  tệp nằm tại thư mục gốc dự án. Không cần cấu hình biến môi trường.
+- Để đổi tài khoản, dán JSON của service account mới và lưu lại. Bảo vệ tệp
+  google-sheet.json trên máy vì tệp chứa khóa bí mật.
+
+3. CHIA SẺ BẢNG TÍNH VÀ SỬ DỤNG
+
+- Mở Google Sheet trên trình duyệt, chọn Chia sẻ (Share), thêm email service
+  account ở bước 1 với quyền Người chỉnh sửa (Editor) để ứng dụng đọc và sửa.
+  Lặp lại cho từng bảng tính cần sử dụng.
+- Trong ứng dụng, bấm "Mở Google Sheet…", dán đường link rồi bấm "Mở Sheet".
+  Nếu không mở được, kiểm tra cấu hình JSON, API đã bật và quyền chia sẻ của
+  service account đối với bảng tính đó.
+
+4. LÀM VIỆC CÙNG ĐỒNG NGHIỆP
+
+- Khi sửa nội dung ô, dán vùng ô, xóa ô hoặc sửa Chữ nổi trên PDF, ứng dụng gửi
+  các ô vừa sửa lên Google Sheet. Ứng dụng kiểm tra thay đổi từ người khác mỗi
+  4 giây và giữ nội dung ô đang gõ dở.
+- Chấm xanh "Đã đồng bộ": các sửa đổi đã lên Google Sheet. Chấm vàng "Đang
+  đồng bộ…": đang gửi dữ liệu. Chấm đỏ "Lỗi đồng bộ · Thử lại": bấm vào nút
+  hoặc nhấn Ctrl+S để gửi lại các ô đang chờ sau khi xử lý lỗi.
+- Có thể đổi tên, nhân bản, di chuyển, đổi màu hoặc xóa tab Google Sheet từ menu
+  tab. Thay đổi được gửi trực tiếp lên Google Sheet; thao tác xóa cần xác nhận.
+- Dùng thanh công cụ để đổi phông, cỡ và màu chữ, tô nền, căn lề hoặc chọn cách
+  ngắt dòng. Các thay đổi được lưu trực tiếp vào vùng đã chọn trên Google Sheet.
+- Có thể gộp và tách ô, chỉnh chiều rộng cột, chiều cao hàng hoặc tự điều chỉnh
+  chiều cao theo nội dung. Menu Hàng và Cột cho phép chèn hoặc xóa vùng đã chọn.
+- Khi gộp hoặc tách ô, chèn hoặc xóa hàng/cột, ứng dụng xóa lịch sử hoàn tác
+  trong phiên để các lần hoàn tác sau đó không ghi vào địa chỉ ô cũ.
+- Khi tab đang mở, ứng dụng kiểm tra thay đổi từ Google mỗi 4 giây, gồm nội dung,
+  định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
+  hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
+  lại ngay cả dữ liệu và danh sách tab.

@@ -1,0 +1,34 @@
+// Desktop IPC for Google Sheets API v4 (all HTTP stays in Rust).
+import { invoke } from '@tauri-apps/api/core';
+
+export async function googleAuthStatus() {
+  return invoke('google_auth_status');
+}
+
+export async function googleSaveServiceAccountConfig(rawInput) {
+  return invoke('google_save_service_account_config', { rawInput });
+}
+
+export async function gsheetOpen(url) {
+  return invoke('gsheet_open', { url });
+}
+
+export async function gsheetReadSheet(spreadsheetId, sheetId, sheetTitle) {
+  return invoke('gsheet_read_sheet', { spreadsheetId, sheetId, sheetTitle });
+}
+
+export async function gsheetPollSheet(spreadsheetId, sheetTitle) {
+  return invoke('gsheet_poll_sheet', { spreadsheetId, sheetTitle });
+}
+
+export async function gsheetUpdateCells(spreadsheetId, sheetTitle, changes) {
+  return invoke('gsheet_update_cells', { spreadsheetId, sheetTitle, changes });
+}
+
+export function gsheetGridUpdate(spreadsheetId, sheetId, operations) {
+  return invoke('gsheet_grid_update', { spreadsheetId, sheetId, operations });
+}
+
+export async function gsheetSheetAction(spreadsheetId, sheetId, action, value, targetSheetId = null) {
+  return invoke('gsheet_sheet_action', { spreadsheetId, sheetId, action, value, targetSheetId });
+}

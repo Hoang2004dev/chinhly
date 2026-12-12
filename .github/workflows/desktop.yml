@@ -15,6 +15,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Sync Cargo.lock
+        shell: powershell
+        run: cargo fetch --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
       - name: Build and package
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1

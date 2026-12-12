@@ -140,7 +140,7 @@
       <button
         title={item[2]}
         class:pressed={selectedStyle?.[item[1]]}
-        on:click={() => onformat({ [item[1]]: !selectedStyle?.[item[1]] })}
+        on:click={() => onformat({ [item[1]]: !selectedStyle?.[item[1]] }, item[1])}
         {disabled}
       >
         <span class={item[1]}>{item[0]}</span>
@@ -350,7 +350,7 @@
         <polyline points="6.2,9.7 8,11.5 9.8,9.7" />
       </svg>
     </button>
-    <button type="button" class="icon-btn" title="Auto fix row height" aria-label="Auto fix row height" on:click={onfitrows} {disabled}>
+    <button type="button" class="icon-btn" title="Tự điều chỉnh chiều cao hàng" aria-label="Tự điều chỉnh chiều cao hàng" on:click={onfitrows} {disabled}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="2" y1="2.5" x2="14" y2="2.5" />
         <line x1="2" y1="13.5" x2="14" y2="13.5" />

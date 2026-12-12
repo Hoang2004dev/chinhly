@@ -2,7 +2,7 @@
   import {tick} from 'svelte';
   import {moveOverlayCells,overlayBackground,overlayCaptionHeight,overlayTextY} from './text-overlay.js';
   export let cells=[], settings, page, height, blocked=false, editTarget=null, saving=false, error='';
-  export let onmove=()=>{}, onedit=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  export let onmove=()=>{}, onedit=()=>{}, onhighlight=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   let layer, editor, drag=null, preview={};
   let focusedTarget=null, composing=false;
   let clickFromDrag=false, doubleClickIncludesDrag=false;
@@ -73,9 +73,11 @@
     {@const editing=editTarget?.page===page&&editTarget?.address===c.address}
     {@const editable=c.editable&&!blocked&&!editTarget}
     {@const editHint=editable?'Nhấp đúp hoặc Enter để sửa trực tiếp':c.reason}
+    {@const canHighlight=canDrag&&c.highlightable}
+    {@const showCaption=settings.labels||canHighlight}
     {@const textTop=overlayTextY(point.y,height)*height/100}
     {@const captionBelow=textTop<overlayCaptionHeight}
-    {@const top=editing?Math.min(height*.65,textTop):settings.labels&&!captionBelow?textTop-overlayCaptionHeight:textTop}
+    {@const top=editing?Math.min(height*.65,textTop):showCaption&&!captionBelow?textTop-overlayCaptionHeight:textTop}
     <div class="floating-cell" class:editing
       style:left={(editing?Math.min(55,point.x):point.x)+'%'} style:top={top+'px'} style:max-width={(100-(editing?Math.min(55,point.x):point.x))+'%'} style:max-height={Math.max(0,height-top)+'px'}>
       {#if editing}
@@ -88,7 +90,17 @@
           <div class="actions"><button disabled={saving} on:click={oncancel}>Hủy</button><button class="primary" disabled={saving} on:click={onapply}>Nhận sửa</button></div>
         </div>
       {:else}
-        {#if settings.labels}<span class="caption" class:below={captionBelow} style:opacity={settings.textOpacity/100}>{c.address}</span>{/if}
+        {#if showCaption}
+          <div class="caption" class:below={captionBelow} style:opacity={settings.textOpacity/100}>
+            {#if canHighlight}
+              <button type="button" class="highlight" aria-label={'Tô hoặc xóa màu nền ô '+c.address}
+                title="Nhấp đúp hoặc nhấn Enter để tô hoặc xóa màu nền ô"
+                on:dblclick|stopPropagation={()=>onhighlight(c)}
+                on:click={e=>{if(e.detail===0)onhighlight(c)}}>✥</button>
+            {/if}
+            {#if settings.labels}<span>{c.address}</span>{/if}
+          </div>
+        {/if}
         {#if editable||canDrag}
           <button type="button" class="value" class:backed={backing.padded} class:draggable={canDrag} class:dragging={drag?.col===c.col&&drag.moved}
             style:background-color={backing.color}
@@ -107,8 +119,9 @@
 .floating-cell{position:absolute;min-width:0;overflow:hidden;overflow-wrap:anywhere;white-space:pre-wrap;pointer-events:none}
 .floating-cell.editing{z-index:5;overflow:auto;pointer-events:auto;width:min(430px,95%);min-width:0;overscroll-behavior:contain}
 .floating-cell:not(.editing){display:flex;flex-direction:column;align-items:flex-start}
-.caption{display:flex;align-items:center;height:var(--caption-height);flex:none;font-size:11px;font-weight:500;line-height:1.1}
+.caption{display:flex;align-items:center;gap:3px;height:var(--caption-height);flex:none;font-size:11px;font-weight:500;line-height:1.1}
 .caption.below{order:1}
+.highlight,.highlight:hover:enabled,.highlight:active:enabled{height:100%;padding:0 2px;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;pointer-events:auto;touch-action:manipulation}
 .value,.value:hover:enabled,.value:active:enabled{display:block;width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;pointer-events:auto;cursor:var(--value-cursor,text)}.value.backed,.value.backed:hover:enabled,.value.backed:active:enabled{padding:2px 4px;border-radius:3px}.value.readonly{pointer-events:none}
 .value.draggable{--value-cursor:grab;touch-action:none;user-select:none}
 .value.dragging{--value-cursor:grabbing}

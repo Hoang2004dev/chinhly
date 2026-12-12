@@ -63,6 +63,7 @@ pnpm-debug.log*
 !.env.*.sample
 !.env.template
 !.env.*.template
+google-sheet.json
 *.local
 *.pem
 *.key

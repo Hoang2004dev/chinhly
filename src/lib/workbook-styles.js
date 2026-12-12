@@ -7,6 +7,7 @@ function validateFormat(f) {
   for (const [k,v] of Object.entries(f)) {
     let valid;
     if (['bold','italic','underline','wrap'].includes(k)) valid=typeof v==='boolean';
+    else if (k==='fill' && v===null) valid=true;
     else if (['color','fill'].includes(k)) valid=/^#[\da-f]{6}$/i.test(v);
     else if (k==='size') valid=Number.isFinite(v) && v>=1 && v<=409;
     else if (k==='font') valid=typeof v==='string' && v.trim().length>0 && v.length<=100 && !/[\x00-\x1f]/.test(v);
@@ -58,9 +59,13 @@ export class Styles {
       xf.attrs.fontId=String(this.add('fonts',f,this.fonts)); xf.attrs.applyFont='1';
     }
     if ('fill' in format) {
-      const f=element(this.root,'fill'), p=element(f,'patternFill',{patternType:'solid'});
-      p.children.push(element(p,'fgColor',{rgb:'FF'+format.fill.slice(1)}),element(p,'bgColor',{indexed:'64'})); f.children.push(p);
-      xf.attrs.fillId=String(this.add('fills',f,this.fills));xf.attrs.applyFill='1';
+      let fillId=0;
+      if (format.fill!==null) {
+        const f=element(this.root,'fill'), p=element(f,'patternFill',{patternType:'solid'});
+        p.children.push(element(p,'fgColor',{rgb:'FF'+format.fill.slice(1)}),element(p,'bgColor',{indexed:'64'})); f.children.push(p);
+        fillId=this.add('fills',f,this.fills);
+      }
+      xf.attrs.fillId=String(fillId);xf.attrs.applyFill='1';
     }
     if (['align','valign','wrap'].some(k=>k in format)) {
       const a=ensure(xf,'alignment',['protection','extLst']);

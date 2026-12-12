@@ -11,7 +11,11 @@ test('complete source resolves all relative imports and includes overlay tests',
 test('missing overlay module is caught before npm build',()=>{
  const tmp=mkdtempSync(path.join(tmpdir(),'overlay-source-'));
  try{
-  for(const d of ['src','scripts','tests','src-tauri'])cpSync(path.join(root,d),path.join(tmp,d),{recursive:true});
+  const generated=new Set(['target','gen'].map(name=>path.join(root,'src-tauri',name)));
+  for(const d of ['src','scripts','tests','src-tauri']) {
+    const source=path.join(root,d);
+    cpSync(source,path.join(tmp,d),{recursive:true,filter:file=>!generated.has(file)});
+  }
   for(const f of ['package.json','package-lock.json','index.html','vite.config.js','SHA256SUMS.txt','CAI_DAT_LINUX.sh','CHAY_DEV.sh','DONG_GOI_APP.sh'])copyFileSync(path.join(root,f),path.join(tmp,f));
   rmSync(path.join(tmp,'src/lib/text-overlay.js'));
   const p=run(tmp);assert.equal(p.status,1);assert.match(p.stderr,/Missing source: src\/lib\/text-overlay\.js/);assert.match(p.stderr,/App\.svelte: unresolved/);

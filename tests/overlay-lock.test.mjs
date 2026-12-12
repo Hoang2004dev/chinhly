@@ -13,6 +13,13 @@ test('the text is the drag target and its layout stays stable when drag is disab
  assert.match(source,/if\(!canDrag\)return/);
  assert.doesNotMatch(source,/class="grip"/);
 });
+test('the fill button is wired independently of text dragging in both PDF anchor modes',()=>{
+ const button=source.match(/<button type="button" class="highlight"[\s\S]*?<\/button>/)?.[0]||'';
+ assert.match(button,/on:dblclick\|stopPropagation=\{\(\)=>onhighlight\(c\)\}/);
+ assert.doesNotMatch(button,/on:pointerdown/);
+ const pane=readFileSync(new URL('../src/lib/PdfPane.svelte',import.meta.url),'utf8');
+ assert.equal(pane.match(/<PageOverlay [^\n]*onhighlight=\{onoverlayhighlight\}/g)?.length,2);
+});
 test('changing lock mode keeps every dragged point and mapped cell across anchors, labels and stored settings',()=>{
  for(const anchor of ['page','screen'])for(const labels of [true,false])for(const column of [8,-1]){
   const prefs=normalizeOverlay({anchor,labels,column});const initial=overlayCells(snapshot,{page:1,total:2},prefs);
