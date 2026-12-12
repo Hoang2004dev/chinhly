@@ -2,7 +2,7 @@
   import {tick,onDestroy} from 'svelte';
   import {sheetDropIndex} from './sheet-tab-drag.js';
   export let sheets=[], activeId='', disabled=false, reorderable=false;
-  export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{};
+  export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{}, onmarkblack=null;
   let strip,lastReveal='',dragId='',dragOrder='',dropGap=-1,dragX=0,scrollFrame=0,suppressClickUntil=0;
   $: order=sheets.map(s=>s.id).join('\0');
   $: if(dragId&&(disabled||!reorderable||order!==dragOrder))resetDrag();
@@ -69,7 +69,9 @@
     resetDrag();
     if(valid&&to>=0&&to!==from)await onmove(id,to);
   }
-  function select(id){if(Date.now()>=suppressClickUntil)onselect(id);}
+  function markBlack(id){
+    if(!disabled&&!dragId&&Date.now()>=suppressClickUntil)onmarkblack?.(id);
+  }
   onDestroy(()=>cancelAnimationFrame(scrollFrame));
   function navigate(e){
     if(disabled||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
@@ -92,10 +94,11 @@
       class:dragged={dragId===sheet.id} class:drop-before={!!dragId&&dropGap===i} class:drop-after={!!dragId&&dropGap===sheets.length&&i===sheets.length-1}
       style={'--tab-color:'+(sheet.color||'transparent')}>
       <button class="tab-label" type="button" role="tab" aria-selected={sheet.id===activeId}
-      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
+      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(onmarkblack?' · Nhấp đúp để đổi màu tab thành đen':'')+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
       draggable={reorderable&&!disabled&&sheets.length>1}
       on:dragstart={e=>startDrag(e,sheet.id)} on:dragend={resetDrag}
-      on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span></button>
+      on:click={e=>{if(e.detail<=1&&Date.now()>=suppressClickUntil)onselect(sheet.id)}}
+      on:dblclick={()=>markBlack(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span></button>
     </div>
   {/each}
 </div>

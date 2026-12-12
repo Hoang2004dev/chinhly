@@ -13,6 +13,7 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Luôn giữ ít nhất một khung. Tỷ lệ chia khung được ghi nhớ.
 3. Thanh danh sách hiển thị nhiều tab sheet, cuộn ngang để xem thêm.
    Cuộn con lăn ngay trên thanh tab để lướt ngang; giữ chuột trái kéo tab và thả để đổi thứ tự.
+   Nhấp đúp tên tab để đổi màu tab đó thành đen.
    Khi kéo sát mép, thanh tự lướt. Thứ tự mới có thể hoàn tác Ctrl+Z và lưu vào Excel bằng Ctrl+S.
    Nhấp tab để chuyển sheet; nhấp phải để đổi tên, màu, vị trí hoặc nhân bản.
    Dùng nút Trước/Sau hoặc tìm sheet (Ctrl+G).

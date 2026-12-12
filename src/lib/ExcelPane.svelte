@@ -335,6 +335,11 @@
 
   export function selectSheet(id){changeSheet(id,false);}
   export function sheetMenu(id){fire(openTabMenu(id));}
+  export function markSheetBlack(id){
+    const sheet=info.sheets.find(s=>s.id===id);
+    if(!sheet||sheet.color==='#000000'||tabReason)return;
+    return mutateSheet(id,'color','#000000',{keepSelection:true,focus:false});
+  }
   export async function moveSheet(id,index){
     if(frozen||!book||working||!Number.isInteger(index)||index<0||index>=info.sheets.length)return false;
     const from=info.sheets.findIndex(s=>s.id===id);
@@ -998,7 +1003,7 @@
   <div class="tabline">
     <button title="Tìm tab" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
-    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
+    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet} onmarkblack={tabReason?null:markSheetBlack}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
   </div>
 </section>
