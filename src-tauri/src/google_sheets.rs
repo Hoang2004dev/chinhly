@@ -1066,6 +1066,42 @@ pub fn reopen_session(
     open_spreadsheet(&spreadsheet_id, active_gid, true, recent, auth, registry)
 }
 
+pub fn refresh_session_meta(
+    session_id: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<Vec<GoogleSheetMeta>> {
+    let session = {
+        let guard = registry
+            .0
+            .lock()
+            .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or("Phiên Google Sheets đã đóng hoặc không hợp lệ.")?
+    };
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let refreshed = fetch_spreadsheet_meta(&session.spreadsheet_id, &token, &email)?;
+    let mut guard = session
+        .sheets
+        .lock()
+        .map_err(|_| "Phiên sheet bị gián đoạn.".to_string())?;
+    guard.clear();
+    for s in &refreshed.sheets {
+        guard.insert(
+            s.gid,
+            SheetTracker {
+                title: s.name.clone(),
+                row_count: s.row_count,
+                col_count: s.col_count,
+            },
+        );
+    }
+    Ok(refreshed.sheets)
+}
+
 pub fn close_session(session_id: &str, registry: &GoogleRegistry) {
     if let Ok(mut guard) = registry.0.lock() {
         guard.remove(session_id);

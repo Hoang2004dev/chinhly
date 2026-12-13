@@ -203,3 +203,49 @@ test('loadRememberedDocuments restores remembered Google Sheet or warns without 
   assert.deepEqual(offlineRes.loaded, ['pdf']);
   assert.match(offlineRes.warnings[0], /Mục lục LBT.*Mất kết nối mạng/);
 });
+
+test('refreshSheetFromRemote syncs tab colors across all sheets even when active sheet cells are unchanged', async () => {
+  let remoteMeta = [
+    { id: 'gid:0', gid: 0, name: '1-1', color: '', visible: true },
+    { id: 'gid:2', gid: 2, name: '1-2', color: '#00B050', visible: true }
+  ];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: remoteMeta
+    }),
+    readSheet: async () => ({
+      gid: 0,
+      name: '1-1',
+      color: remoteMeta[0].color,
+      maxRow: 5,
+      maxCol: 2,
+      cells: { A1: { text: 'STT', raw: 'STT' } },
+      widths: {},
+      heights: {},
+      merges: [],
+      protected: false
+    }),
+    refreshMeta: async () => remoteMeta,
+    save: async () => ({ appliedRequests: 0 }),
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  await provider.sheet('gid:0');
+
+  // Remote changes color of another tab (gid:2) and active tab (gid:0)
+  remoteMeta = [
+    { id: 'gid:0', gid: 0, name: '1-1', color: '#000000', visible: true },
+    { id: 'gid:2', gid: 2, name: '1-2', color: '#FF0000', visible: true }
+  ];
+  const res = await provider.refreshSheetFromRemote('gid:0');
+  assert.equal(res.changed, true);
+  assert.equal(res.tabsChanged, true);
+  assert.deepEqual(
+    res.info.sheets.map(s => [s.id, s.color]),
+    [['gid:0', '#000000'], ['gid:2', '#FF0000']]
+  );
+});

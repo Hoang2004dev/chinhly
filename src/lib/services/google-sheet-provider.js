@@ -4,6 +4,7 @@ import { buildXlsxFromSheets } from './xlsx-export.js';
 import {
   gsheetOpen,
   gsheetReadSheet,
+  gsheetRefreshMeta,
   gsheetSave,
   gsheetClose,
   gsheetRememberTab,
@@ -68,6 +69,7 @@ function defaultApi() {
   return {
     open: gsheetOpen,
     readSheet: gsheetReadSheet,
+    refreshMeta: gsheetRefreshMeta,
     save: gsheetSave,
     close: gsheetClose,
     rememberTab: gsheetRememberTab,
@@ -1045,11 +1047,49 @@ export class GoogleSheetProvider {
     if (entry.gid === null || entry.gid === undefined) {
       return { changed: false, skipped: true };
     }
-    const grid = await this.api.readSheet(this.sessionId, entry.gid);
+    const [grid, remoteMeta] = await Promise.all([
+      this.api.readSheet(this.sessionId, entry.gid),
+      typeof this.api.refreshMeta === 'function'
+        ? this.api.refreshMeta(this.sessionId).catch(() => null)
+        : Promise.resolve(null)
+    ]);
     // Abort apply if user edited or closed session while the network fetch was in flight.
     if (!this.sessionId || this.pendingOps.length > 0) {
       return { changed: false, skipped: true };
     }
+    let tabsChanged = false;
+    if (Array.isArray(remoteMeta) && remoteMeta.length) {
+      const prevSig = JSON.stringify(
+        this.sheets.map(s => [s.id, s.name, s.color || '', s.visible])
+      );
+      const prevById = new Map(this.sheets.map(s => [s.id, s]));
+      const nextSheets = remoteMeta.map(s => {
+        const sid = s.id || `gid:${s.gid}`;
+        const prev = prevById.get(sid);
+        return {
+          id: sid,
+          remoteId: sid,
+          gid: Number.isInteger(s.gid) ? s.gid : prev?.gid ?? null,
+          name: s.name || prev?.name || 'Sheet',
+          color: s.color || '',
+          visible: s.visible !== false,
+          loaded: prev?.loaded ?? false,
+          data: prev?.data ?? null
+        };
+      });
+      const nextSig = JSON.stringify(
+        nextSheets.map(s => [s.id, s.name, s.color || '', s.visible])
+      );
+      if (nextSig !== prevSig) {
+        tabsChanged = true;
+        this.sheets = nextSheets;
+        if (!this.sheets.some(s => s.id === this.active && s.visible)) {
+          const first = this.sheets.find(s => s.visible) || this.sheets[0];
+          if (first) this.active = first.id;
+        }
+      }
+    }
+    const currentEntry = this.sheets.find(s => s.id === id) || entry;
     const widths = {};
     for (const [k, v] of Object.entries(grid.widths || {})) widths[Number(k)] = Number(v);
     const heights = {};
@@ -1063,21 +1103,32 @@ export class GoogleSheetProvider {
       merges: grid.merges || [],
       protected: Boolean(grid.protected)
     });
-    const nextName = grid.name || entry.name;
-    const nextColor = grid.color ?? entry.color ?? '';
+    const nextName = grid.name || currentEntry.name;
+    const nextColor = Array.isArray(remoteMeta) && remoteMeta.length
+      ? (currentEntry.color ?? '')
+      : (grid.color ?? currentEntry.color ?? '');
     const sig = (d, n, c) =>
       JSON.stringify([n, c, d?.maxRow, d?.maxCol, d?.protected, d?.widths, d?.heights, d?.merges, d?.cells]);
-    if (entry.loaded && entry.data && sig(entry.data, entry.name, entry.color || '') === sig(nextData, nextName, nextColor)) {
+    const gridChanged =
+      !currentEntry.loaded ||
+      !currentEntry.data ||
+      sig(currentEntry.data, currentEntry.name, currentEntry.color || '') !==
+        sig(nextData, nextName, nextColor);
+    if (!gridChanged && !tabsChanged) {
       return { changed: false, skipped: false };
     }
-    entry.data = nextData;
-    entry.name = nextName;
-    entry.color = nextColor;
-    entry.loaded = true;
+    if (gridChanged) {
+      currentEntry.data = nextData;
+      currentEntry.name = nextName;
+      currentEntry.color = nextColor;
+      currentEntry.loaded = true;
+    }
     return {
       changed: true,
+      gridChanged,
+      tabsChanged,
       skipped: false,
-      sheet: await this.sheet(id),
+      sheet: gridChanged ? await this.sheet(id) : null,
       info: this.info()
     };
   }

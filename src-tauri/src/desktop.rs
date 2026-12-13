@@ -1,6 +1,6 @@
 use crate::google_sheets::{
     self, GoogleAuthState, GooglePushResult, GoogleRegistry, GoogleSaveResult, GoogleSheetGrid,
-    GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
+    GoogleSheetMeta, GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
 };
 use crate::pdf_folder::{scan_excel_folder, scan_pdf_folder};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
@@ -791,6 +791,18 @@ async fn gsheet_read_sheet(
     let reg = gsheets.inner().clone();
     blocking(move || google_sheets::read_sheet_grid(&session_id, gid, &store, &auth_state, &reg)).await
 }
+#[tauri::command]
+async fn gsheet_refresh_meta(
+    session_id: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<Vec<GoogleSheetMeta>> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::refresh_session_meta(&session_id, &store, &auth_state, &reg)).await
+}
 
 #[tauri::command]
 async fn gsheet_save(
@@ -1158,6 +1170,7 @@ pub fn run() {
             gsheet_close,
             gsheet_remember_tab,
             gsheet_read_sheet,
+            gsheet_refresh_meta,
             gsheet_save,
             gsheet_push_sheets,
             gsheet_save_copy,

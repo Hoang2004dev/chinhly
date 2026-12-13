@@ -381,11 +381,13 @@
       if(!dirty&&!overlayEditing&&!modal&&currentSheetId&&typeof currentBook.refreshSheetFromRemote==='function'){
         const res=await currentBook.refreshSheetFromRemote(currentSheetId);
         if(book!==currentBook||overlayEditing)return;
-        if(res.changed&&res.sheet&&sheetId===currentSheetId){
-          model=res.sheet;
+        if(res.changed&&sheetId===currentSheetId){
           if(res.info)info=res.info;
-          cell={r:clamp(cell.r,1,model.maxRow),c:clamp(cell.c,1,model.maxCol)};
-          anchor={r:clamp(anchor.r,1,model.maxRow),c:clamp(anchor.c,1,model.maxCol)};
+          if(res.sheet){
+            model=res.sheet;
+            cell={r:clamp(cell.r,1,model.maxRow),c:clamp(cell.c,1,model.maxCol)};
+            anchor={r:clamp(anchor.r,1,model.maxRow),c:clamp(anchor.c,1,model.maxCol)};
+          }
           lastSyncAt=formatClock();
           status='Đã cập nhật thay đổi từ Google Sheets ('+lastSyncAt+').';
         }else if(!res.skipped){

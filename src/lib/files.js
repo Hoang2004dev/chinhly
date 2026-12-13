@@ -33,6 +33,7 @@ export async function gsheetReopen(sessionId,activeGid=null){return invoke('gshe
 export async function gsheetClose(sessionId){if(sessionId)await invoke('gsheet_close',{sessionId});}
 export async function gsheetRememberTab(spreadsheetId,gid){if(spreadsheetId&&Number.isInteger(gid))await invoke('gsheet_remember_tab',{spreadsheetId,gid});}
 export async function gsheetReadSheet(sessionId,gid){return invoke('gsheet_read_sheet',{sessionId,gid});}
+export async function gsheetRefreshMeta(sessionId){return invoke('gsheet_refresh_meta',{sessionId});}
 export async function gsheetSave(sessionId,ops){return invoke('gsheet_save',{sessionId,ops});}
 export async function gsheetPushSheets(targetUrlOrId,sheets,overwrite=false,catalogFormat=false){
   return invoke('gsheet_push_sheets',{targetUrlOrId,sheets,overwrite,catalogFormat});
