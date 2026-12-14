@@ -335,19 +335,12 @@
     min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
-    scrollbar-width: thin;
-    scrollbar-color: #c5ccd2 transparent;
+    scrollbar-width: none;
     overscroll-behavior-x: contain;
     padding: 1px 2px;
   }
   .pdf-tabs::-webkit-scrollbar {
-    height: 4px;
-  }
-  .pdf-tabs::-webkit-scrollbar-thumb {
-    background: #c5ccd2;
-  }
-  .pdf-tabs::-webkit-scrollbar-track {
-    background: transparent;
+    display: none;
   }
   .pdf-tab {
     flex: 0 0 auto;
