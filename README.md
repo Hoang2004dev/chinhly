@@ -1,6 +1,6 @@
 # Đối chiếu Excel PDF — R5.5 (5.4.10)
 
-Ứng dụng desktop cho Windows 10/11 x64 và Linux Mint/Ubuntu, dùng Tauri 2 + Rust + Svelte + PDF.js. Excel và PDF cục bộ được xử lý trên máy. Chế độ Google Sheets kết nối qua Google Sheets API bằng service account.
+Ứng dụng desktop cho Windows 10/11 x64, Linux Mint/Ubuntu và macOS, dùng Tauri 2 + Rust + Svelte + PDF.js. Excel và PDF cục bộ được xử lý trên máy. Chế độ Google Sheets kết nối trực tiếp qua Google Sheets API bằng service account.
 
 ## Linux Mint / Ubuntu (ưu tiên Mint 22.x, x86_64)
 
@@ -39,12 +39,15 @@ Xem kết quả kiểm thử trong `TEST_REPORT.txt`. Workflow GitHub Actions Li
 
 ## Cài bản Windows
 
-Giải nén bản phát hành Windows x64 rồi chạy tệp `*-setup.exe`. Trong Git Bash, có thể dùng `bash CAI_DAT_WIN.sh` ngay tại thư mục release hoặc truyền đường dẫn thư mục release. Script kiểm tra SHA-256 của bộ cài theo `SHA256SUMS.txt` khi tệp này có trong thư mục.
+Giải nén bản phát hành Windows x64 rồi nhấp đúp vào `CAI_DAT_WIN.bat` hoặc chạy tệp `*-setup.exe` trực tiếp. Giữ thư mục `scripts` đi kèm khi dùng tệp BAT. Tệp BAT kiểm tra SHA-256 của bộ cài nếu có `SHA256SUMS.txt` trong cùng thư mục. Nếu chạy BAT từ thư mục mã nguồn mà không truyền đường dẫn, script tìm bản phát hành mới nhất có bộ cài trong `RELEASE`.
 
-```bash
-bash CAI_DAT_WIN.sh
-bash CAI_DAT_WIN.sh "RELEASE/R5_5_x64_<thoi-diem>"
+```powershell
+.\CAI_DAT_WIN.bat
+.\CAI_DAT_WIN.bat "D:\Duong dan\Thu muc release"
+.\CAI_DAT_WIN.bat "D:\Duong dan\TenUngDung-setup.exe"
 ```
+
+Có thể dùng `bash CAI_DAT_WIN.sh` trong Git Bash với cùng cách chọn bộ cài.
 
 ## Đóng gói trên Windows
 
@@ -58,7 +61,7 @@ Giải nén mã nguồn vào thư mục mới và chạy `DONG_GOI_APP.bat`:
 .\DONG_GOI_APP.bat -OnlineInstaller   # Portable và NSIS nhỏ, tải WebView2 nếu cần
 ```
 
-Trong Git Bash tại thư mục mã nguồn, dùng `bash CAI_DAT_WIN.sh --build` hoặc thêm `--portable-only` hay `--online-installer`.
+Tại thư mục mã nguồn, có thể dùng `.\CAI_DAT_WIN.bat --build` trong PowerShell hoặc `bash CAI_DAT_WIN.sh --build` trong Git Bash. Thêm `--portable-only` hoặc `--online-installer` ngay sau `--build` để chọn kiểu đóng gói.
 
 Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, build Svelte và Tauri release. Nếu lỗi, xem `build-logs/`; không phát hành gói chưa hoàn chỉnh. Sau khi thành công, mở `RELEASE/R5_5_x64_<thời điểm>/`:
 
@@ -69,11 +72,27 @@ Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, 
 
 Máy người dùng không cần Node.js, Rust hay Visual Studio; kết nối Google Sheets cần Internet. EXE chưa ký chứng thư thương mại có thể gặp cảnh báo SmartScreen; kiểm tra nguồn file, không tắt bảo vệ Windows toàn hệ thống.
 
+## Đóng gói trên macOS
+
+Cài Node.js >= 22.13 (khuyên dùng 24 LTS) và Rust stable trên máy build. Nếu máy chưa có Xcode Command Line Tools, chạy `xcode-select --install` và chờ cài xong. Sau đó, tại thư mục mã nguồn, chạy:
+
+```bash
+bash DONG_GOI_MACOS.sh
+```
+
+Script dùng kiến trúc của Rust đang cài (`arm64` cho Apple Silicon hoặc `x86_64` cho Intel), chạy kiểm thử JavaScript và Rust, rồi tạo bộ cài `.dmg`. Bộ cài, hướng dẫn và `SHA256SUMS.txt` nằm trong `RELEASE/macOS_<kien-truc>_<thoi-diem>/`. Xem log ở `build-logs/macos_*.txt` nếu build lỗi.
+
+Trên GitHub, workflow **Build macOS desktop** tạo cả hai bản. Workflow chạy khi push thay đổi workflow, script hoặc cấu hình đóng gói macOS. Khi workflow đã có trên nhánh mặc định, mở **Actions → Build macOS desktop → Run workflow** và chọn nhánh cần build. Tải artifact `Doi-Chieu-Excel-PDF-macOS-arm64` cho Apple Silicon hoặc `Doi-Chieu-Excel-PDF-macOS-x86_64` cho Intel.
+
+Trên Windows, cài GitHub CLI, đăng nhập một lần bằng `gh auth login`, rồi nhấp đúp `DONG_GOI_MACOS.bat` trong thư mục repo Git. BAT tìm lượt build của commit mới nhất trên GitHub cho nhánh đang mở. Nếu chưa có lượt build, BAT có thể yêu cầu tạo lượt mới khi workflow đã có trên nhánh mặc định. Sau khi build thành công, BAT tải hai bộ cài đã xác minh SHA-256 vào `RELEASE/macOS_CI_<run-id>/`. [Tải GitHub CLI](https://cli.github.com/)
+
+Sau khi giải nén artifact, có thể chạy `shasum -a 256 -c SHA256SUMS.txt` trong thư mục chứa `.dmg` để xác minh. Mở `.dmg` rồi kéo ứng dụng vào **Applications**. Bản mặc định dùng chữ ký ad hoc để thử nghiệm. Khi phát hành cho người dùng khác, cần ký bằng Developer ID và công chứng với Apple để Gatekeeper chấp nhận. [Hướng dẫn ký ứng dụng macOS của Tauri](https://v2.tauri.app/distribute/sign/macos/)
+
 ## Sử dụng
 
-Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Có thể ẩn riêng khung Excel hoặc PDF. Khung còn lại tự mở rộng và tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Nút Hiện khôi phục tài liệu đang mở. Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Bố cục được ghi nhớ trên máy. Khi khởi động, ứng dụng thử mở lại Excel và PDF cục bộ đã mở thành công lần gần nhất.
+Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Ứng dụng hỗ trợ mở song song file Excel cục bộ (`.xlsx`/`.xlsm`) và **mở trực tiếp link Google Sheet (đồng bộ realtime hai chiều)** qua nút **Mở Google Sheet…**. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ từng bảng tính cho email service account với quyền chỉnh sửa. Ứng dụng tự lưu cấu hình trong `google-sheet.json`; xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết chi tiết. Không đưa khóa JSON vào Git hoặc bộ cài.
 
-Chọn **Mở Google Sheet…** để mở bảng tính từ đường link và đồng bộ hai chiều. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ bảng tính với email của service account có quyền chỉnh sửa. Xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết cách thiết lập. Giữ khóa JSON trên máy sử dụng ứng dụng và loại khóa khỏi Git và bộ cài.
+Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; tài liệu được mở thành công gần nhất được thử mở lại khi khởi động (không khôi phục các sửa đổi chưa lưu).
 
 Chữ nổi bám trang hoặc cố định màn hình; có thể chỉnh màu, độ trắng nền, cỡ chữ, kéo từng ô/cả hàng và khóa vị trí. Tọa độ tương đối theo cột được lưu dùng chung, không chỉnh PDF. Khi ẩn Excel, vẫn có thể chuyển sheet, sửa chữ nổi và lưu. Ctrl+S lưu Excel gốc qua Rust, kiểm tra dữ liệu nguồn, tạo bản sao lưu; Ctrl+Shift+S lưu bản sao, không đổi nguồn đang mở. Không có tự lưu phiên chưa lưu khi ứng dụng bị tắt đột ngột.
 

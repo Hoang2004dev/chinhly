@@ -63,20 +63,23 @@ export function overlayTarget(snapshot,pageInfo,settings){
 function overlayCell(snapshot,info,col){
   const {model:m}=snapshot,{row}=info;
   const address=addr(row,col),cell=m.cells[address]||{};
-  const merged=(m.merges||[]).some(v=>v.r1<=row&&row<=v.r2&&v.c1<=col&&col<=v.c2);
+  const merged=overlayMerge(m,row,col);
   const editable=Boolean(snapshot.editable&&!cell.formula&&!merged);
   return {...info,col,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,
     reason:editable?'':cell.formula?'Ô công thức chỉ xem.':merged?'Ô gộp chỉ xem.':'Excel đang bận hoặc chỉ đọc.',
     workbook:snapshot.workbook,model:m,sheetId:snapshot.sheetId};
 }
+function overlayMerge(model,row,col){
+  return model.merges?.find(m=>m.r1<=row&&row<=m.r2&&m.c1<=col&&col<=m.c2);
+}
 export function assertOverlayEdit(target,snapshot){
   const m=snapshot?.model;
-  if(!target?.editable||!snapshot?.editable||!m||target.workbook!==snapshot.workbook||target.model!==m||target.sheetId!==snapshot.sheetId)
+  if(!target||!snapshot?.editable||!m||target.workbook!==snapshot.workbook||target.model!==m||target.sheetId!==snapshot.sheetId)
     throw Error('Sheet hoặc trạng thái Excel đã thay đổi. Hãy mở lại ô cần sửa.');
   if(!Number.isInteger(target.row)||!Number.isInteger(target.col)||target.row<1||target.row>m.maxRow||target.col<1||target.col>m.maxCol||target.address!==addr(target.row,target.col))
     throw Error('Địa chỉ ô không hợp lệ.');
   const cell=m.cells[target.address]||{};
-  if(cell.formula||(m.merges||[]).some(v=>v.r1<=target.row&&target.row<=v.r2&&v.c1<=target.col&&target.col<=v.c2)||String(cell.raw??'')!==target.raw)
+  if(!target.editable||cell.formula||overlayMerge(m,target.row,target.col)||String(cell.raw??'')!==target.raw)
     throw Error('Ô đã thay đổi, là ô công thức hoặc ô gộp. Hãy kiểm tra lại.');
 }
 // Layout preferences are page-relative, not Excel data. One reusable template per column.

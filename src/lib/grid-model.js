@@ -27,6 +27,13 @@ export function indexAt(a, x) {
   while(lo<hi){const m=(lo+hi)>>1;if(a[m]<=x)lo=m+1;else hi=m;}
   return lo;
 }
+// Row offsets start just below the fixed column headers.
+export function scrollTopForRow(offsets, row, currentTop, bodyHeight) {
+  const start = offsets[row - 1], end = offsets[row];
+  if (start == null || end == null || end <= start || bodyHeight <= 0) return currentTop;
+  if (start < currentTop || end - start > bodyHeight) return start;
+  return Math.max(currentTop, end - bodyHeight);
+}
 export const box=(a,b)=>({r1:Math.min(a.r,b.r),r2:Math.max(a.r,b.r),c1:Math.min(a.c,b.c),c2:Math.max(a.c,b.c)});
 export function inside(q,r,c){return q && q.r1<=r && r<=q.r2 && q.c1<=c && c<=q.c2;}
 export function selectedPoints(region, extras = []) {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashMap;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
 
 pub const MAX_ROWS: u32 = 100_000;
 pub const MAX_COLS: u32 = 512;
@@ -55,6 +55,16 @@ pub struct GSheetCellStyle {
     pub valign: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub borders: BTreeMap<String, GSheetBorder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GSheetBorder {
+    pub style: String,
+    pub color: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +75,8 @@ pub struct GSheetCell {
     pub formula: bool,
     #[serde(default, skip_serializing_if = "is_empty_style")]
     pub style: GSheetCellStyle,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub entered_format: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +99,8 @@ fn is_empty_style(s: &GSheetCellStyle) -> bool {
         && s.align.is_none()
         && s.valign.is_none()
         && s.wrap.is_none()
+        && s.wrap_mode.is_none()
+        && s.borders.is_empty()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,9 +110,16 @@ pub struct GSheetData {
     pub name: String,
     pub max_row: u32,
     pub max_col: u32,
+    pub grid_rows: u32,
+    pub grid_cols: u32,
+    pub default_style: GSheetCellStyle,
+    #[serde(default)]
+    pub hide_gridlines: bool,
     pub cells: HashMap<String, GSheetCell>,
     pub widths: HashMap<u32, u32>,
     pub heights: HashMap<u32, u32>,
+    pub pixel_widths: HashMap<u32, u32>,
+    pub pixel_heights: HashMap<u32, u32>,
     pub merges: Vec<GSheetMerge>,
     pub protected: bool,
     pub color: String,
@@ -231,19 +252,34 @@ pub fn a1_sheet_cell(sheet_title: &str, r: u32, c: u32) -> String {
 
 fn rgb_to_hex(color_obj: Option<&Value>) -> Option<String> {
     let obj = color_obj?.as_object()?;
-    if obj.is_empty() {
-        return None;
-    }
+    // Google omits zero-valued RGB channels; an empty color object represents black.
     let r = (obj.get("red").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (obj.get("green").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
     let b = (obj.get("blue").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) * 255.0).round() as u8;
     Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
-fn tab_color_hex(props: &Value) -> String {
-    rgb_to_hex(props.pointer("/tabColorStyle/rgbColor"))
-        .or_else(|| rgb_to_hex(props.get("tabColor")))
-        .unwrap_or_default()
+fn theme_palette(spreadsheet: &Value) -> HashMap<&str, String> {
+    let mut palette = HashMap::new();
+    if let Some(colors) = spreadsheet.pointer("/properties/spreadsheetTheme/themeColors").and_then(Value::as_array) {
+        for pair in colors {
+            if let (Some(name), Some(rgb)) = (pair["colorType"].as_str(), rgb_to_hex(pair.pointer("/color/rgbColor"))) {
+                palette.insert(name, rgb);
+            }
+        }
+    }
+    palette
+}
+
+fn display_color(scope: &Value, style_key: &str, legacy_key: &str, palette: &HashMap<&str, String>) -> Option<String> {
+    let style = &scope[style_key];
+    rgb_to_hex(style.get("rgbColor"))
+        .or_else(|| palette.get(style.get("themeColor")?.as_str()?).cloned())
+        .or_else(|| rgb_to_hex(scope.get(legacy_key)))
+}
+
+fn tab_color_hex(props: &Value, palette: &HashMap<&str, String>) -> String {
+    display_color(props, "tabColorStyle", "tabColor", palette).unwrap_or_default()
 }
 
 pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<GSheetInfo, String> {
@@ -265,6 +301,7 @@ pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<
         .and_then(Value::as_array)
         .ok_or_else(|| "Google Sheet không có danh sách sheet.".to_string())?;
 
+    let palette = theme_palette(json);
     let mut sheets = Vec::new();
     for s in raw_sheets {
         let Some(props) = s.get("properties") else {
@@ -273,9 +310,7 @@ pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<
         if props.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
-        let Some(sheet_id) = props.get("sheetId").and_then(Value::as_i64) else {
-            continue;
-        };
+        let sheet_id = props.get("sheetId").and_then(Value::as_i64).unwrap_or(0);
         let title = props
             .get("title")
             .and_then(Value::as_str)
@@ -284,7 +319,7 @@ pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<
         sheets.push(SheetTabInfo {
             id: sheet_id.to_string(),
             name: title,
-            color: tab_color_hex(props),
+            color: tab_color_hex(props, &palette),
         });
     }
 
@@ -327,7 +362,57 @@ fn extended_value_to_raw(ev: &Value) -> Option<String> {
     None
 }
 
-fn map_cell_style(fmt: Option<&Value>) -> GSheetCellStyle {
+fn wrap_mode(fmt: &Value) -> Option<&'static str> {
+    match fmt.get("wrapStrategy").and_then(Value::as_str)? {
+        "WRAP" => Some("wrap"),
+        "LEGACY_WRAP" => Some("legacyWrap"),
+        "CLIP" => Some("clip"),
+        "OVERFLOW_CELL" => Some("overflow"),
+        _ => None,
+    }
+}
+
+// Undo must preserve inheritance, theme colors and explicit false settings.
+// The effective style used to draw a cell cannot distinguish them.
+fn entered_format(fmt: Option<&Value>) -> Map<String, Value> {
+    let mut result = Map::new();
+    let Some(fmt) = fmt else { return result; };
+    for (path, key) in [
+        ("/textFormat/fontFamily", "font"), ("/textFormat/fontSize", "size"),
+        ("/textFormat/bold", "bold"), ("/textFormat/italic", "italic"),
+        ("/textFormat/underline", "underline"),
+    ] {
+        if let Some(value) = fmt.pointer(path) {
+            result.insert(key.into(), value.clone());
+        }
+    }
+    for (key, scope, legacy_key, style_key) in [
+        ("fill", Some(fmt), "backgroundColor", "backgroundColorStyle"),
+        ("color", fmt.get("textFormat"), "foregroundColor", "foregroundColorStyle"),
+    ] {
+        let Some(scope) = scope else { continue; };
+        let style = scope.get(style_key);
+        if let Some(legacy) = scope.get(legacy_key) {
+            let mut value = json!({"legacyColor":legacy});
+            if let Some(style) = style { value["colorStyle"] = style.clone(); }
+            result.insert(key.into(), value);
+        } else if let Some(style) = style {
+            result.insert(key.into(), style.clone());
+        }
+    }
+    if let Some(v) = fmt.get("horizontalAlignment").and_then(Value::as_str) {
+        result.insert("align".into(), json!(v.to_ascii_lowercase()));
+    }
+    if let Some(v) = fmt.get("verticalAlignment").and_then(Value::as_str) {
+        result.insert("valign".into(), if v == "MIDDLE" { json!("center") } else { json!(v.to_ascii_lowercase()) });
+    }
+    if let Some(v) = wrap_mode(fmt) {
+        result.insert("wrapMode".into(), json!(v));
+    }
+    result
+}
+
+fn map_cell_style(fmt: Option<&Value>, palette: &HashMap<&str, String>) -> GSheetCellStyle {
     let Some(fmt) = fmt else {
         return GSheetCellStyle::default();
     };
@@ -350,19 +435,23 @@ fn map_cell_style(fmt: Option<&Value>) -> GSheetCellStyle {
             "BOTTOM" => Some("bottom".to_string()),
             _ => None,
         });
-    let wrap = fmt
-        .get("wrapStrategy")
-        .and_then(Value::as_str)
-        .map(|w| w == "WRAP")
-        .filter(|&w| w);
+    let wrap_mode = wrap_mode(fmt).map(|v| if v == "legacyWrap" { "wrap" } else { v });
+    let wrap = wrap_mode.map(|mode| mode == "wrap");
 
-    let fill = rgb_to_hex(fmt.pointer("/backgroundColorStyle/rgbColor"))
-        .or_else(|| rgb_to_hex(fmt.get("backgroundColor")))
-        .filter(|hex| hex != "#FFFFFF");
-
-    let color = tf
-        .and_then(|t| rgb_to_hex(t.pointer("/foregroundColorStyle/rgbColor")).or_else(|| rgb_to_hex(t.get("foregroundColor"))))
-        .filter(|hex| hex != "#000000");
+    let fill = display_color(fmt, "backgroundColorStyle", "backgroundColor", palette);
+    let color = tf.and_then(|t| display_color(t, "foregroundColorStyle", "foregroundColor", palette));
+    let mut borders = BTreeMap::new();
+    if let Some(edges) = fmt.get("borders") {
+        for side in ["top", "right", "bottom", "left"] {
+            let border = &edges[side];
+            let Some(style) = border["style"].as_str() else { continue };
+            if matches!(style, "SOLID" | "SOLID_MEDIUM" | "SOLID_THICK" | "DOTTED" | "DASHED" | "DOUBLE") {
+                let color = display_color(border, "colorStyle", "color", palette)
+                    .unwrap_or_else(|| "#000000".into());
+                borders.insert(side.into(), GSheetBorder { style: style.into(), color });
+            }
+        }
+    }
 
     GSheetCellStyle {
         font: tf
@@ -370,14 +459,16 @@ fn map_cell_style(fmt: Option<&Value>) -> GSheetCellStyle {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         size: tf.and_then(|t| t.get("fontSize")).and_then(Value::as_f64),
-        bold: tf.and_then(|t| t.get("bold")).and_then(Value::as_bool).filter(|&b| b),
-        italic: tf.and_then(|t| t.get("italic")).and_then(Value::as_bool).filter(|&b| b),
-        underline: tf.and_then(|t| t.get("underline")).and_then(Value::as_bool).filter(|&b| b),
+        bold: tf.and_then(|t| t.get("bold")).and_then(Value::as_bool),
+        italic: tf.and_then(|t| t.get("italic")).and_then(Value::as_bool),
+        underline: tf.and_then(|t| t.get("underline")).and_then(Value::as_bool),
         color,
         fill,
         align,
         valign,
         wrap,
+        wrap_mode: wrap_mode.map(ToOwned::to_owned),
+        borders,
     }
 }
 
@@ -390,12 +481,8 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
     let sheet = raw_sheets
         .iter()
         .find(|s| {
-            s.pointer("/properties/sheetId")
-                .and_then(Value::as_i64)
-                .map(|id| id.to_string() == sheet_id)
-                .unwrap_or(false)
+            s.pointer("/properties/sheetId").and_then(Value::as_i64).unwrap_or(0).to_string() == sheet_id
         })
-        .or_else(|| raw_sheets.first())
         .ok_or_else(|| "Không tìm thấy sheet yêu cầu trong Google Sheet.".to_string())?;
 
     let props = sheet.get("properties").unwrap_or(&Value::Null);
@@ -409,7 +496,12 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
         .and_then(Value::as_str)
         .unwrap_or("Sheet")
         .to_string();
-    let color = tab_color_hex(props);
+    let palette = theme_palette(json);
+    let color = tab_color_hex(props, &palette);
+    let mut default_style = map_cell_style(json.pointer("/properties/defaultFormat"), &palette);
+    if default_style.font.is_none() {
+        default_style.font = json.pointer("/properties/spreadsheetTheme/primaryFontFamily").and_then(Value::as_str).map(str::to_owned);
+    }
 
     let grid_rows = props
         .pointer("/gridProperties/rowCount")
@@ -427,6 +519,8 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
     let mut cells = HashMap::new();
     let mut widths = HashMap::new();
     let mut heights = HashMap::new();
+    let mut pixel_widths = HashMap::new();
+    let mut pixel_heights = HashMap::new();
 
     if let Some(data_arr) = sheet.get("data").and_then(Value::as_array) {
         for grid in data_arr {
@@ -442,10 +536,14 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                     }
                     let hidden = meta.get("hiddenByUser").and_then(Value::as_bool).unwrap_or(false)
                         || meta.get("hiddenByFilter").and_then(Value::as_bool).unwrap_or(false);
+                    let pixels = meta.get("pixelSize").and_then(Value::as_u64).map(|px| px as u32);
+                    if let Some(px) = pixels {
+                        pixel_widths.insert(c, px);
+                    }
                     if hidden {
                         widths.insert(c, 0);
-                    } else if let Some(px) = meta.get("pixelSize").and_then(Value::as_u64) {
-                        widths.insert(c, (px as u32).clamp(1, 2000));
+                    } else if let Some(px) = pixels {
+                        widths.insert(c, px.clamp(1, 2000));
                     }
                 }
             }
@@ -459,10 +557,14 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                     }
                     let hidden = meta.get("hiddenByUser").and_then(Value::as_bool).unwrap_or(false)
                         || meta.get("hiddenByFilter").and_then(Value::as_bool).unwrap_or(false);
+                    let pixels = meta.get("pixelSize").and_then(Value::as_u64).map(|px| px as u32);
+                    if let Some(px) = pixels {
+                        pixel_heights.insert(r, px);
+                    }
                     if hidden {
                         heights.insert(r, 0);
-                    } else if let Some(px) = meta.get("pixelSize").and_then(Value::as_u64) {
-                        heights.insert(r, (px as u32).clamp(1, 2000));
+                    } else if let Some(px) = pixels {
+                        heights.insert(r, px.clamp(1, 2000));
                     }
                 }
             }
@@ -494,8 +596,9 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                             .get("formattedValue")
                             .and_then(Value::as_str)
                             .map(ToOwned::to_owned);
-                        let style = map_cell_style(cell_obj.get("effectiveFormat"));
-                        if raw.is_none() && text.is_none() && is_empty_style(&style) {
+                        let style = map_cell_style(cell_obj.get("effectiveFormat"), &palette);
+                        let entered_format = entered_format(cell_obj.get("userEnteredFormat"));
+                        if raw.is_none() && text.is_none() && is_empty_style(&style) && entered_format.is_empty() {
                             continue;
                         }
                         let raw_val = raw.unwrap_or_else(|| text.clone().unwrap_or_default());
@@ -509,6 +612,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                                 text: text_val,
                                 formula: is_formula,
                                 style,
+                                entered_format,
                             },
                         );
                     }
@@ -564,9 +668,15 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
         name,
         max_row,
         max_col,
+        grid_rows,
+        grid_cols,
+        default_style,
+        hide_gridlines: props.pointer("/gridProperties/hideGridlines").and_then(Value::as_bool).unwrap_or(false),
         cells,
         widths,
         heights,
+        pixel_widths,
+        pixel_heights,
         merges,
         protected,
         color,
@@ -717,6 +827,8 @@ mod tests {
         });
         let sheet = map_grid_sheet(&payload, "20").unwrap();
         assert!(sheet.truncated);
+        assert_eq!(sheet.grid_rows, 120000);
+        assert_eq!(sheet.grid_cols, 600);
         assert_eq!(sheet.max_row, MAX_ROWS);
         assert_eq!(sheet.max_col, MAX_COLS);
         assert_eq!(sheet.widths.get(&1), Some(&120));
@@ -737,6 +849,74 @@ mod tests {
         assert_eq!(sheet.cells["A1"].style.bold, Some(true));
         assert_eq!(sheet.cells["A1"].style.align.as_deref(), Some("right"));
         assert_eq!(sheet.cells["B1"].raw, "Tiêu đề");
+    }
+
+    #[test]
+    fn keeps_borders_on_empty_cells_and_resolves_the_sheet_theme() {
+        let payload = json!({
+            "properties": {
+                "spreadsheetTheme": {
+                    "primaryFontFamily": "Times New Roman",
+                    "themeColors": [{"colorType":"ACCENT1","color":{"rgbColor":{"blue":1.0}}}]
+                },
+                "defaultFormat": {"textFormat":{"foregroundColorStyle":{"themeColor":"ACCENT1"}}}
+            },
+            "sheets": [{
+                "properties": {"sheetId":20,"title":"43-209","gridProperties":{"rowCount":60,"columnCount":8,"hideGridlines":true}},
+                "data":[{
+                    "startRow":3,"startColumn":3,"rowMetadata":[{"pixelSize":21},{"pixelSize":77}],"columnMetadata":[{"pixelSize":310}],
+                    "rowData":[{"values":[{"effectiveFormat":{
+                        "wrapStrategy":"WRAP","textFormat":{"fontSize":15},
+                        "backgroundColorStyle":{"themeColor":"ACCENT1"},"backgroundColor":{"red":1},
+                        "borders":{
+                            "top":{"style":"SOLID","colorStyle":{"rgbColor":{}}},
+                            "bottom":{"style":"DOUBLE","colorStyle":{"themeColor":"ACCENT1"},"color":{"red":1}},
+                            "left":{"style":"SOLID_MEDIUM"},
+                            "right":{"style":"NONE"}
+                        }
+                    }},{"effectiveFormat":{"borders":{"right":{"style":"DASHED"}}}}]}]
+                }]
+            }]
+        });
+        let sheet = map_grid_sheet(&payload, "20").unwrap();
+        assert!(sheet.hide_gridlines);
+        assert_eq!((sheet.heights[&4], sheet.heights[&5], sheet.widths[&4]), (21, 77, 310));
+        assert_eq!(sheet.default_style.font.as_deref(), Some("Times New Roman"));
+        assert_eq!(sheet.default_style.color.as_deref(), Some("#0000FF"));
+        let cell = &sheet.cells["D4"];
+        assert_eq!(cell.style.fill.as_deref(), Some("#0000FF"));
+        assert_eq!(cell.style.wrap_mode.as_deref(), Some("wrap"));
+        assert_eq!(sheet.cells["E4"].style.borders["right"].style, "DASHED");
+        assert_eq!(serde_json::to_value(&cell.style.borders).unwrap(), json!({
+            "top": {"style":"SOLID","color":"#000000"},
+            "bottom": {"style":"DOUBLE","color":"#0000FF"},
+            "left": {"style":"SOLID_MEDIUM","color":"#000000"}
+        }));
+    }
+
+    #[test]
+    fn preserves_entered_format_and_rejects_other_sheet_ids() {
+        let payload = json!({"properties":{"defaultFormat":{"wrapStrategy":"OVERFLOW_CELL","textFormat":{"foregroundColorStyle":{"rgbColor":{}}}}},"sheets":[{"properties":{"title":"A"},
+            "data":[{"rowData":[{"values":[{"effectiveFormat":{"wrapStrategy":"LEGACY_WRAP","textFormat":{"bold":true}},
+                "userEnteredFormat":{"wrapStrategy":"LEGACY_WRAP", "verticalAlignment":"MIDDLE",
+                    "textFormat":{"bold":false,"foregroundColor":{},"foregroundColorStyle":{"themeColor":"TEXT"}}}},
+                {"effectiveFormat":{"wrapStrategy":"CLIP"}}, {"effectiveFormat":{"wrapStrategy":"OVERFLOW_CELL"}}]}]}]}]});
+        let sheet = map_grid_sheet(&payload, "0").unwrap();
+        let mut metadata = payload.clone();
+        metadata["spreadsheetId"] = json!("sheet-with-default-id");
+        assert_eq!(map_spreadsheet_info(&metadata, Some(0)).unwrap().active, "0");
+        assert_eq!(sheet.default_style.wrap_mode.as_deref(), Some("overflow"));
+        assert_eq!(sheet.default_style.color.as_deref(), Some("#000000"));
+        let cell = &sheet.cells["A1"];
+        assert_eq!(cell.style.wrap_mode.as_deref(), Some("wrap"));
+        assert_eq!(cell.style.wrap, Some(true));
+        assert_eq!(cell.entered_format["bold"], false);
+        assert_eq!(cell.entered_format["wrapMode"], "legacyWrap");
+        assert_eq!(cell.entered_format["valign"], "center");
+        assert_eq!(cell.entered_format["color"], json!({"colorStyle":{"themeColor":"TEXT"},"legacyColor":{}}));
+        assert_eq!(sheet.cells["B1"].style.wrap_mode.as_deref(), Some("clip"));
+        assert_eq!(sheet.cells["C1"].style.wrap_mode.as_deref(), Some("overflow"));
+        assert!(map_grid_sheet(&payload, "12").is_err());
     }
 
     #[test]

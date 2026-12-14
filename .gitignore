@@ -56,7 +56,6 @@ pnpm-debug.log*
 
 # Local environment and signing credentials
 .env
-google-sheet.json
 .env.*
 !.env.example
 !.env.*.example
@@ -64,6 +63,7 @@ google-sheet.json
 !.env.*.sample
 !.env.template
 !.env.*.template
+google-sheet.json
 *.local
 *.pem
 *.key

@@ -72,6 +72,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_GOOGLE_SHEET.txt') -Destination $portable
     foreach ($item in $setup) { Copy-Item -LiteralPath $item.FullName -Destination $stage }
     Copy-Item -LiteralPath (Join-Path $root 'CAI_DAT_WIN.sh') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $root 'CAI_DAT_WIN.bat') -Destination $stage
+    $releaseScripts = New-Item -ItemType Directory -Path (Join-Path $stage 'scripts')
+    Copy-Item -LiteralPath (Join-Path $root 'scripts/install-windows.ps1') -Destination $releaseScripts.FullName
     Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip')
     $sum = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($stage.Length+1).Replace('\','/')

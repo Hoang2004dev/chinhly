@@ -1,5 +1,6 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
+use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::pdf_folder::{adjacent_pdf, scan_pdf_folder};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
@@ -571,6 +572,16 @@ async fn gsheet_sheet_action(
 }
 
 #[tauri::command]
+async fn gsheet_grid_update(
+    spreadsheet_id: String,
+    sheet_id: String,
+    operations: Vec<GridOperation>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<()> {
+    api.grid_update(&spreadsheet_id, &sheet_id, &operations).await
+}
+
+#[tauri::command]
 async fn gsheet_update_cells(
     spreadsheet_id: String,
     sheet_title: String,
@@ -600,6 +611,7 @@ pub fn run() {
                     }
                 })?;
             }
+
             let config_dir = if cfg!(debug_assertions) {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -639,6 +651,7 @@ pub fn run() {
             gsheet_read_sheet,
             gsheet_poll_sheet,
             gsheet_sheet_action,
+            gsheet_grid_update,
             gsheet_update_cells,
         ])
         .run(tauri::generate_context!())

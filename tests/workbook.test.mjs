@@ -31,6 +31,20 @@ test('single operation preserves untouched parts, formatting and exact special t
   assert.equal(a.heights[5],84);assert.equal(a.widths[4],300);assert.deepEqual(a.merges[0],{r1:1,r2:1,c1:1,c2:7});
   assert.equal(m.markSaved().dirty,false);assert.equal(m.undo().canUndo,false);
 });
+test('clearing a saved fill supports undo and preserves the cell and its other styles on export',async()=>{
+  const [source,id]=await open();
+  await source.edit(id,[{r:5,c:4,value:'Hồ sơ',format:{fill:'#ff0000',bold:true}}]);
+  const [book,sheetId]=await open(await source.exportBytes());
+  await book.edit(sheetId,[{r:5,c:4,format:{fill:null}}]);
+  book.undo();
+  assert.equal((await book.sheet(sheetId)).cells.D5.style.fill,'#ff0000');
+  book.redo();
+  const [saved,savedId]=await open(await book.exportBytes());
+  const cell=(await saved.sheet(savedId)).cells.D5;
+  assert.equal(cell.style.fill,'');
+  assert.equal(cell.style.bold,true);
+  assert.equal(cell.text,'Hồ sơ');
+});
 test('edits on merged cells target anchor; undo/redo is atomic across worksheets',async()=>{
   const [m,id,id2]=await open();
   await m.editMany([{id,changes:[{r:1,c:3,value:'Mới'}]},{id:id2,changes:[{r:2,c:2,value:'0008'}]}]);

@@ -24,7 +24,7 @@ test('GoogleSheetDialog accepts service-account JSON and retains recent links wi
   assert.doesNotMatch(read('src/lib/gsheet-api.js'), /google_save_oauth_config|google_sign_in|google_sign_out/);
 });
 
-test('ExcelPane supports loadGoogleSheet, liveSync locks and in-place polling updates', () => {
+test('ExcelPane supports opening, reloading and polling a live Google Sheet', () => {
   const pane = read('src/lib/ExcelPane.svelte');
   for (const sym of [
     'export async function loadGoogleSheet',
@@ -36,6 +36,12 @@ test('ExcelPane supports loadGoogleSheet, liveSync locks and in-place polling up
   ]) {
     assert.ok(pane.includes(sym), 'Missing symbol in ExcelPane: ' + sym);
   }
+});
+
+test('Google grid edits are wired to the registered desktop command', () => {
+  assert.match(read('src/lib/gsheet-api.js'), /invoke\('gsheet_grid_update',\s*\{ spreadsheetId, sheetId, operations \}\)/);
+  const desktop = read('src-tauri/src/desktop.rs');
+  assert.match(desktop, /tauri::generate_handler!\[[^\]]*\bgsheet_grid_update\b/);
 });
 
 test('App.svelte mounts GoogleSheetDialog, toolbar button, live sync pill and keeps local Excel safety', () => {

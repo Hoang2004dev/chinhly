@@ -13,7 +13,7 @@ function memoryStorage() {
 }
 
 function makeFakeApi(overrides = {}) {
-  const calls = { open: [], read: [], poll: [], update: [] };
+  const calls = { open: [], read: [], update: [] };
   const sheetData = {
     '10': {
       id: '10',
@@ -50,13 +50,6 @@ function makeFakeApi(overrides = {}) {
     async gsheetReadSheet(spreadsheetId, sheetId, sheetTitle) {
       calls.read.push({ spreadsheetId, sheetId, sheetTitle });
       return structuredClone(sheetData[sheetId]);
-    },
-    async gsheetPollSheet(spreadsheetId, sheetTitle) {
-      calls.poll.push({ spreadsheetId, sheetTitle });
-      return {
-        A1: { raw: 'Mã', text: 'Mã' },
-        B2: { raw: '100', text: '100' },
-      };
     },
     async gsheetUpdateCells(spreadsheetId, sheetTitle, changes) {
       calls.update.push({ spreadsheetId, sheetTitle, changes });
@@ -135,13 +128,6 @@ test('polling merges remote changes and deletions while skipping editing cell an
         resolveWrite = () => r({ B2: { raw: 'LocalPending', text: 'LocalPending' } });
       });
     },
-    async gsheetPollSheet() {
-      return {
-        A1: { raw: 'TypingRemoteShouldSkip', text: 'TypingRemoteShouldSkip' },
-        B2: { raw: 'InFlightRemoteShouldSkip', text: 'InFlightRemoteShouldSkip' },
-        C3: { raw: 'FromColleague', text: 'FromColleague' },
-      };
-    },
   });
   const remotePatches = [];
   const client = new GoogleSheetClient(api, {
@@ -152,6 +138,11 @@ test('polling merges remote changes and deletions while skipping editing cell an
   await client.open('1AbC_dEf-1234567890');
   await client.sheet('10');
 
+  api.sheetData['10'].cells = {
+    A1: { raw: 'TypingRemoteShouldSkip', text: 'TypingRemoteShouldSkip' },
+    B2: { raw: 'InFlightRemoteShouldSkip', text: 'InFlightRemoteShouldSkip' },
+    C3: { raw: 'FromColleague', text: 'FromColleague' },
+  };
   const writePromise = client.edit('10', [{ r: 2, c: 2, value: 'LocalPending' }]);
   await client.pollNow();
 
@@ -201,6 +192,72 @@ test('network failure queues retryable edit; permission 403 reverts local cell i
   client.close();
 });
 
+test('poll reads formatting, blank styled cells and dimensions even when no values changed', async () => {
+  const api = makeFakeApi();
+  const events = [];
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    onRemoteUpdate: (id, patch, sheet) => events.push({ id, patch, sheet }),
+  });
+  await client.open('book');
+  await client.sheet('10');
+  const server = api.sheetData['10'];
+  const borders = { bottom: { style: 'SOLID', color: '#000000' } };
+  server.cells.A1 = { ...server.cells.A1, style: { bold: true, wrapMode: 'wrap', borders }, enteredFormat: { wrapMode: 'wrap' } };
+  server.cells.C5 = { raw: '', text: '', formula: false, style: { fill: '#123456' } };
+  server.heights[1] = 76;
+  server.pixelHeights = { 1: 76 };
+  server.defaultStyle = { font: 'Times New Roman', size: 15 };
+  assert.equal(await client.pollNow(), true);
+  assert.deepEqual(Object.keys(events[0].patch).sort(), ['A1', 'C5']);
+  assert.deepEqual(events[0].sheet.cells.A1.style.borders, borders);
+  assert.deepEqual(events[0].sheet.defaultStyle, server.defaultStyle);
+  assert.equal(events[0].sheet.heights[1], 76);
+  assert.equal(events[0].sheet.pixelHeights[1], 76);
+  assert.equal(api.calls.read.length, 2); // initial snapshot, followed by one full-grid poll
+
+  server.cells.A1.style = { borders, wrapMode: 'wrap', bold: true };
+  assert.equal(await client.pollNow(), false);
+  assert.equal(events.length, 1);
+  server.widths[1] = 245;
+  assert.equal(await client.pollNow(), true);
+  assert.deepEqual(events[1].patch, {});
+  assert.equal(events[1].sheet.widths[1], 245);
+  delete server.cells.C5;
+  await client.pollNow();
+  assert.equal(events[2].patch.C5, null);
+  assert.equal((await client.sheet('10')).cells.C5, undefined);
+  client.close();
+});
+
+test('remote structural changes preserve an editor draft and retire history at old coordinates', async () => {
+  const api = makeFakeApi();
+  let editing = null;
+  let lastState;
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    getEditingCell: () => editing,
+    onRemoteUpdate: (_id, _patch, _sheet, state) => { lastState = state; },
+  });
+  await client.open('book');
+  await client.edit('10', [{ r: 2, c: 2, value: 'changed' }]);
+  assert.equal((await client.info()).canUndo, true);
+  const server = api.sheetData['10'];
+  server.maxRow = 19;
+  server.merges = [{ r1: 1, c1: 1, r2: 1, c2: 4 }];
+  editing = { sheetId: '10', address: 'B2' };
+  assert.equal(await client.pollNow(), false);
+  assert.deepEqual((await client.sheet('10')).merges, []);
+  assert.equal((await client.sheet('10')).cells.B2.raw, 'changed');
+  editing = null;
+  assert.equal(await client.pollNow(), true);
+  assert.equal((await client.sheet('10')).maxRow, 19);
+  assert.deepEqual((await client.sheet('10')).merges, server.merges);
+  assert.equal(lastState.canUndo, false);
+  assert.equal(lastState.canRedo, false);
+  client.close();
+});
+
 test('undo and redo push reversed values and round-trip overlay literal strings', async () => {
   const api = makeFakeApi();
   const client = new GoogleSheetClient(api, { pollMs: 0 });
@@ -220,16 +277,108 @@ test('undo and redo push reversed values and round-trip overlay literal strings'
   client.close();
 });
 
-test('unsupported format, row and layout actions reject cleanly without API calls', async () => {
-  const api = makeFakeApi();
+test('formatting an empty cell preserves contents and can be undone back to inherited formatting', async () => {
+  const operations = [];
+  const api = makeFakeApi({
+    async gsheetGridUpdate(spreadsheetId, sheetId, batch) {
+      assert.equal(spreadsheetId, '1AbC_dEf-1234567890');
+      assert.equal(sheetId, '10');
+      operations.push(batch);
+      const [op] = batch;
+      const cells = this.sheetData[sheetId].cells;
+      if (op.format.bold === true) {
+        cells.A2 = { raw: '', text: '', formula: false, style: { bold: true }, enteredFormat: { bold: true } };
+      } else {
+        delete cells.A2;
+      }
+    },
+  });
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('1AbC_dEf-1234567890');
-  await client.sheet('10');
-
-  await assert.rejects(() => client.edit('10', [{ r: 1, c: 1, format: { bold: true } }]), /Google Sheet/);
-  await assert.rejects(() => client.rows('10', { op: 'insert' }), /Google Sheet/);
-  await assert.rejects(() => client.layout('10', { col: 1, width: 120 }), /Google Sheet/);
+  await client.edit('10', [{ r: 2, c: 1, format: { bold: true } }]);
+  assert.equal((await client.sheet('10')).cells.A2.style.bold, true);
+  await client.undo();
+  assert.equal((await client.sheet('10')).cells.A2, undefined);
+  await client.redo();
+  assert.equal((await client.sheet('10')).cells.A2.style.bold, true);
+  assert.deepEqual(operations.map(batch => batch[0].format.bold), [true, null, true]);
+  for (const batch of operations) {
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0].kind, 'format');
+    assert.deepEqual(batch[0].range, { r1: 2, c1: 1, r2: 2, c2: 1 });
+  }
   assert.equal(api.calls.update.length, 0);
+  assert.equal((await client.sheet('10')).cells.A1.raw, 'Mã');
+  client.close();
+});
+
+test('grid commands use the selected tab, reflect readback and invalidate stale cell addresses', async () => {
+  const operations = [];
+  const api = makeFakeApi({
+    async gsheetGridUpdate(_book, sheetId, batch) {
+      assert.equal(sheetId, '10');
+      operations.push(...batch);
+      const sheet = this.sheetData[sheetId];
+      for (const op of batch) {
+        if (op.kind === 'resize') sheet.widths[op.start] = op.pixels;
+        if (op.kind === 'autofit') sheet.heights[op.start] = 44;
+        if (op.kind === 'merge') sheet.merges.push(op.range);
+        if (op.kind === 'unmerge') sheet.merges = [];
+        if (op.kind === 'insert') sheet.gridRows = ++sheet.maxRow;
+        if (op.kind === 'delete') sheet.gridCols = --sheet.maxCol;
+      }
+    },
+  });
+  Object.assign(api.sheetData['10'], { gridRows: 20, gridCols: 8 });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  const region = { r1: 4, c1: 2, r2: 4, c2: 3 };
+
+  await client.layout('10', { cols: { 2: 150 } });
+  assert.equal((await client.sheet('10')).widths[2], 150);
+  await client.layout('10', { autoRows: [3] });
+  assert.equal((await client.sheet('10')).heights[3], 44);
+  await client.merge('10', region, 'merge');
+  assert.deepEqual((await client.sheet('10')).merges, [region]);
+  await client.merge('10', { ...region, c2: 2 }, 'unmerge');
+  assert.deepEqual((await client.sheet('10')).merges, []);
+  assert.deepEqual(operations.slice(2, 4).map(op => op.range), [region, region]);
+
+  await client.edit('10', [{ r: 2, c: 2, value: 'mới' }]);
+  await client.rows('10', { action: 'insert', start: 2, count: 1, templateRow: 2 });
+  assert.equal((await client.info()).canUndo, false);
+  assert.equal((await client.sheet('10')).maxRow, 21);
+  await client.cols('10', { action: 'delete', start: 3, count: 1 });
+  assert.equal((await client.sheet('10')).maxCol, 7);
+  assert.deepEqual(operations.map(op => op.kind), ['resize', 'autofit', 'merge', 'unmerge', 'insert', 'delete']);
+  assert.deepEqual(operations.filter(op => op.axis).map(op => [op.axis, op.start, op.count]), [
+    ['cols', 2, 1], ['rows', 3, 1], ['rows', 2, 1], ['cols', 3, 1],
+  ]);
+  client.close();
+});
+
+test('denied grid changes preserve the cell and an ambiguous insertion requires reloading', async () => {
+  let writes = 0;
+  const api = makeFakeApi({
+    async gsheetGridUpdate() {
+      writes++;
+      if (writes === 1) throw Error('PERMISSION: Vùng đang được bảo vệ.');
+      throw Error('OUTCOME_UNKNOWN: Mất kết nối sau khi gửi.');
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await assert.rejects(client.edit('10', [{ r: 2, c: 2, format: { italic: true } }]), /bảo vệ/);
+  assert.equal((await client.sheet('10')).cells.B2.raw, '100');
+  assert.equal((await client.sheet('10')).cells.B2.style.italic, undefined);
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  const insert = () => client.rows('10', { action: 'insert', start: 3, count: 1, templateRow: 3 });
+  await assert.rejects(insert());
+  assert.equal(client.getSyncState().metadataUncertain, true);
+  await assert.rejects(insert());
+  assert.equal(writes, 2);
+  await client.reload();
+  assert.equal(client.getSyncState().metadataUncertain, false);
   client.close();
 });
 
@@ -284,7 +433,6 @@ test('sheet actions wait for all pending cell changes and ignore stale poll resp
   let finishWrite;
   let called = 0;
   const api = makeFakeApi({
-    gsheetPollSheet() { return new Promise(resolve => { finishPoll = resolve; }); },
     gsheetUpdateCells() { return new Promise(resolve => { finishWrite = resolve; }); },
     async gsheetSheetAction() { called++; return { newSheetId: null }; },
     async gsheetOpen() { return { spreadsheetId: 'book', name: 'Book', active: '10', sheets: [{id:'10',name:'A',color:''}, {id:'20',name:'B',color:''}] }; },
@@ -292,6 +440,7 @@ test('sheet actions wait for all pending cell changes and ignore stale poll resp
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('book');
   await client.sheet('10');
+  api.gsheetReadSheet = () => new Promise(resolve => { finishPoll = resolve; });
   const poll = client.pollNow();
   const edit = client.edit('10', [{ r: 2, c: 2, value: 'edited' }]);
   await assert.rejects(() => client.sheetAction('10', 'rename', 'New'), /chưa đồng bộ/);
@@ -366,20 +515,15 @@ test('multi-account Google Sheets URL (/u/0/d/...) parses spreadsheetId and gid'
 
 test('stale poll response never overwrites a cell edited after the poll started', async () => {
   let resolvePoll;
-  const api = makeFakeApi({
-    gsheetPollSheet() {
-      return new Promise(r => {
-        resolvePoll = () => r({ A1: { raw: 'Mã', text: 'Mã' }, B2: { raw: '100', text: '100' } });
-      });
-    },
-  });
+  const api = makeFakeApi();
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('1AbC_dEf-1234567890');
   await client.sheet('10');
 
+  api.gsheetReadSheet = () => new Promise(resolve => { resolvePoll = resolve; });
   const pollPromise = client.pollNow();
   await client.edit('10', [{ r: 2, c: 2, value: 'NewValue' }]);
-  resolvePoll();
+  resolvePoll(structuredClone(api.sheetData['10']));
   await pollPromise;
 
   assert.equal((await client.sheet('10')).cells.B2.raw, 'NewValue');
@@ -402,36 +546,18 @@ test('reading another sheet for Find does not hijack activeSheetId polling; poll
         ],
       };
     },
-    async gsheetReadSheet(sid, sheetId, title) {
-      return {
-        id: sheetId,
-        name: title,
-        maxRow: 5,
-        maxCol: 5,
-        cells: { A1: { raw: title, text: title, style: {}, formula: false } },
-        widths: {},
-        heights: {},
-        merges: [],
-        protected: false,
-        color: '',
-        truncated: false,
-      };
-    },
-    async gsheetPollSheet(sid, title) {
-      return {
-        A1: { raw: title, text: title, formula: false },
-        H25: { raw: 'Expanded', text: 'Expanded', formula: false },
-      };
-    },
   });
+  api.sheetData['20'] = { ...api.sheetData['10'], id: '20', name: 'Tab2' };
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('1AbC_dEf-1234567890');
   client.setActiveSheet('10');
   await client.sheet('10');
   await client.sheet('20'); // Simulates Find Across All Sheets reading Tab2
 
+  api.sheetData['10'].maxRow = 25;
+  api.sheetData['10'].cells.H25 = { raw: 'Expanded', text: 'Expanded', formula: false };
   await client.pollNow();
-  assert.equal(api.calls.poll.length, 0); // Wait: let's check via api override below? No, override didn't push to calls.poll!
+  assert.deepEqual(api.calls.read.map(call => call.sheetId), ['10', '20', '10']);
   const tab1 = await client.sheet('10');
   assert.equal(tab1.cells.H25.text, 'Expanded');
   assert.ok(tab1.maxRow >= 25 && tab1.maxCol >= 8);
@@ -465,15 +591,13 @@ test('newer succeeded edit supersedes older failedQueue entry; poll error with 0
       }
       return out;
     },
-    async gsheetPollSheet() {
-      throw Error('NETWORK: poll offline');
-    },
   });
   const client = new GoogleSheetClient(api, { pollMs: 0 });
   await client.open('1AbC_dEf-1234567890');
   await client.sheet('10');
 
   // Read-only poll failure with 0 pending should NOT mark dirty
+  api.gsheetReadSheet = async () => { throw Error('NETWORK: poll offline'); };
   await client.pollNow();
   assert.equal(client.getSyncState().status, 'error');
   assert.equal((await client.info()).dirty, false);

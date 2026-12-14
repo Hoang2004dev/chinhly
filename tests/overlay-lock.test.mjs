@@ -11,7 +11,7 @@ test('the text is the drag target and its layout stays stable when drag is disab
  assert.match(value,/on:pointerdown=\{e=>start\(e,c\)\}/);
  assert.match(value,/on:dblclick=\{.*editable/);
  assert.match(source,/if\(!canDrag\)return/);
- assert.doesNotMatch(source,/class="grip"/);
+ assert.doesNotMatch(source,/class="grip"|✥/);
 });
 test('changing lock mode keeps every dragged point and mapped cell across anchors, labels and stored settings',()=>{
  for(const anchor of ['page','screen'])for(const labels of [true,false])for(const column of [8,-1]){

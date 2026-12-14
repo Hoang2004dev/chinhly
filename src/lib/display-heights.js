@@ -1,11 +1,28 @@
 import { offsets } from './grid-model.js';
 
+export const GOOGLE_DEFAULT_ROW_HEIGHT = 21;
+
+export function fixedDisplayRows(heights, manualHeights, googleSheet) {
+  const fixed = new Set();
+  if (googleSheet) {
+    // Sheets returns 21px for automatically sized rows even when wrapped text
+    // makes the web grid display three or more lines.
+    for (const [row, pixels] of Object.entries(heights || {})) {
+      if (pixels !== GOOGLE_DEFAULT_ROW_HEIGHT) fixed.add(Number(row));
+    }
+  }
+  for (const [row, pixels] of manualHeights || []) {
+    if (Math.abs((heights?.[row] ?? -1) - pixels) < 1) fixed.add(row);
+  }
+  return fixed;
+}
+
 // Excel heights are minima for the view. Keep measurements for visited cells so
 // scrolling horizontally cannot shrink a row whose tallest cell leaves the DOM.
 export class DisplayHeights {
-  constructor(rows, heights, scale, fixedRows) {
+  constructor(rows, heights, scale, fixedRows, defaultHeight = 24) {
     this.fixedRows = fixedRows || new Set();
-    this.base = offsets(rows, heights, 24, scale);
+    this.base = offsets(rows, heights, defaultHeight, scale);
     this.cells = new Map();
   }
 
