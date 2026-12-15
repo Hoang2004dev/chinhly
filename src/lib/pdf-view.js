@@ -51,6 +51,12 @@ export function normalizePagePosition(value) {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : null;
 }
 
+/** Normalize a 90-degree rotation step across the full 360-degree cycle. */
+export function nextRotation(current, delta = 90) {
+  const step = typeof delta === 'number' && Number.isFinite(delta) ? delta : 90;
+  return (((Number(current) || 0) + step) % 360 + 360) % 360;
+}
+
 export function pageStopTop(page, position, probe) {
   if (!page) return 0;
   if (position === null) return Math.max(0, page.y - Math.min(12, probe));

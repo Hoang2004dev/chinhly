@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {layoutPages,pageAt,wheelAmount,capturePageAnchor,normalizePagePosition,pageStopTop,pdfSurfaceHeight} from '../src/lib/pdf-view.js';
+import {layoutPages,pageAt,wheelAmount,capturePageAnchor,normalizePagePosition,pageStopTop,pdfSurfaceHeight,nextRotation} from '../src/lib/pdf-view.js';
 import {chord,stepValue,validScroll} from '../src/lib/keys.js';
 test('fit-width and independent PDF navigation handle mixed orientations',()=>{
   const size={width:600,height:800};
@@ -51,4 +51,16 @@ test('accelerators avoid composing and AltGr, separate platform modifiers and re
   assert.equal(validScroll('F7'),true);assert.equal(validScroll('Alt+ArrowDown'),true);
   assert.equal(stepValue('33,5',80),33.5);assert.equal(stepValue('999999',80),80);
   assert.equal(wheelAmount({deltaMode:1,deltaY:3},160),160);
+});
+test('PDF rotation steps cleanly through 90-degree and 180-degree cycles',()=>{
+  let angle=0;
+  for(const expected of [90,180,270,0]){
+    angle=nextRotation(angle,90);
+    assert.equal(angle,expected);
+  }
+  assert.equal(nextRotation(0,180),180);
+  assert.equal(nextRotation(180,180),0);
+  assert.equal(nextRotation(90,180),270);
+  assert.equal(nextRotation(270,180),90);
+  assert.equal(nextRotation(90,{type:'click'}),180);
 });

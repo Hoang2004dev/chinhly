@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chord,defaultScroll,defaultPdfPages,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
+import {chord,defaultScroll,defaultPdfPages,defaultPdfRotate,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
 
 const event=(key,extra={})=>({key,altKey:true,...extra});
 
@@ -163,4 +163,20 @@ test('overlay firstRow step shortcuts support defaults, custom keys and pane vis
   const migrated=normalizeKeymap({...defaultScroll,...defaultPdfPages,pdfNext:'Alt+9'});
   assert.equal(migrated.pdfNext,'Alt+9');
   assert.equal(new Set(Object.values(migrated)).size,Object.keys(defaultKeys).length);
+});
+
+test('PDF rotation shortcut supports 180-degree flip, custom keys and visibility guards',()=>{
+  assert.deepEqual(defaultPdfRotate,{pdfRotate:'Alt+R'});
+  assert.equal(shortcutAction(event('r'),defaultKeys),'pdfRotate');
+  assert.equal(shortcutAction(event('r'),defaultKeys,{protectedFocus:true}),'pdfRotate');
+  for(const context of [{input:true},{editing:true},{dialog:true},{busy:true},{pdfVisible:false},{pdfLoaded:false}]){
+    assert.equal(shortcutAction(event('r'),defaultKeys,context),'');
+  }
+  const custom=normalizeKeymap({...defaultKeys,pdfRotate:'R'});
+  assert.equal(shortcutAction(event('r',{altKey:false}),custom),'pdfRotate');
+  assert.equal(shortcutAction(event('r',{altKey:false}),custom,{protectedFocus:true}),'');
+  const migrated=normalizeKeymap({...defaultScroll,...defaultPdfPages,pdfNext:'Alt+R'});
+  assert.equal(migrated.pdfNext,'Alt+R');
+  assert.equal(new Set(Object.values(migrated)).size,Object.keys(defaultKeys).length);
+  assert.ok(Object.entries(migrated).every(([id,key])=>validShortcut(id,key)));
 });

@@ -47,6 +47,7 @@ Tệp Excel và PDF cục bộ được xử lý trên máy. Xem HUONG_DAN_GOOGL
    Bấm vùng trang PDF để dùng phím đã gán; phím không chiếm thao tác nhập/sửa ô,
    chọn sheet hoặc bấm nút. F7/F8 dùng từ cả hai khung nếu không nhập liệu/sửa ô.
    Alt+Home / Alt+End: trang PDF đầu / cuối.
+   Alt+R: xoay nhanh PDF 180°.
    Nhóm nút Tệp hoặc Alt+Shift+PageUp / Alt+Shift+PageDown mở tệp PDF trước / sau
    theo tên trong thư mục của tệp đang xem.
    Chọn “Phím tắt…” để đổi riêng các phím cuộn và chuyển trang; tự lưu cài đặt.
@@ -57,6 +58,7 @@ Tệp Excel và PDF cục bộ được xử lý trên máy. Xem HUONG_DAN_GOOGL
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
+Focus Box: khi bật Focus Box, ứng dụng tự động ghi nhớ tên tệp Excel và vị trí ô cuối cùng đã đứng để lần mở sau tiếp tục nhanh.
 
 7. Mở thư mục PDF bằng nút mở thư mục, chọn tab file phía dưới.
    Cache cuốn chiếu tự bỏ ảnh trang cũ, giữ trang gần vị trí xem.

@@ -8,6 +8,7 @@
   import FocusBoxSettings from './lib/pdf/FocusBoxSettings.svelte';
   import SheetPdfPicker from './lib/pdf/SheetPdfPicker.svelte';
   import {normalizeFocusBoxes} from './lib/pdf/focus-boxes.js';
+  import {createFocusTracker,excelLocationFromState,findProgressSheet,formatFocusProgress,normalizeFocusProgress,sameExcelLocation,sameWorkbook,stepFocusProgress} from './lib/pdf/focus-progress.js';
   import {matchSheetPdf} from './lib/pdf/pdf-folder.js';
   import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,stepPdfFile} from './lib/files.js';
   import {rememberRecentSheet} from './lib/gsheet-url.js';
@@ -27,6 +28,7 @@
   let continuousPdf=false, pairingSheet=false, sheetPdfPicker;
   const sheetPdfChoices=new Map();
   let focusBoxes=[], focusSettingsOpen=false, focusSamplePage=1;
+  let focusProgress=null, focusActive=false, focusProgressTracker=createFocusTracker(), viewPrefsReady=false;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
   let paneMode='both', excelSlot, pdfSlot;
@@ -89,6 +91,10 @@
     overlaySaving=true;overlayError='';const target=overlayEditTarget;
     try{
       await excel.editOverlayCell(target,overlayDraft);
+      if(focusActive&&excelLocation){
+        focusProgress={fileName:excelLocation.fileName,workbookKey:excelLocation.workbookKey,sheet:target.sheet,sheetId:target.sheetId,cell:target.address,updatedAt:Date.now()};
+        remember();
+      }
       await closeOverlayEdit();
       const saveHint=excelFile?.liveSync?' (Google Sheet tự đồng bộ).':' (Ctrl+S để lưu Excel).';
       tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+saveHint);
@@ -101,7 +107,7 @@
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
   $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
   let container, prefs, leave, help, about, gsheetDialog, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'PDF: tệp trước',pdfFileNext:'PDF: tệp sau',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'PDF: tệp trước',pdfFileNext:'PDF: tệp sau',pdfRotate:'PDF: xoay 180°',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
   let windowApi, closeListener, closing=false, alive=true, nativeFullscreen=false;
@@ -134,9 +140,45 @@
     tell(saved?'Đã lưu '+focusBoxes.length+' Focus Box.':'Đã áp dụng Focus Box cho phiên này. Chưa lưu được cài đặt trên máy.');
     void closeFocusSettings(true);
   }
+  $: excelLocation=excelLocationFromState(state,excelFile);
+  $: canMarkFocusProgress=!!excelLocation&&(!focusProgress||!sameExcelLocation(focusProgress,excelLocation));
+  $: progressTargetSheet=focusProgress&&sameWorkbook(focusProgress,excelLocation)?findProgressSheet(focusProgress,state.sheets):null;
+  $: canJumpFocusProgress=!!progressTargetSheet&&!sameExcelLocation(focusProgress,excelLocation);
+  function syncFocusProgress(active,location){
+    if(!viewPrefsReady)return;
+    const next=stepFocusProgress(focusProgressTracker,focusProgress,{focusActive:active,location});
+    focusProgressTracker=next.tracker;
+    if(next.changed){
+      focusProgress=next.progress;
+      remember();
+    }
+  }
+  $: syncFocusProgress(focusActive,excelLocation);
+  function markFocusProgress(){
+    if(!excelLocation)return;
+    const next=stepFocusProgress(createFocusTracker(),null,{focusActive,location:excelLocation});
+    focusProgress=next.progress||{...excelLocation,updatedAt:Date.now()};
+    focusProgressTracker=next.tracker;
+    const saved=remember();
+    tell(saved?'Đã ghi tiến trình Focus Box: '+formatFocusProgress(focusProgress):'Đã ghi tiến trình cho phiên này; không lưu được trên máy.');
+  }
+  async function jumpToFocusProgress(){
+    if(!focusProgress||busy||overlayEditTarget)return;
+    const target=findProgressSheet(focusProgress,state.sheets);
+    if(!target||!sameWorkbook(focusProgress,excelLocation)){
+      tell('Hãy mở đúng tệp Excel “'+focusProgress.fileName+'” để đi tới '+focusProgress.cell+'.');
+      return;
+    }
+    try{
+      revealPane('excel');
+      await tick();
+      await excel.goToLocation({sheetId:target.id,cell:focusProgress.cell});
+      tell('Đã đến vị trí Focus Box: '+formatFocusProgress(focusProgress));
+    }catch(e){error(e);}
+  }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,continuousPdf,excelZoom,focusBoxes}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,continuousPdf,excelZoom,focusBoxes,focusProgress}));return true;}catch{return false;}}
   function changePdfPagePosition(position){pdfPagePosition=position;return remember();}
   function rememberPdfPageDirection(direction){
     if(direction===pdfPageDirection)return;
@@ -488,6 +530,9 @@
       else if(scrollKey==='pdfFilePrev'||scrollKey==='pdfFileNext'){
         if(!e.repeat)switchPdfFile(scrollKey==='pdfFileNext');
       }
+      else if(scrollKey==='pdfRotate'){
+        if(!e.repeat)pdf?.rotate(180);
+      }
       else if(paneVisible(paneMode,which))(which==='pdf'?pdf:excel)?.scrollByPx(steps[which]*(scrollKey.endsWith('Up')?-1:1));
       return;
     }
@@ -515,11 +560,13 @@
       pdfPageDirection=['up','down'].includes(s.pdfPageDirection)?s.pdfPageDirection:null;
       continuousPdf=s.continuousPdf===true;
       focusBoxes=normalizeFocusBoxes(s.focusBoxes);
+      focusProgress=normalizeFocusProgress(s.focusProgress);
       excelZoom=typeof s.excelZoom==='number'&&Number.isFinite(s.excelZoom)&&s.excelZoom>=0.25&&s.excelZoom<=5?s.excelZoom:1;
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
       excel.setZoomPercent(excelZoom*100);
     }catch{}
+    viewPrefsReady=true;
     const disposeTools=registerWorkspaceTools(integrationHub.bridge,{
       getContext:()=>({
         excel:excel?.getSnapshot?.()||null,
@@ -670,7 +717,7 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} {focusProgress} {canJumpFocusProgress} {canMarkFocusProgress} onfocuschange={v=>{focusActive=v;}} onjumpprogress={jumpToFocusProgress} onmarkprogress={markFocusProgress} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     {#if pdfPageDirection}
@@ -693,6 +740,7 @@
   {#each Object.entries(labels) as [id,label]}
     {#if id==='pdfPrev'}<div class="page-key-note"><strong>Chuyển trang PDF</strong><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{#if keyIssue&&!recording}<p class="key-alert" role="alert">{keyIssue}</p>{/if}{/if}
       {#if id==='pdfFilePrev'}<div class="page-key-note"><strong>Chuyển tệp PDF</strong></div>{/if}
+      {#if id==='pdfRotate'}<div class="page-key-note"><strong>Xoay PDF</strong></div>{/if}
     {#if id==='overlayRowDec'}<div class="page-key-note"><strong>Chữ nổi PDF (Từ hàng)</strong></div>{/if}
     <div class="keyrow"><span>{label}</span><div class="binding-controls"><button aria-label={'Đổi phím '+label} on:click={()=>{recording=id;keyIssue=''}}>{recording===id?'Nhấn phím mới…':readable(draft[id]||defaultKeys[id])}</button>{#if recording===id}<button class="cancel-recording" on:click={()=>{recording='';keyIssue=''}}>Hủy gán</button>{/if}</div></div>
     {#if keyIssue&&recording===id}<p class="key-alert" role="alert">{keyIssue}</p>{/if}
@@ -710,8 +758,9 @@
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc trong Tùy chọn) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
   <p>Dùng nhóm nút “Tệp” trên thanh công cụ PDF để mở tệp trước hoặc sau theo tên trong thư mục của PDF đang xem. Phím tắt là {readable(keymap.pdfFilePrev)} và {readable(keymap.pdfFileNext)}.</p>
   <p>Thanh công cụ PDF hiển thị trang hiện tại và tổng số trang. Dùng ↑/↓ hoặc nhập số trang rồi nhấn Enter. Cuộn đến chỗ muốn dừng, chọn “Vị trí dừng” → “Lưu vị trí hiện tại” để dùng lại vị trí đó khi chuyển trang. Chọn “Đặt lại về đầu trang” để khôi phục cách cuộn mặc định.</p>
-  <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Tăng/giảm “Từ hàng” chữ nổi: {readable(keymap.overlayRowDec)} / {readable(keymap.overlayRowInc)}. Đổi tổ hợp trong “Phím tắt”.</p>
+  <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Xoay nhanh PDF 180°: {readable(keymap.pdfRotate)}. Tăng/giảm “Từ hàng” chữ nổi: {readable(keymap.overlayRowDec)} / {readable(keymap.overlayRowInc)}. Đổi tổ hợp trong “Phím tắt”.</p>
   <p>Bật “Liên tục” để đi qua các PDF theo thứ tự sheet khi chuyển hết trang. App ghép theo tên hoặc nhớ tệp bạn chọn qua nút “Ghép PDF”.</p>
+  <p>Focus Box: khi bật Focus Box, ứng dụng tự động ghi và hiển thị tên tệp Excel cùng vị trí ô cuối cùng đã đứng để lần sau mở lại vẫn tiếp tục được.</p>
   <p>Khi ghi đè, ứng dụng kiểm tra tệp nguồn và tạo bản sao lưu.</p>
   <form method="dialog"><button class="primary">Đóng</button></form></dialog>
 <dialog bind:this={about}><h2>Đối chiếu Excel · PDF 5.4.10 — R5.5 Desktop · Tauri</h2><p>Chế độ cục bộ · Không cần tài khoản.</p>

@@ -82,7 +82,7 @@
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),fileName:model?fileName:'',workbookKey:model?(workbookKey||info.spreadsheetId||''):'',sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);

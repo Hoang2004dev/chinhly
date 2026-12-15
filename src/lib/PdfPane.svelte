@@ -3,7 +3,7 @@
   import {openPdfDocument, renderPdfCanvas, releasePdfCanvas} from './pdf/pdf-document.js';
   import {RenderCache,pageKey} from './pdf-cache.js';
   import {turboSettings,turboPlan} from './pdf-turbo.js';
-  import {layoutPages, pageAt, visiblePageRange, wheelAmount, capturePageAnchor, restorePageAnchor, normalizePagePosition, pageStopTop, pdfSurfaceHeight} from './pdf-view.js';
+  import {layoutPages, pageAt, visiblePageRange, wheelAmount, capturePageAnchor, restorePageAnchor, normalizePagePosition, pageStopTop, pdfSurfaceHeight, nextRotation} from './pdf-view.js';
   import {defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
   import ColorMenu from './ColorMenu.svelte';
@@ -12,6 +12,7 @@
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import FocusMask from './pdf/FocusMask.svelte';
   import {focusPageRect, focusViewportRect, revealFocusInterval, focusShortcut} from './pdf/focus-boxes.js';
+  import {formatFocusProgress, formatFocusProgressTitle} from './pdf/focus-progress.js';
   import { shouldAlignRight } from './ui/popover.js';
   import { defaultKeys } from './keys.js';
   export let scrollStep=160, paneActive=true;
@@ -24,9 +25,12 @@
   export let continuousPdf=false, sheetPairAvailable=false;
   export let ontogglecontinuous=()=>{}, onpairpdf=()=>{}, onturnpage=delta=>stepPage(delta);
   export let focusBoxes=[], onfocussettings=()=>{};
+  export let focusProgress=null, canJumpFocusProgress=false, canMarkFocusProgress=false;
+  export let onfocuschange=()=>{}, onjumpprogress=()=>{}, onmarkprogress=()=>{};
   let focusOn=false, focusIndex=0, focusDigits='', focusTimer;
   $: if(focusIndex>=focusBoxes.length)focusIndex=Math.max(0,focusBoxes.length-1);
   $: activeFocus=focusOn?focusBoxes[focusIndex]:null;
+  $: onfocuschange(!!activeFocus);
   $: focusPage=activeFocus&&layout.pages[currentPage-1];
   $: focusRect=focusPage?focusViewportRect(focusPageRect(activeFocus,focusPage,layout.width,rotation),left,top,viewWidth,viewHeight):null;
 
@@ -320,7 +324,12 @@
     setView(Math.max(0.1,Math.min(3,Math.round(currentScale()*f*100)/100)));
   }
   export function fitWidth(){return setView('fit')}
-  export function rotate(){return setView(zoom,(rotation+90)%360)}
+  export function rotate(step=90){
+    if(!pdf||overlayBusy||editTarget)return;
+    const next=nextRotation(rotation,step);
+    onmessage(`Xoay PDF: ${next}°`);
+    return setView(zoom,next);
+  }
   export async function resetView(){await setView('fit',0);goPage(1,null);if(host)host.scrollLeft=0}
   function wheel(node){
     const handle=e=>{
@@ -356,7 +365,7 @@
   <header aria-label="Thanh công cụ PDF" inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
     <div class="pdf-tools">
-      <button class="rotate-btn" disabled={!pdf||overlayBusy} title="Xoay PDF theo chiều kim đồng hồ 90°" aria-label="Xoay PDF theo chiều kim đồng hồ 90°" on:click={rotate}>
+      <button class="rotate-btn" disabled={!pdf||overlayBusy} title={'Xoay PDF theo chiều kim đồng hồ 90° (Phím tắt xoay 180°: '+(pageKeys.pdfRotate||defaultKeys.pdfRotate).replace('Mod','Ctrl')+')'} aria-label="Xoay PDF theo chiều kim đồng hồ 90°" on:click={()=>rotate(90)}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
           <path d="M13 2.5V5.6H9.9"/>
@@ -492,6 +501,22 @@
       {:else}<span>{overlaySettings.dragMode==='off'?'Đã khóa vị trí':'Kéo trực tiếp ô chữ · Tọa độ tự lưu'} · Nhấp đúp để sửa</span>{/if}
     </div>
   {/if}
+  {#if activeFocus}
+    <div class="focus-status" role="status" title={focusProgress?formatFocusProgressTitle(focusProgress):'Chưa có vị trí Excel nào được ghi cho Focus Box'}>
+      <span>Vị trí Excel cuối:</span>
+      {#if focusProgress}
+        <strong>{formatFocusProgress(focusProgress)}</strong>
+        {#if canJumpFocusProgress}
+          <button type="button" class="focus-progress-btn" disabled={overlayBusy||!!editTarget} on:click={onjumpprogress}>Đến ô</button>
+        {/if}
+        {#if canMarkFocusProgress}
+          <button type="button" class="focus-progress-btn" disabled={overlayBusy||!!editTarget} on:click={onmarkprogress}>Ghi vị trí hiện tại</button>
+        {/if}
+      {:else}
+        <span>Mở Excel và chọn ô để lưu tiến trình</span>
+      {/if}
+    </div>
+  {/if}
   <div class="pdf-stage" class:overlay-active={overlayOn} use:wheel>
   <div class="viewport" class:editing={!!editTarget} bind:this={host} use:resize on:scroll={onScroll} tabindex="0" role="region" aria-label="Trang PDF">
     {#if pdf}
@@ -604,6 +629,9 @@ aside{position:absolute;bottom:8px;left:8px;z-index:5;padding:5px 10px;backgroun
 .overlay-settings .check input{width:auto;margin:0}
 .pop-reset{margin-left:auto}
 .overlay-status{display:flex;gap:8px;flex-wrap:wrap;background:#edf5f0;color:#385b48;padding:4px 9px;font-size:11px;line-height:1.35}.overlay-status strong{max-width:100%;color:inherit}.overlay-status.warn{background:#fff3df;color:#85561c}
+.focus-status{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;background:#e8f1f8;color:#1e4f73;border-bottom:1px solid #d0e1ee;padding:4px 9px;font-size:11px;line-height:1.35}
+.focus-status strong{flex:0 1 auto;max-width:100%;color:inherit}
+.focus-progress-btn{height:20px;padding:0 7px;font-size:11px;background:#fff;border-color:#9bbad2;color:#1e4f73}
 .page-layer{position:absolute;pointer-events:none;z-index:2;overflow:hidden}
 .viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px auto 0;pointer-events:none;z-index:3;overflow:hidden}
 </style>
