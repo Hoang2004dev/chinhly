@@ -5,8 +5,20 @@ import {
   stripPdfExt,
   formatPdfSize,
   matchPdfEntries,
-  stepPdfEntry
+  stepPdfEntry,
+  formatPdfProgress,
+  countDonePdfEntries,
+  filterPdfEntries,
+  findMatchingSheet,
+  resolvePdfEntryStatus
 } from '../src/lib/pdf/pdf-folder.js';
+import {
+  isBlackTabColor,
+  isSheetDone,
+  countDoneSheets,
+  filterSheetTabs
+} from '../src/lib/sheet-done.js';
+import { sheetMatches } from '../src/lib/grid-model.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
@@ -70,8 +82,98 @@ test('PDF folder IPC keeps paths isolated in Rust and lazy-opens individual entr
   assert.match(filesJs, /invoke\('select_pdf_folder'/);
   assert.match(filesJs, /invoke\('refresh_pdf_folder'/);
   assert.match(filesJs, /invoke\('open_pdf_entry'/);
+  assert.match(filesJs, /invoke\('save_pdf_progress'/);
   assert.match(rustDesktop, /fn select_pdf_folder/);
   assert.match(rustDesktop, /fn refresh_pdf_folder/);
   assert.match(rustDesktop, /fn open_pdf_entry/);
+  assert.match(rustDesktop, /fn save_pdf_progress/);
   assert.match(rustDesktop, /scan_pdf_folder/);
+  assert.match(rustDesktop, /PdfProgressStore/);
+});
+
+test('findMatchingSheet pairs PDF filenames with Excel sheets by normalized name without ambiguous matches', () => {
+  const sheets = [
+    { id: 's1', name: 'Hồ sơ 01' },
+    { id: 's2', name: 'Biên bản' },
+    { id: 's3', name: 'HS 02' },
+    { id: 's4', name: 'Quyết định' },
+    { id: 's5', name: 'Tổng hợp A' },
+    { id: 's6', name: 'Tổng hợp B' }
+  ];
+
+  assert.equal(findMatchingSheet('Hồ sơ 01.pdf', sheets)?.id, 's1');
+  assert.equal(findMatchingSheet('Ho so 01.PDF', sheets)?.id, 's1');
+  assert.equal(findMatchingSheet('02_Bien_ban.pdf', sheets)?.id, 's2');
+  assert.equal(findMatchingSheet('HS02.pdf', sheets)?.id, 's3');
+  assert.equal(findMatchingSheet('Quyet_dinh-2026.pdf', sheets)?.id, 's4');
+  assert.equal(findMatchingSheet('Tổng hợp.pdf', sheets), null);
+  assert.equal(findMatchingSheet('Khong_khop_gi.pdf', sheets), null);
+});
+
+test('formatPdfProgress, countDonePdfEntries and filterPdfEntries track review status cleanly', () => {
+  const entries = [
+    { id: '1', name: '01_A.pdf', size: 100, progress: { lastPage: 5, totalPages: 12, done: false } },
+    { id: '2', name: '02_B.pdf', size: 200, progress: { lastPage: 8, totalPages: 8, done: true } },
+    { id: '3', name: '03_C.pdf', size: 300, progress: null }
+  ];
+
+  assert.equal(formatPdfProgress(entries[0].progress), 'Tr. 5/12');
+  assert.equal(formatPdfProgress(entries[1].progress), '✓ Xong · 8 tr.');
+  assert.equal(formatPdfProgress(entries[2].progress), '');
+  assert.equal(countDonePdfEntries(entries), 1);
+  assert.deepEqual(filterPdfEntries(entries, '', 'all').map((e) => e.id), ['1', '2', '3']);
+  assert.deepEqual(filterPdfEntries(entries, '', 'pending').map((e) => e.id), ['1', '3']);
+  assert.deepEqual(filterPdfEntries(entries, '', 'done').map((e) => e.id), ['2']);
+  assert.deepEqual(filterPdfEntries(entries, '03', 'pending').map((e) => e.id), ['3']);
+});
+
+test('App, PdfPane and PdfFileTabs wire auto-match sheet and PDF progress controls', () => {
+  const app = read('src/App.svelte');
+  const pdfPane = read('src/lib/PdfPane.svelte');
+  const pdfTabs = read('src/lib/pdf/PdfFileTabs.svelte');
+  assert.match(app, /findMatchingSheet/);
+  assert.match(app, /savePdfProgress/);
+  assert.match(app, /autoMatchSheet/);
+  assert.match(pdfPane, /initialPage\s*=\s*1/);
+  assert.match(pdfTabs, /Khớp sheet/);
+  assert.match(pdfTabs, /ontoggledone/);
+});
+
+test('black sheet tabs mark matching PDF entries done and support filtering and counts', () => {
+  assert.equal(isBlackTabColor('#000000'), true);
+  assert.equal(isBlackTabColor('#0c0c0c'), true);
+  assert.equal(isBlackTabColor('#3f3f3f'), false);
+  assert.equal(isBlackTabColor('#002060'), false);
+  assert.equal(isBlackTabColor(''), false);
+
+  const sheets = [
+    { id: 's1', name: 'Ho so 01', color: '#000000' },
+    { id: 's2', name: 'Ho so 02', color: '#FF0000' },
+    { id: 's3', name: 'Ho so 03', color: '#0C0C0C' },
+    { id: 's4', name: 'Ho so 04', color: '' }
+  ];
+  assert.equal(isSheetDone(sheets[0]), true);
+  assert.equal(isSheetDone(sheets[1]), false);
+  assert.equal(countDoneSheets(sheets), 2);
+  assert.deepEqual(filterSheetTabs(sheets, '', 'done', sheetMatches).map((s) => s.id), ['s1', 's3']);
+  assert.deepEqual(filterSheetTabs(sheets, '02', 'pending', sheetMatches).map((s) => s.id), ['s2']);
+
+  const entries = [
+    { id: 'p1', name: 'Hồ sơ 01.pdf', progress: { lastPage: 4, totalPages: 10, done: false } },
+    { id: 'p2', name: 'Hồ sơ 02.pdf', progress: { lastPage: 2, totalPages: 5, done: true } },
+    { id: 'p3', name: 'Hồ sơ 03.pdf', progress: null },
+    { id: 'p4', name: 'Hồ sơ 04.pdf', progress: null }
+  ];
+
+  const st1 = resolvePdfEntryStatus(entries[0], sheets);
+  assert.equal(st1.done, true);
+  assert.equal(st1.sheetDone, true);
+  assert.equal(st1.localDone, false);
+  assert.equal(st1.matchedSheet?.id, 's1');
+
+  assert.equal(formatPdfProgress(entries[0].progress, st1.sheetDone), '✓ Tab đen · 10 tr.');
+  assert.equal(formatPdfProgress(entries[2].progress, true), '✓ Tab đen');
+  assert.equal(countDonePdfEntries(entries, sheets), 3);
+  assert.deepEqual(filterPdfEntries(entries, '', 'done', sheets).map((e) => e.id), ['p1', 'p2', 'p3']);
+  assert.deepEqual(filterPdfEntries(entries, '', 'pending', sheets).map((e) => e.id), ['p4']);
 });

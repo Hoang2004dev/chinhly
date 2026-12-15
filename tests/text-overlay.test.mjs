@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayCells,assertOverlayEdit,overlayHighlightFormat,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
+import {defaultOverlay,normalizeOverlay,overlayColumn,overlayColumns,overlayHighlightBoxes,overlayTarget,overlayCells,assertOverlayEdit,overlayHighlightFormat,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
 import {layoutPages,pageAt} from '../src/lib/pdf-view.js';
 function fixture(){const model={name:'188-713',maxRow:7,maxCol:8,cells:{H5:{text:'1,Giấy khai sinh,4',raw:'1,Giấy khai sinh,4'},H7:{text:'1,5,TLKS',raw:'1,5,TLKS'},D5:{text:'Trích yếu',raw:'Trích yếu'}},merges:[]};return {model,workbook:{},sheetId:'s1',editable:true};}
 const at=(s,page,settings=defaultOverlay,total=3)=>overlayTarget(s,{page,total},settings);
@@ -77,4 +77,14 @@ test('multi-select columns render and filter only selected columns such as BCDF'
   assert.equal(at(s,1,prefs).address,'B5, C5, D5, F5');
   assert.equal(at(s,1,{column:-2,columns:[]}).ready,false);
   assert.equal(at(s,1,{column:-2,columns:[4]}).editable,true);
+});
+
+test('overlayColumns and overlayHighlightBoxes compute cell boxes and deduplicate merged cells',()=>{
+  const m={maxRow:10,maxCol:8,merges:[{r1:5,c1:2,r2:6,c2:3}]};
+  assert.deepEqual(overlayColumns(m,{column:-2,columns:[2,3,4,6,8]}),[2,3,4,6,8]);
+  assert.deepEqual(overlayColumns(m,{column:8}),[8]);
+  assert.deepEqual(overlayColumns(m,{column:-1}),[1,2,3,4,5,6,7,8]);
+  const boxes=overlayHighlightBoxes(5,[2,3,4,6,8],m.merges,10,8);
+  assert.deepEqual(boxes.map(b=>b.key),['5:2:6:3','5:4:5:4','5:6:5:6','5:8:5:8']);
+  assert.deepEqual(overlayHighlightBoxes(0,[8],m.merges,10,8),[]);
 });

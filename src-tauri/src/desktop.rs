@@ -3,6 +3,7 @@ use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
 use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::pdf_folder::scan_pdf_folder;
+use crate::pdf_progress::{PdfProgress, PdfProgressStore};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use rfd::AsyncFileDialog;
@@ -59,6 +60,7 @@ struct PdfFolderEntry {
     id: String,
     name: String,
     size: u64,
+    progress: Option<PdfProgress>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,13 +221,16 @@ async fn load_pdf_folder(
     dir: PathBuf,
     active_pdf_path: Option<PathBuf>,
     folder_reg: &PdfFolderRegistry,
+    progress_store: &Arc<PdfProgressStore>,
 ) -> Res<(PathBuf, PdfFolder)> {
-    let (canonical_dir, discovered) = blocking(move || {
+    let store = progress_store.clone();
+    let (canonical_dir, discovered, progress_map) = blocking(move || {
         let canonical = dir
             .canonicalize()
             .map_err(|e| format!("Mở thư mục PDF: {e}"))?;
         let entries = scan_pdf_folder(&canonical).map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
-        Ok((canonical, entries))
+        let progress_map = store.folder_progress(&canonical).unwrap_or_default();
+        Ok((canonical, entries, progress_map))
     })
     .await?;
 
@@ -241,11 +246,13 @@ async fn load_pdf_folder(
         {
             active_entry_id = Some(id.clone());
         }
+        let progress = progress_map.get(&item.name).cloned();
         map.insert(id.clone(), item.path);
         entries.push(PdfFolderEntry {
             id,
             name: item.name,
             size: item.size,
+            progress,
         });
     }
 
@@ -274,6 +281,7 @@ async fn select_pdf_folder(
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
+    progress_store: State<'_, Arc<PdfProgressStore>>,
 ) -> Res<Option<PdfFolder>> {
     let picked = AsyncFileDialog::new()
         .set_parent(&window)
@@ -284,8 +292,13 @@ async fn select_pdf_folder(
         return Ok(None);
     };
     let active_path = active_pdf_path(active_pdf_id, &sessions);
-    let (canonical_dir, folder) =
-        load_pdf_folder(picked.path().to_path_buf(), active_path, &folder_reg).await?;
+    let (canonical_dir, folder) = load_pdf_folder(
+        picked.path().to_path_buf(),
+        active_path,
+        &folder_reg,
+        progress_store.inner(),
+    )
+    .await?;
     let store = recent.inner().clone();
     let _ = blocking(move || {
         store
@@ -300,14 +313,49 @@ async fn refresh_pdf_folder(
     active_pdf_id: Option<String>,
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
+    progress_store: State<'_, Arc<PdfProgressStore>>,
 ) -> Res<Option<PdfFolder>> {
     let current_dir = folder_reg.0.lock().map_err(lock_err)?.folder.clone();
     let Some(dir) = current_dir else {
         return Ok(None);
     };
     let active_path = active_pdf_path(active_pdf_id, &sessions);
-    let (_, folder) = load_pdf_folder(dir, active_path, &folder_reg).await?;
+    let (_, folder) = load_pdf_folder(dir, active_path, &folder_reg, progress_store.inner()).await?;
     Ok(Some(folder))
+}
+#[tauri::command]
+async fn save_pdf_progress(
+    entry_id: String,
+    last_page: Option<u32>,
+    total_pages: Option<u32>,
+    done: Option<bool>,
+    folder_reg: FolderSessions<'_>,
+    progress_store: State<'_, Arc<PdfProgressStore>>,
+) -> Res<PdfProgress> {
+    let (folder, path) = {
+        let guard = folder_reg.0.lock().map_err(lock_err)?;
+        let folder = guard
+            .folder
+            .clone()
+            .ok_or_else(|| "Chưa mở thư mục PDF.".to_string())?;
+        let path = guard
+            .entries
+            .get(&entry_id)
+            .cloned()
+            .ok_or_else(|| "Tệp PDF không còn trong danh sách thư mục.".to_string())?;
+        (folder, path)
+    };
+    let file_name = label(&path);
+    if file_name.is_empty() {
+        return Err("Tên tệp PDF không hợp lệ.".into());
+    }
+    let store = progress_store.inner().clone();
+    blocking(move || {
+        store
+            .save(&folder, &file_name, last_page, total_pages, done)
+            .map_err(|e| format!("Không lưu được tiến độ PDF: {e}"))
+    })
+    .await
 }
 #[tauri::command]
 async fn open_pdf_entry(
@@ -332,6 +380,7 @@ async fn restore_documents(
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
+    progress_store: State<'_, Arc<PdfProgressStore>>,
 ) -> Res<Restored> {
     let store = recent.inner().clone();
     let saved = blocking(move || {
@@ -367,7 +416,14 @@ async fn restore_documents(
     }
     if let Some(folder_path) = saved.pdf_folder {
         let name = folder_label(&folder_path);
-        match load_pdf_folder(folder_path, restored_pdf_path, &folder_reg).await {
+        match load_pdf_folder(
+            folder_path,
+            restored_pdf_path,
+            &folder_reg,
+            progress_store.inner(),
+        )
+        .await
+        {
             Ok((_, folder)) => result.pdf_folder = Some(folder),
             Err(e) => result
                 .warnings
@@ -508,8 +564,11 @@ fn google_auth_status(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus
 fn google_save_service_account_config(
     raw_input: String,
     auth: State<'_, Arc<GoogleAuthManager>>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<AuthStatus> {
-    auth.save_config(&raw_input)
+    let status = auth.save_config(&raw_input)?;
+    api.reset_drive_probe();
+    Ok(status)
 }
 
 #[tauri::command]
@@ -535,6 +594,25 @@ async fn gsheet_poll_sheet(
     api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<HashMap<String, PollCell>> {
     api.poll_sheet(&spreadsheet_id, &sheet_title).await
+}
+
+#[tauri::command]
+async fn gsheet_fast_poll(
+    spreadsheet_id: String,
+    sheet_id: String,
+    sheet_title: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<GSheetData> {
+    api.fast_poll_sheet(&spreadsheet_id, &sheet_id, &sheet_title)
+        .await
+}
+
+#[tauri::command]
+async fn gsheet_check_revision(
+    spreadsheet_id: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Option<String>> {
+    api.check_revision(&spreadsheet_id).await
 }
 
 #[tauri::command]
@@ -578,6 +656,9 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let path = data_dir.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
+            app.manage(Arc::new(PdfProgressStore::new(
+                data_dir.join("pdf-progress.json"),
+            )));
             let config_dir = if cfg!(debug_assertions) {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .parent()
@@ -601,6 +682,7 @@ pub fn run() {
             select_pdf_folder,
             refresh_pdf_folder,
             open_pdf_entry,
+            save_pdf_progress,
             reopen_document,
             remember_document,
             restore_documents,
@@ -613,6 +695,8 @@ pub fn run() {
             gsheet_open,
             gsheet_read_sheet,
             gsheet_poll_sheet,
+            gsheet_fast_poll,
+            gsheet_check_revision,
             gsheet_sheet_action,
             gsheet_grid_update,
             gsheet_update_cells,

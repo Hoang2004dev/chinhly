@@ -5,6 +5,7 @@ mod gsheet_model;
 mod gsheet_grid;
 mod google_auth;
 mod pdf_folder;
+mod pdf_progress;
 
 #[cfg(feature = "desktop")]
 mod google_sheets;

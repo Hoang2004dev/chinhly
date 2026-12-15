@@ -1,10 +1,17 @@
 export const LEFT = 42, TOP = 24, LIMIT = 50000;
+const COL_LETTERS = Array.from({ length: 513 }, (_, col) => {
+  if (col <= 0) return '';
+  let s = '';
+  for (let n = col; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+});
 export function letters(col) {
+  if (col > 0 && col < COL_LETTERS.length && Number.isInteger(col)) return COL_LETTERS[col];
   let s = '';
   for (; col > 0; col = Math.floor((col - 1) / 26)) s = String.fromCharCode(65 + ((col - 1) % 26)) + s;
   return s;
 }
-export function addr(r, c) { return letters(c) + r; }
+export function addr(r, c) { return (c > 0 && c < COL_LETTERS.length ? COL_LETTERS[c] : letters(c)) + r; }
 export function position(ref) {
   const m = /^([A-Z]+)([1-9]\d*)$/.exec(ref);
   return m ? {r:Number(m[2]), c:[...m[1]].reduce((n,k)=>26*n+k.charCodeAt(0)-64,0)} : null;
@@ -75,15 +82,22 @@ export function visibleCells(xs,ys,merges,sx,sy,w,h){
   if(!w||!h)return {cells:[],rows:[],cols:[]};
   const r1=indexAt(ys,sy),c1=indexAt(xs,sx);
   const r2=Math.min(ys.length-1,indexAt(ys,sy+h)+1),c2=Math.min(xs.length-1,indexAt(xs,sx+w)+1);
-  const rows=[],cols=[],cells=[],covered=new Set();
+  const rows=[],cols=[],cells=[];
   for(let r=r1;r<=r2;r++)if(ys[r]>ys[r-1])rows.push(r);
   for(let c=c1;c<=c2;c++)if(xs[c]>xs[c-1])cols.push(c);
-  for(const m of intersectMerges(merges,r1,r2,c1,c2)){
-    cells.push({r:m.r1,c:m.c1,r2:m.r2,c2:m.c2});
-    for(let r=Math.max(r1,m.r1);r<=Math.min(r2,m.r2);r++)
-      for(let c=Math.max(c1,m.c1);c<=Math.min(c2,m.c2);c++)covered.add(r+':'+c);
+  const activeMerges=merges?.length?intersectMerges(merges,r1,r2,c1,c2):[];
+  if(!activeMerges.length){
+    for(const r of rows)for(const c of cols)cells.push({r,c,r2:r,c2:c});
+    return {cells,rows,cols};
   }
-  for(const r of rows)for(const c of cols)if(!covered.has(r+':'+c))cells.push({r,c,r2:r,c2:c});
+  const covered=new Set();
+  for(const m of activeMerges){
+    cells.push({r:m.r1,c:m.c1,r2:m.r2,c2:m.c2});
+    const mr2=Math.min(r2,m.r2), mc2=Math.min(c2,m.c2);
+    for(let r=Math.max(r1,m.r1);r<=mr2;r++)
+      for(let c=Math.max(c1,m.c1);c<=mc2;c++)covered.add(r*1024+c);
+  }
+  for(const r of rows)for(const c of cols)if(!covered.has(r*1024+c))cells.push({r,c,r2:r,c2:c});
   return {cells,rows,cols};
 }
 export function toTSV(matrix) {

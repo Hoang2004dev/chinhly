@@ -12,6 +12,7 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 use zip::ZipArchive;
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) const MAX_BOOK: u64 = 256 * 1024 * 1024;
 type Hash = [u8; 32];
 type Res<T> = Result<T, String>;

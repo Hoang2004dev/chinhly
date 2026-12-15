@@ -1,11 +1,14 @@
 <script>
   import { tick } from 'svelte';
   import ColorMenu from '../ColorMenu.svelte';
+  import { isSheetDone } from '../sheet-done.js';
 
   export let modal = '';
   export let working = false;
   export let info = { sheets: [] };
   export let sheetOptions = [];
+  export let doneSheetCount = 0;
+  export let sheetStatusFilter = 'all';
   export let matchSheet = 0;
   export let query = '';
   export let replacement = '';
@@ -30,6 +33,7 @@
   export let onselecttabform = () => {};
   export let onsubmittab = () => {};
   export let oncleartabcolor = () => {};
+  export let ontogglesheetdone = () => {};
   export let onbacktab = () => {};
   export let oninvalidate = () => {};
   export let onsearch = () => {};
@@ -93,7 +97,15 @@
   aria-label="Công cụ Excel"
 >
   {#if modal === 'sheets'}
-    <h3>Tìm và đến sheet</h3>
+    <div class="sheet-head">
+      <h3>Tìm và đến sheet</h3>
+      {#if doneSheetCount > 0}<span class="sheet-progress">{doneSheetCount}/{info.sheets.length} xong</span>{/if}
+    </div>
+    <div class="sheet-filters" role="group" aria-label="Lọc tab theo trạng thái">
+      <button type="button" class:active={sheetStatusFilter === 'all'} on:click={() => { sheetStatusFilter = 'all'; matchSheet = 0; }}>Tất cả ({info.sheets.length})</button>
+      <button type="button" class:active={sheetStatusFilter === 'pending'} on:click={() => { sheetStatusFilter = 'pending'; matchSheet = 0; }}>Chưa xong ({info.sheets.length - doneSheetCount})</button>
+      <button type="button" class:active={sheetStatusFilter === 'done'} on:click={() => { sheetStatusFilter = 'done'; matchSheet = 0; }}>Đã xong ({doneSheetCount})</button>
+    </div>
     <input
       class="search"
       placeholder="Nhập tên sheet…"
@@ -104,15 +116,26 @@
     />
     <div class="sheetlist">
       {#each sheetOptions as s, i (s.id)}
-        <button class:picked={matchSheet === i} on:click={() => onselectsheet(s.id)}>{s.name}</button>
+        {@const done = isSheetDone(s)}
+        <button class:picked={matchSheet === i} class:done on:click={() => onselectsheet(s.id)}>
+          <span class="sheet-row-name">
+            {#if s.color}<span class="sheet-color-dot" style:background={s.color} aria-hidden="true"></span>{/if}
+            <span>{s.name}</span>
+          </span>
+          {#if done}<em class="sheet-done-pill">✓ Đã xong</em>{/if}
+        </button>
       {:else}
         <p>Không tìm thấy sheet.</p>
       {/each}
     </div>
   {:else if modal === 'tab' && menuSheet}
-    <h3>Sheet {menuSheet.name}</h3>
+    <div class="sheet-head">
+      <h3>Sheet {menuSheet.name}</h3>
+      {#if isSheetDone(menuSheet)}<em class="sheet-done-pill">✓ Đã xong</em>{/if}
+    </div>
     {#if !tabForm}
       <div class="menu-items">
+        <button disabled={working || !!tabReason} on:click={ontogglesheetdone}>{isSheetDone(menuSheet) ? 'Bỏ đánh dấu xong (bỏ màu đen)' : 'Đánh dấu xong (tô đen)'}</button>
         {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab'], ['delete', 'Xóa sheet']] as act}
           <button disabled={working || !!tabReason} on:click={() => onselecttabform(act[0])}>{act[1]}</button>
         {/each}
@@ -360,9 +383,85 @@
     overflow: auto;
   }
 
+  .sheet-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .sheet-head h3 {
+    margin: 0;
+  }
+
+  .sheet-progress {
+    font-size: 12px;
+    color: #5e7282;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .sheet-filters {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .sheet-filters button {
+    height: auto;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    color: #465b6c;
+  }
+
+  .sheet-filters button.active {
+    background: #e2effa;
+    border-color: #8fbbe0;
+    color: #165685;
+    font-weight: 600;
+  }
+
   .sheetlist button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     text-align: left;
     border: 0;
+  }
+
+  .sheetlist button.done {
+    color: #27303a;
+  }
+
+  .sheet-row-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sheet-color-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1px solid #94a3b8;
+  }
+
+  .sheet-done-pill {
+    flex: none;
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 10px;
+    background: #e5e7eb;
+    color: #111827;
   }
 
   .menu-items {

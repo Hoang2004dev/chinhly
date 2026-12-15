@@ -67,6 +67,48 @@ pub struct GSheetBorder {
     pub color: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GSheetCommentAuthor {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
+    #[serde(default)]
+    pub me: bool,
+    #[serde(default)]
+    pub anonymous: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GSheetCommentPost {
+    pub post_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_time: Option<String>,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<GSheetCommentAuthor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GSheetCommentThread {
+    pub comment_id: String,
+    pub anchor_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text_quote: Option<String>,
+    pub head_post: GSheetCommentPost,
+    #[serde(default)]
+    pub replies: Vec<GSheetCommentPost>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GSheetCell {
@@ -77,6 +119,10 @@ pub struct GSheetCell {
     pub style: GSheetCellStyle,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub entered_format: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<GSheetCommentThread>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +180,7 @@ pub struct PollCell {
     pub formula: bool,
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellUpdate {
@@ -282,6 +329,30 @@ fn tab_color_hex(props: &Value, palette: &HashMap<&str, String>) -> String {
     display_color(props, "tabColorStyle", "tabColor", palette).unwrap_or_default()
 }
 
+fn collect_visible_tabs(raw_sheets: &[Value], palette: &HashMap<&str, String>) -> Vec<SheetTabInfo> {
+    let mut sheets = Vec::new();
+    for s in raw_sheets {
+        let Some(props) = s.get("properties") else {
+            continue;
+        };
+        if props.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let sheet_id = props.get("sheetId").and_then(Value::as_i64).unwrap_or(0);
+        let title = props
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Sheet")
+            .to_string();
+        sheets.push(SheetTabInfo {
+            id: sheet_id.to_string(),
+            name: title,
+            color: tab_color_hex(props, palette),
+        });
+    }
+    sheets
+}
+
 pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<GSheetInfo, String> {
     let spreadsheet_id = json
         .get("spreadsheetId")
@@ -302,26 +373,7 @@ pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<
         .ok_or_else(|| "Google Sheet không có danh sách sheet.".to_string())?;
 
     let palette = theme_palette(json);
-    let mut sheets = Vec::new();
-    for s in raw_sheets {
-        let Some(props) = s.get("properties") else {
-            continue;
-        };
-        if props.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let sheet_id = props.get("sheetId").and_then(Value::as_i64).unwrap_or(0);
-        let title = props
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Sheet")
-            .to_string();
-        sheets.push(SheetTabInfo {
-            id: sheet_id.to_string(),
-            name: title,
-            color: tab_color_hex(props, &palette),
-        });
-    }
+    let sheets = collect_visible_tabs(raw_sheets, &palette);
 
     if sheets.is_empty() {
         return Err("Google Sheet không có tab hiển thị nào.".into());
@@ -472,6 +524,43 @@ fn map_cell_style(fmt: Option<&Value>, palette: &HashMap<&str, String>) -> GShee
     }
 }
 
+fn map_comment_post(val: &Value) -> Option<GSheetCommentPost> {
+    let post_id = val.get("postId").and_then(Value::as_str)?.to_string();
+    let author = val.get("author").and_then(Value::as_object).map(|obj| GSheetCommentAuthor {
+        display_name: obj.get("displayName").and_then(Value::as_str).unwrap_or("").to_string(),
+        me: obj.get("me").and_then(Value::as_bool).unwrap_or(false),
+        anonymous: obj.get("anonymous").and_then(Value::as_bool).unwrap_or(false),
+    });
+    Some(GSheetCommentPost {
+        post_id,
+        content: val.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+        create_time: val.get("createTime").and_then(Value::as_str).map(ToOwned::to_owned),
+        update_time: val.get("updateTime").and_then(Value::as_str).map(ToOwned::to_owned),
+        deleted: val.get("deleted").and_then(Value::as_bool).unwrap_or(false),
+        comment_action: val.get("commentAction").and_then(Value::as_str).map(ToOwned::to_owned),
+        author,
+    })
+}
+
+fn map_comment_thread(val: &Value) -> Option<GSheetCommentThread> {
+    let comment_id = val.get("commentId").and_then(Value::as_str)?.to_string();
+    let anchor_id = val.get("anchorId").and_then(Value::as_str).unwrap_or("").to_string();
+    let head_post = val.get("headPost").and_then(map_comment_post)?;
+    let replies = val
+        .get("replies")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(map_comment_post).collect())
+        .unwrap_or_default();
+    Some(GSheetCommentThread {
+        comment_id,
+        anchor_id,
+        status: val.get("status").and_then(Value::as_str).unwrap_or("OPEN").to_string(),
+        plain_text_quote: val.get("plainTextQuote").and_then(Value::as_str).map(ToOwned::to_owned),
+        head_post,
+        replies,
+    })
+}
+
 pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String> {
     let raw_sheets = json
         .get("sheets")
@@ -521,6 +610,37 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
     let mut heights = HashMap::new();
     let mut pixel_widths = HashMap::new();
     let mut pixel_heights = HashMap::new();
+
+    let mut anchor_coords: HashMap<&str, (u32, u32)> = HashMap::new();
+    if let Some(anchors) = sheet.get("commentAnchors").and_then(Value::as_array) {
+        for a in anchors {
+            let Some(anchor_id) = a.get("anchorId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(range) = a.get("range") else {
+                continue;
+            };
+            let r = range.get("startRowIndex").and_then(Value::as_u64).unwrap_or(0) as u32 + 1;
+            let c = range.get("startColumnIndex").and_then(Value::as_u64).unwrap_or(0) as u32 + 1;
+            if r >= 1 && c >= 1 && r <= MAX_ROWS && c <= MAX_COLS {
+                anchor_coords.insert(anchor_id, (r, c));
+            }
+        }
+    }
+    let mut cell_comments: HashMap<(u32, u32), Vec<GSheetCommentThread>> = HashMap::new();
+    if let Some(threads) = json.get("comments").and_then(Value::as_array) {
+        for t in threads {
+            let Some(anchor_id) = t.get("anchorId").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(&coord) = anchor_coords.get(anchor_id) else {
+                continue;
+            };
+            if let Some(thread) = map_comment_thread(t) {
+                cell_comments.entry(coord).or_default().push(thread);
+            }
+        }
+    }
 
     if let Some(data_arr) = sheet.get("data").and_then(Value::as_array) {
         for grid in data_arr {
@@ -598,7 +718,19 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                             .map(ToOwned::to_owned);
                         let style = map_cell_style(cell_obj.get("effectiveFormat"), &palette);
                         let entered_format = entered_format(cell_obj.get("userEnteredFormat"));
-                        if raw.is_none() && text.is_none() && is_empty_style(&style) && entered_format.is_empty() {
+                        let note = cell_obj
+                            .get("note")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(ToOwned::to_owned);
+                        let comments = cell_comments.remove(&(r, c)).unwrap_or_default();
+                        if raw.is_none()
+                            && text.is_none()
+                            && note.is_none()
+                            && comments.is_empty()
+                            && is_empty_style(&style)
+                            && entered_format.is_empty()
+                        {
                             continue;
                         }
                         let raw_val = raw.unwrap_or_else(|| text.clone().unwrap_or_default());
@@ -613,12 +745,34 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                                 formula: is_formula,
                                 style,
                                 entered_format,
+                                note,
+                                comments,
                             },
                         );
                     }
                 }
             }
         }
+    }
+
+    for ((r, c), comments) in cell_comments {
+        if comments.is_empty() {
+            continue;
+        }
+        max_row = max_row.max(r);
+        max_col = max_col.max(c);
+        cells.insert(
+            a1_cell(r, c),
+            GSheetCell {
+                raw: String::new(),
+                text: String::new(),
+                formula: false,
+                style: GSheetCellStyle::default(),
+                entered_format: Map::new(),
+                note: None,
+                comments,
+            },
+        );
     }
 
     let mut merges = Vec::new();
@@ -950,5 +1104,88 @@ mod tests {
                 formula: true
             })
         );
+    }
+
+    #[test]
+    fn map_grid_sheet_reads_black_tab_color_when_ranges_filters_to_single_sheet() {
+        let payload = json!({
+            "sheets": [
+                {
+                    "properties": { "sheetId": 10, "title": "Ho so 01", "tabColorStyle": { "rgbColor": {} } },
+                    "data": [{ "rowData": [] }]
+                }
+            ]
+        });
+        let sheet = map_grid_sheet(&payload, "10").unwrap();
+        assert_eq!(sheet.color, "#000000");
+    }
+
+    #[test]
+    fn maps_cell_notes_including_on_blank_cells() {
+        let payload = json!({
+            "sheets": [{
+                "properties": { "sheetId": 10, "title": "Sheet1" },
+                "data": [{
+                    "rowData": [{
+                        "values": [
+                            { "note": "Thieu so chung tu" },
+                            { "userEnteredValue": { "stringValue": "OK" }, "formattedValue": "OK", "note": "" }
+                        ]
+                    }]
+                }]
+            }]
+        });
+        let sheet = map_grid_sheet(&payload, "10").unwrap();
+        assert_eq!(sheet.cells["A1"].raw, "");
+        assert_eq!(sheet.cells["A1"].note.as_deref(), Some("Thieu so chung tu"));
+        assert_eq!(sheet.cells["B1"].note, None);
+    }
+
+    #[test]
+    fn maps_threaded_comments_and_anchors_onto_target_cells() {
+        let payload = json!({
+            "comments": [
+                {
+                    "commentId": "c1",
+                    "anchorId": "a1",
+                    "status": "OPEN",
+                    "headPost": {
+                        "postId": "p1",
+                        "content": "Thieu so chung tu",
+                        "createTime": "2026-12-15T01:00:00Z",
+                        "author": { "displayName": "Lan", "me": false }
+                    },
+                    "replies": [
+                        {
+                            "postId": "p2",
+                            "content": "Da bo sung",
+                            "commentAction": "RESOLVE",
+                            "author": { "displayName": "Bot", "me": true }
+                        }
+                    ]
+                },
+                {
+                    "commentId": "c_other",
+                    "anchorId": "a_other_sheet",
+                    "status": "OPEN",
+                    "headPost": { "postId": "p9", "content": "Other sheet" }
+                }
+            ],
+            "sheets": [{
+                "properties": { "sheetId": 10, "title": "Sheet1" },
+                "commentAnchors": [
+                    { "anchorId": "a1", "range": { "sheetId": 10, "startRowIndex": 2, "endRowIndex": 3, "startColumnIndex": 1, "endColumnIndex": 2 } }
+                ],
+                "data": [{ "rowData": [] }]
+            }]
+        });
+        let sheet = map_grid_sheet(&payload, "10").unwrap();
+        assert_eq!(sheet.max_row, 3);
+        assert_eq!(sheet.max_col, 2);
+        let cell = &sheet.cells["B3"];
+        assert_eq!(cell.comments.len(), 1);
+        assert_eq!(cell.comments[0].comment_id, "c1");
+        assert_eq!(cell.comments[0].head_post.author.as_ref().unwrap().display_name, "Lan");
+        assert_eq!(cell.comments[0].replies[0].comment_action.as_deref(), Some("RESOLVE"));
     }
 }

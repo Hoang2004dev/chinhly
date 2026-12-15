@@ -621,3 +621,382 @@ test('newer succeeded edit supersedes older failedQueue entry; poll error with 0
   assert.equal(client.getSyncState().pending, 0);
   client.close();
 });
+
+test('polling syncs remote tab colors across all sheets via gsheetOpen without losing multi-tab list', async () => {
+  const remoteTabs = [
+    { id: '10', name: "Hồ sơ '2026'", color: '#FF0000' },
+    { id: '20', name: 'Hồ sơ 02', color: '' },
+    { id: '30', name: 'Hồ sơ 03', color: '' },
+  ];
+  const api = makeFakeApi({
+    async gsheetOpen() {
+      return {
+        spreadsheetId: '1AbC_dEf-1234567890',
+        name: 'Mục lục 2026',
+        active: '10',
+        readOnly: false,
+        structLocked: false,
+        liveSync: true,
+        sheets: remoteTabs.map(t => ({ ...t })),
+      };
+    },
+  });
+  const updates = [];
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    tabPollEvery: 2,
+    onRemoteUpdate: (sheetId, patch, sheet, _state, remoteSheets) => {
+      updates.push({ sheetId, patch, sheet, remoteSheets });
+    },
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  // First poll: active sheet unchanged, does not drop multi-tab list.
+  assert.equal(await client.pollNow(), false);
+  assert.equal((await client.info()).sheets.length, 3);
+
+  // Collaborator colors tab 20 black on Google Sheets while we stay on tab 10.
+  remoteTabs[1].color = '#000000';
+  assert.equal(await client.pollNow(), true);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].patch, null);
+  assert.equal(updates[0].sheet, null);
+  assert.equal(updates[0].remoteSheets.length, 3);
+  assert.equal(updates[0].remoteSheets[1].color, '#000000');
+  assert.equal((await client.info()).sheets[1].color, '#000000');
+  assert.equal(await client.pollNow(), false);
+  client.close();
+});
+
+test('cell notes sync through grid updates, undo/redo, polling, and survive clearing cell text', async () => {
+  const ops = [];
+  const api = makeFakeApi({
+    async gsheetGridUpdate(_book, sheetId, batch) {
+      ops.push(...batch);
+      const cells = this.sheetData[sheetId].cells;
+      for (const op of batch) {
+        if (op.kind === 'note') {
+          const k = String.fromCharCode(64 + op.range.c1) + op.range.r1;
+          const prev = cells[k] || { raw: '', text: '', formula: false, style: {} };
+          if (op.note) cells[k] = { ...prev, note: op.note };
+          else {
+            const copy = { ...prev };
+            delete copy.note;
+            if (!copy.raw && !copy.text && !Object.keys(copy.style || {}).length) delete cells[k];
+            else cells[k] = copy;
+          }
+        }
+      }
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  // Add note on blank cell C4
+  await client.note('10', { r: 4, c: 3, note: 'Ô bị khuyết' });
+  assert.equal((await client.sheet('10')).cells.C4.note, 'Ô bị khuyết');
+  assert.equal(ops[0].kind, 'note');
+  assert.equal(ops[0].note, 'Ô bị khuyết');
+
+  // Undo & redo note
+  await client.undo();
+  assert.equal((await client.sheet('10')).cells.C4?.note, undefined);
+  await client.redo();
+  assert.equal((await client.sheet('10')).cells.C4.note, 'Ô bị khuyết');
+
+  // Add note on B2 and clear B2's text -> note must survive
+  await client.note('10', { r: 2, c: 2, note: 'Đội sau dò lại' });
+  api.gsheetUpdateCells = async () => ({ B2: { raw: '', text: '', formula: false } });
+  await client.edit('10', [{ r: 2, c: 2, value: '' }]);
+  assert.equal((await client.sheet('10')).cells.B2.raw, '');
+  assert.equal((await client.sheet('10')).cells.B2.note, 'Đội sau dò lại');
+
+  // Remote collaborator updates note on A1 -> pollNow picks it up
+  api.sheetData['10'].cells.A1 = { ...api.sheetData['10'].cells.A1, note: 'Cmt từ đồng nghiệp' };
+  assert.equal(await client.pollNow(), true);
+  assert.equal((await client.sheet('10')).cells.A1.note, 'Cmt từ đồng nghiệp');
+  client.close();
+});
+
+test('threaded comments support insert, reply, resolve, reopen, update, delete and survive clearing cell text', async () => {
+  const ops = [];
+  const api = makeFakeApi({
+    async gsheetGridUpdate(_book, sheetId, batch) {
+      ops.push(...batch);
+      const cells = this.sheetData[sheetId].cells;
+      for (const op of batch) {
+        if (op.kind === 'insertcomment') {
+          const k = String.fromCharCode(64 + op.c) + op.r;
+          const prev = cells[k] || { raw: '', text: '', formula: false, style: {} };
+          const thread = {
+            commentId: 'cmt-' + ops.length,
+            anchorId: 'anc-' + ops.length,
+            status: 'OPEN',
+            headPost: { postId: 'post-' + ops.length, content: op.content, author: { displayName: 'Bot', me: true } },
+            replies: [],
+          };
+          cells[k] = { ...prev, comments: [...(prev.comments || []), thread] };
+        } else if (op.kind === 'addcommentreply') {
+          for (const cell of Object.values(cells)) {
+            const t = cell.comments?.find(c => c.commentId === op.commentId);
+            if (!t) continue;
+            if (op.action === 'RESOLVE') t.status = 'RESOLVED';
+            else if (op.action === 'REOPEN') t.status = 'OPEN';
+            t.replies.push({ postId: 'rep-' + ops.length, content: op.content || '', commentAction: op.action || null, author: { displayName: 'Bot', me: true } });
+          }
+        } else if (op.kind === 'updatecommentpost') {
+          for (const cell of Object.values(cells)) {
+            const t = cell.comments?.find(c => c.commentId === op.commentId);
+            if (!t) continue;
+            if (t.headPost.postId === op.postId) t.headPost.content = op.content;
+            const r = t.replies.find(rep => rep.postId === op.postId);
+            if (r) r.content = op.content;
+          }
+        } else if (op.kind === 'deletecomment') {
+          for (const cell of Object.values(cells)) {
+            if (cell.comments) cell.comments = cell.comments.filter(c => c.commentId !== op.commentId);
+          }
+        }
+      }
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  await client.comment('10', { kind: 'insert', r: 3, c: 2, content: '[Lan] Kiểm tra giúp' });
+  const cell = (await client.sheet('10')).cells.B3;
+  assert.equal(cell.comments.length, 1);
+  assert.equal(cell.comments[0].status, 'OPEN');
+  assert.equal((await client.info()).canUndo, false);
+
+  const cid = cell.comments[0].commentId;
+  const pid = cell.comments[0].headPost.postId;
+  await client.comment('10', { kind: 'reply', commentId: cid, content: 'Đang sửa' });
+  await client.comment('10', { kind: 'resolve', commentId: cid });
+  assert.equal((await client.sheet('10')).cells.B3.comments[0].status, 'RESOLVED');
+
+  await client.comment('10', { kind: 'reopen', commentId: cid });
+  assert.equal((await client.sheet('10')).cells.B3.comments[0].status, 'OPEN');
+
+  await client.comment('10', { kind: 'update', commentId: cid, postId: pid, content: 'Đã chỉnh lại câu chữ' });
+  assert.equal((await client.sheet('10')).cells.B3.comments[0].headPost.content, 'Đã chỉnh lại câu chữ');
+
+  // Clearing text on B2 with a threaded comment keeps the comment thread.
+  await client.comment('10', { kind: 'insert', r: 2, c: 2, content: 'B2 lỗi' });
+  api.gsheetUpdateCells = async () => ({ B2: { raw: '', text: '', formula: false } });
+  await client.edit('10', [{ r: 2, c: 2, value: '' }]);
+  assert.equal((await client.sheet('10')).cells.B2.comments.length, 1);
+
+  await client.comment('10', { kind: 'delete', commentId: cid });
+  assert.equal((await client.sheet('10')).cells.B3.comments.length, 0);
+  client.close();
+});
+
+test('Drive revision gate skips Sheets read when revision is unchanged and syncs immediately when bumped', async () => {
+  let revision = '101|2026-12-15T06:00:00Z|revA';
+  let revisionChecks = 0;
+  let editing = null;
+  const remoteTabs = [{ id: '10', name: "Hồ sơ '2026'", color: '#FF0000' }];
+  const api = makeFakeApi({
+    async gsheetOpen(url) {
+      api.calls.open.push(url);
+      return {
+        spreadsheetId: '1AbC_dEf-1234567890',
+        name: 'Mục lục 2026',
+        active: '10',
+        readOnly: false,
+        structLocked: true,
+        liveSync: true,
+        sheets: remoteTabs.map(s => ({ ...s })),
+      };
+    },
+    async gsheetCheckRevision() {
+      revisionChecks++;
+      return revision;
+    },
+  });
+  const updates = [];
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    tabPollEvery: 10,
+    getEditingCell: () => editing,
+    onRemoteUpdate: (id, patch, sheet, _state, tabs) => updates.push({ id, patch, sheet, tabs }),
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  assert.equal(api.calls.read.length, 1);
+
+  // First smart poll captures baseline revision and checks sheet once.
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(revisionChecks, 1);
+  assert.equal(api.calls.read.length, 2);
+
+  // Subsequent polls with unchanged revision skip gsheetReadSheet completely.
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(revisionChecks, 3);
+  assert.equal(api.calls.read.length, 2);
+
+  // Structural remote edit while local cell is being edited defers without advancing lastRevision.
+  revision = '102|2026-12-15T06:00:02Z|revB';
+  api.sheetData['10'].cells.C3 = { raw: 'New', text: 'New', style: {} };
+  api.sheetData['10'].merges = [{ r1: 1, c1: 1, r2: 1, c2: 2 }];
+  remoteTabs[0].color = '#000000';
+  editing = { sheetId: '10', address: 'A1' };
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(api.calls.read.length, 3);
+
+  // Once editing finishes, next poll retries because revision was not marked consumed.
+  editing = null;
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(api.calls.read.length, 4);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].patch.C3.text, 'New');
+  assert.equal(updates[0].tabs[0].color, '#000000');
+
+  // Next poll at same revision skips Sheets API again.
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(api.calls.read.length, 4);
+  client.close();
+});
+
+test('fallback 2-tier fast poll preserves local formatting/dimensions and periodically runs full read', async () => {
+  let fastCalls = 0;
+  const api = makeFakeApi({
+    async gsheetCheckRevision() {
+      return null; // Simulate Drive API disabled in GCP project
+    },
+    async gsheetFastPoll(spreadsheetId, sheetId) {
+      fastCalls++;
+      const full = api.sheetData[sheetId];
+      // Fast poll strips styles, comments, widths, heights, defaultStyle
+      const fastCells = {};
+      for (const [k, cell] of Object.entries(full.cells)) {
+        if (cell.raw || cell.text || cell.note) {
+          fastCells[k] = {
+            raw: cell.raw,
+            text: cell.text,
+            formula: !!cell.formula,
+            ...(cell.note !== undefined ? { note: cell.note } : {}),
+          };
+        }
+      }
+      return {
+        id: full.id,
+        name: full.name,
+        maxRow: full.maxRow,
+        maxCol: full.maxCol,
+        merges: structuredClone(full.merges),
+        color: full.color,
+        cells: fastCells,
+        widths: {},
+        heights: {},
+      };
+    },
+  });
+  // Seed rich formatting, blank styled cell, comment and dimension on sheet 10.
+  api.sheetData['10'].cells.A1 = {
+    raw: 'Mã',
+    text: 'Mã',
+    formula: false,
+    style: { bold: true, fill: '#FFEEAA' },
+    enteredFormat: { bold: true },
+    comments: [{ commentId: 'c1', anchorId: 'a1', status: 'OPEN', headPost: { postId: 'p1', content: 'Hi' }, replies: [] }],
+  };
+  api.sheetData['10'].cells.D4 = { raw: '', text: '', formula: false, style: { fill: '#112233' } };
+
+  const client = new GoogleSheetClient(api, { pollMs: 0, fullPollEvery: 3 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  assert.equal(api.calls.read.length, 1);
+
+  // Remote edits A1 value and adds C2; clears B2.
+  api.sheetData['10'].cells.A1.raw = 'Mã mới';
+  api.sheetData['10'].cells.A1.text = 'Mã mới';
+  api.sheetData['10'].cells.C2 = { raw: '=1+1', text: '2', formula: true, note: 'Ghi chú' };
+  delete api.sheetData['10'].cells.B2;
+
+  // Tick 1: Drive probe returns null -> falls back immediately to gsheetFastPoll in same tick.
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(fastCalls, 1);
+  assert.equal(api.calls.read.length, 1);
+  const sheetAfterFast = await client.sheet('10');
+  assert.equal(sheetAfterFast.cells.A1.text, 'Mã mới');
+  assert.deepEqual(sheetAfterFast.cells.A1.style, { bold: true, fill: '#FFEEAA' });
+  assert.equal(sheetAfterFast.cells.A1.comments.length, 1);
+  assert.equal(sheetAfterFast.widths[1], 120);
+  assert.equal(sheetAfterFast.heights[1], 24);
+  assert.equal(sheetAfterFast.cells.D4.style.fill, '#112233');
+  assert.equal(sheetAfterFast.cells.C2.note, 'Ghi chú');
+  assert.equal(sheetAfterFast.cells.B2, undefined);
+
+  // Tick 2: still fast poll
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(fastCalls, 2);
+
+  // Tick 3: fullPollEvery === 3 triggers full gsheetReadSheet (picks up style/dimension updates)
+  api.sheetData['10'].widths[1] = 260;
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(fastCalls, 2);
+  assert.equal(api.calls.read.length, 2);
+  assert.equal((await client.sheet('10')).widths[1], 260);
+  client.close();
+});
+
+test('adaptive polling relaxes interval when idle and wakes immediately on activity or focus', async () => {
+  let fakeNow = 10_000;
+  const api = makeFakeApi({
+    async gsheetCheckRevision() { return '1'; },
+    async gsheetFastPoll() { return structuredClone(api.sheetData['10']); },
+  });
+  const client = new GoogleSheetClient(api, {
+    pollMs: 1200,
+    fastPollMs: 1800,
+    idlePollMs: 4500,
+    idleAfterMs: 60000,
+    now: () => fakeNow,
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  assert.equal(client._nextPollDelay(), 1200);
+  fakeNow += 65_000;
+  assert.equal(client._nextPollDelay(), 4500);
+  client.notifyActivity();
+  assert.equal(client._nextPollDelay(), 1200);
+
+  // When Drive probe is disabled, active cadence uses fastPollMs.
+  client._driveAvailable = false;
+  assert.equal(client._nextPollDelay(), 1800);
+
+  // onWindowFocus runs an immediate smart poll.
+  api.sheetData['10'].cells.E5 = { raw: 'Focused', text: 'Focused', style: {} };
+  const updated = await client.onWindowFocus();
+  assert.equal(updated, true);
+  assert.equal((await client.sheet('10')).cells.E5.text, 'Focused');
+  client.close();
+});
+
+test('no-op polls keep syncState quiet without emitting redundant UI updates', async () => {
+  const emissions = [];
+  const api = makeFakeApi({
+    async gsheetCheckRevision() { return 'rev-1'; },
+  });
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    onSyncState: s => emissions.push(s),
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  assert.equal(emissions.length, 1);
+
+  await client.pollSmart();
+  await client.pollSmart();
+  await client.pollSmart();
+  assert.equal(emissions.length, 1);
+  assert.ok(client.getSyncState().lastSyncedAt > 0);
+  client.close();
+});

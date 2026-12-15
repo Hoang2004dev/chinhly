@@ -1,10 +1,14 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
-  import { assertOverlayEdit, overlayHighlightFormat } from './text-overlay.js';
+  import { assertOverlayEdit, overlayHighlightFormat, overlayHighlightBoxes } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
+  import CommentDialogs from './excel/CommentDialogs.svelte';
+  import CatalogAuditDialog from './excel/CatalogAuditDialog.svelte';
+  import { auditDocumentKey } from './catalog-audit-ignore.js';
+  import { collectSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
   import { editorMove, dragSize } from './interaction.js';
@@ -13,6 +17,7 @@
   import { rangeTSV } from './clipboard-range.js';
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
+  import { isBlackTabColor, isSheetDone, countDoneSheets, filterSheetTabs } from './sheet-done.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
@@ -20,6 +25,7 @@
 
   export let enterDown = true;
   export let overlayRow = 0;
+  export let overlayCols = [];
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
@@ -27,7 +33,7 @@
   let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
-  let editingAt=null, input, bar, port, formatBar, dialogs;
+  let editingAt=null, input, bar, port, formatBar, dialogs, commentDialogs;
   let zoom=1, width=0, height=0, sx=0, sy=0;
   const zoomPresets=[25,50,75,90,100,125,200,500];
   let wrapModes=new Map();
@@ -37,17 +43,28 @@
   let fontChoice='Times New Roman', fontSize='15';
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
   let askLabel='', askValue='', askKind='', settle, modal='', query='', replacement='', scope='sheet';
-  let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,working=false,queryVersion=0;
+  let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,sheetStatusFilter='all',working=false,queryVersion=0;
   let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
   $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
+  let commentModal='', noteTarget=null, noteDraft='', noteError='', hoverNote=null;
+  let auditOpen=false;
+  let reviewerName=(()=>{try{return localStorage.getItem('doi-chieu.reviewerName')||'';}catch{return '';}})();
+  function setReviewerName(val){reviewerName=String(val||'');try{localStorage.setItem('doi-chieu.reviewerName',reviewerName);}catch{}}
   $: if(!model||frozen)axisMenu=null;
+  $: if(!model||frozen||editMode||drag||axisMenu||commentModal||modal)hoverNote=null;
   $: editReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi chỉnh sửa.':
     info.readOnly?'Workbook đang ở chế độ chỉ đọc.':model?.protected?'Sheet đang được bảo vệ.':'';
   $: editDisabled=!model||frozen||!!editReason;
+  $: canEditNote=!!model&&!frozen&&!editReason&&!!info.liveSync;
+  $: noteReadOnlyReason=!info.liveSync?'Hiện chỉ hỗ trợ thêm/trả lời/Resolve cmt trực tiếp trên Google Sheet (Excel cục bộ chỉ xem cmt có sẵn).':editReason;
+  $: sheetComments=model?collectSheetComments(model,'','all'):[];
+  $: openNoteCount=sheetComments.filter(item=>item.hasOpen).length;
+  $: activeAnchor=model?canonical(cell.r,cell.c):{r:1,c:1};
+  $: selectedHasNote=!!(model&&cellCommentSummary(cellOf(activeAnchor.r,activeAnchor.c)).hasAny);
   $: rowReason=editReason||(selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'');
   $: colReason=editReason||(selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'');
   const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
@@ -69,6 +86,7 @@
   $: scale=zoom;
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
+  let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
   let pendingOverlayRow;
   $: pendingOverlayRow=overlayRow;
   $: configureHeights(model,nr,scale,info.liveSync);
@@ -79,8 +97,12 @@
   $: canUnmerge=!editDisabled&&!extras.length&&intersectingMerges.length>0;
   $: outline=selectionMode==='cells' && region.r1===region.r2 && region.c1===region.c2
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
+  $: overlayOutlines=model&&overlayRow>=1&&overlayRow<=nr
+    ? overlayHighlightBoxes(overlayRow,overlayCols,model.merges,nr,nc).filter(b=>xs[b.c2]>xs[b.c1-1]&&ys[b.r2]>ys[b.r1-1])
+    : [];
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
-  $: sheetOptions=sheetMatches(info.sheets,query);
+  $: doneSheetCount=countDoneSheets(info.sheets);
+  $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
   $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
@@ -115,18 +137,39 @@
   }
   afterUpdate(()=>{
     if(!port || !model || !heightLayout) return;
-    const cells=port.querySelectorAll('.cell-value');
-    let changed=false;
-    for(const label of cells){
-      const node=label.parentElement;
-      // The inner span is never flex-shrunk. It is laid out by the actual
-      // WebView using the same font, width, zoom and wrapping as the user sees.
-      const required=label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight);
-      if(heightLayout.measure(node.id,Number(node.getAttribute('aria-rowindex')),Number(node.dataset.endrow),required)) changed=true;
+    if(measuredLayout!==heightLayout || measuredGen!==modelGen){
+      if(measuredLayout!==heightLayout) measuredCells.clear();
+      measuredLayout=heightLayout;
+      measuredGen=modelGen;
+      measuredView=null;
     }
-    if(changed) {
-      installHeights(heightLayout.offsets(),topAnchor(ys,sy));
-      return;
+    if(measuredView!==view){
+      measuredView=view;
+      if(measuredCells.size>5000) measuredCells.clear();
+      const cells=port.querySelectorAll('.cell-value');
+      let changed=false;
+      for(const label of cells){
+        const node=label.parentElement;
+        if(!label.firstChild){
+          if(measuredCells.delete(node.id) && heightLayout.cells.delete(node.id)) changed=true;
+          continue;
+        }
+        const first=Number(node.getAttribute('aria-rowindex'));
+        const last=Number(node.dataset.endrow);
+        if(first===last && heightLayout.fixedRows.has(first)) continue;
+        const text=label.textContent;
+        const prev=measuredCells.get(node.id);
+        if(prev && prev.text===text && prev.first===first && prev.last===last) continue;
+        // The inner span is never flex-shrunk. It is laid out by the actual
+        // WebView using the same font, width, zoom and wrapping as the user sees.
+        const required=label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight);
+        measuredCells.set(node.id,{text,first,last});
+        if(heightLayout.measure(node.id,first,last,required)) changed=true;
+      }
+      if(changed) {
+        installHeights(heightLayout.offsets(),topAnchor(ys,sy));
+        return;
+      }
     }
     if(!pendingOverlayRow || frozen || editMode || port.clientHeight<=TOP) return;
     const previous=port.scrollTop;
@@ -147,17 +190,33 @@
   function rect(r,c,r2,c2,xx,yy){
     return 'left:'+(LEFT+xx[c-1])+'px;top:'+(TOP+yy[r-1])+'px;width:'+(xx[Math.min(xx.length-1,c2)]-xx[c-1])+'px;height:'+(yy[Math.min(yy.length-1,r2)]-yy[r-1])+'px;';
   }
-  function styles(cellStyle={},factor=1,mode='',hasText=false,defaults={}){
+  const EMPTY_STYLE=Object.freeze({});
+  let styleCacheScale=-1, styleCacheDefaults=null, styleCacheGen=-1, styleCache=new Map();
+  function styles(cellStyle=EMPTY_STYLE,factor=1,mode='',hasText=false,defaults=EMPTY_STYLE){
+    if(styleCacheScale!==factor || styleCacheDefaults!==defaults || styleCacheGen!==modelGen){
+      styleCacheScale=factor;styleCacheDefaults=defaults;styleCacheGen=modelGen;styleCache=new Map();
+    }
+    let byStyle=styleCache.get(cellStyle);
+    if(!byStyle){
+      if(styleCache.size>2000) styleCache.clear();
+      byStyle=new Map();
+      styleCache.set(cellStyle,byStyle);
+    }
+    const variant=mode+(hasText?'|1':'|0');
+    const cached=byStyle.get(variant);
+    if(cached!==undefined) return cached;
     const s={...defaults,...cellStyle};
     const hex=x=>/^#[0-9a-f]{6}$/i.test(x||'')?x:'';
     const family=String(s.font||'Calibri').replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
     const align=['left','center','right'].includes(s.align)?s.align:'left';
     const bg=hex(cellStyle.fill)||(hasText?hex(defaults.fill)||'white':'transparent');
     const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
-    return 'font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
+    const css='font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
       'color:'+(hex(s.color)||'#222e3c')+';background-color:'+bg+';text-align:'+align+';'+
       'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||'center')+';'+wrapCss;
+    byStyle.set(variant,css);
+    return css;
   }
   function brief(err){status=err?.message||String(err);findInfo=status;}
   function fire(task){Promise.resolve(task).catch(brief);}
@@ -198,19 +257,26 @@
   export async function loadGoogleSheet(url,{onSyncState}={}) {
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
-      pollMs:4000,
+      pollMs:1200,
       onSyncState:s=>{syncState=s;onSyncState?.(s);},
       getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
-      onRemoteUpdate:(id,patch,updatedSheet,historyState)=>{
-        if(candidate!==book||id!==sheetId||!model)return;
+      onRemoteUpdate:(id,patch,updatedSheet,historyState,remoteSheets)=>{
+        if(candidate!==book||!model)return;
+        if(remoteSheets){
+          info={...info,sheets:remoteSheets};
+          if(!updatedSheet)state(historyState);
+        }
+        if(id!==sheetId)return;
         if(updatedSheet){
           if(Math.min(100000,updatedSheet.maxRow)!==nr)fixedRows.delete(id);
           model=updatedSheet;
           const inBounds=p=>({r:clamp(p.r,1,model.maxRow),c:clamp(p.c,1,model.maxCol)});
           cell=inBounds(cell);anchor=inBounds(anchor);
           extras=extras.filter(p=>p.r<=model.maxRow&&p.c<=model.maxCol);
-          const tab=info.sheets.find(s=>s.id===id);
-          if(tab&&tab.color!==model.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:model.color}:s)};
+          if(!remoteSheets){
+            const tab=info.sheets.find(s=>s.id===id);
+            if(tab&&tab.color!==model.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:model.color}:s)};
+          }
           state(historyState);
           hits=[];queryVersion++;
           return;
@@ -223,6 +289,7 @@
             if(p){model.maxRow=Math.max(model.maxRow,p.r);model.maxCol=Math.max(model.maxCol,p.c);}
           }else delete model.cells[k];
         }
+        modelGen++;
         model=model;
       }
     });
@@ -337,7 +404,7 @@
   export function sheetMenu(id){fire(openTabMenu(id));}
   export function markSheetBlack(id){
     const sheet=info.sheets.find(s=>s.id===id);
-    if(!sheet||sheet.color==='#000000'||tabReason)return;
+    if(!sheet||isSheetDone(sheet)||tabReason)return;
     return mutateSheet(id,'color','#000000',{keepSelection:true,focus:false});
   }
   export async function moveSheet(id,index){
@@ -376,6 +443,7 @@
         if(result.cells){
           for(const [k,v] of Object.entries(result.cells)){if(v) model.cells[k]=v;else delete model.cells[k];}
           for(const p of changes){model.maxRow=Math.max(model.maxRow,p.r);model.maxCol=Math.max(model.maxCol,p.c);}
+          modelGen++;
           model=model;
         }else model=await book.sheet(id);
       }
@@ -556,6 +624,7 @@
       e.preventDefault();selectColumn(clamp(cell.c+dir[k][1],1,nc),true);
       revealColumn(cell.c);return;
     }
+    if(!mod&&e.shiftKey&&k==='f2'){e.preventDefault();fire(openNoteEditor(cell.r,cell.c));return;}
     if(!mod&&dir[k]){e.preventDefault();move(...dir[k],e.shiftKey);return;}
     if(mod&&['pageup','pagedown'].includes(k)){e.preventDefault();const idx=info.sheets.findIndex(s=>s.id===sheetId);changeSheet(info.sheets[clamp(idx+(k==='pagedown'?1:-1),0,info.sheets.length-1)].id);return;}
     if(mod&&['z','y','b','i','u','d'].includes(k)){e.preventDefault();if(k==='z'||k==='y')fire(history(k==='y'||e.shiftKey));
@@ -632,11 +701,26 @@
     drag=fill?'fill':'range';fillEnd=0;port.setPointerCapture?.(e.pointerId);
   }
   function dragging(e){
-    if(!drag||!port?.hasPointerCapture?.(e.pointerId))return;
-    if(drag==='resize'){resizeMotion(e);return;}
-    dragPoint={clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId};
-    extendDrag();
-    if(!gridFrame)gridFrame=requestAnimationFrame(scrollGridDrag);
+    if(drag&&port?.hasPointerCapture?.(e.pointerId)){
+      if(drag==='resize'){resizeMotion(e);return;}
+      dragPoint={clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId};
+      extendDrag();
+      if(!gridFrame)gridFrame=requestAnimationFrame(scrollGridDrag);
+      return;
+    }
+    if(drag||editMode||axisMenu||commentModal||modal||!model){if(hoverNote)hoverNote=null;return;}
+    const cellEl=e.target?.closest?.('.data');
+    if(!cellEl){if(hoverNote)hoverNote=null;return;}
+    const r=Number(cellEl.getAttribute('aria-rowindex')), c=Number(cellEl.getAttribute('aria-colindex'));
+    const value=cellOf(r,c);
+    if(!value?.comments?.length&&!(typeof value?.note==='string'&&value.note.trim())){if(hoverNote)hoverNote=null;return;}
+    const address=addr(r,c);
+    if(hoverNote&&hoverNote.address===address)return;
+    const summary=cellCommentSummary(value);
+    if(!summary.hasAny){if(hoverNote)hoverNote=null;return;}
+    const boxRect=cellEl.getBoundingClientRect();
+    const pos=clampMenuPosition(boxRect.right+6,boxRect.top,280,145,window.innerWidth,window.innerHeight,8);
+    hoverNote={address,...summary,x:pos.x,y:pos.y,isRedFill:isRedCellColor(value?.style?.fill)};
   }
   function extendDrag(){
     if(!dragPoint||!drag||drag==='resize')return false;
@@ -690,7 +774,7 @@
     return new Promise(resolve=>settle=resolve);
   }
   function resolveAsk(ok){const f=settle;settle=null;dialogs?.closeAsker();f?.(ok?askValue:null);}
-  export async function findSheet(){if(!book||frozen)return;await syncDraft();modal='sheets';query='';matchSheet=0;await dialogs?.showLookup(true);}
+  export async function findSheet(){if(!book||frozen)return;await syncDraft();modal='sheets';query='';sheetStatusFilter='all';matchSheet=0;await dialogs?.showLookup(true);}
   export async function find(replace=false){if(!book||frozen)return;await syncDraft();searchRegion={...region};searchId=sheetId;
     modal=replace?'replace':'find';query='';replacement='';hits=[];hitIndex=-1;findInfo='';await dialogs?.showLookup(true);}
   function closeLookup(){queryVersion++;dialogs?.closeLookupDialog();modal='';focusGrid();}
@@ -777,7 +861,7 @@
         await setSheet(info.liveSync && action!=='clone' && action!=='delete' ? sheetId : active);hits=[];queryVersion++;
       });
       status={rename:'Đã đổi tên sheet thành '+value,clone:'Đã tạo bản sao '+model.name,
-        delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
+        delete:'Đã xóa sheet '+oldName,color:isBlackTabColor(value)?'Đã đánh dấu xong (tab đen) '+oldName:value?'Đã cập nhật màu tab '+oldName:'Đã bỏ màu tab '+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
       if(dialogs?.isLookupOpen())closeLookup();else if(focus)focusGrid();
       return true;
@@ -837,18 +921,19 @@
     const vals=Object.fromEntries(indices.map(i=>[i,info.liveSync?Math.max(1,Math.round(n)):n]));
     await applyLayout(id,{[kind]:vals},info.liveSync&&kind==='rows');
   }
-  async function showAxisMenu(kind,e){
+  async function showAxisMenu(kind,e,cellTarget=null){
     if(!model||frozen)return;
     const cls=kind==='col'?'.col-menu-trigger':'.row-menu-trigger';
     const trigger=e?.currentTarget?.closest?.(cls);
-    if(axisMenu?.kind===kind&&trigger){axisMenu=null;return;}
+    if(axisMenu?.kind===kind&&trigger&&!cellTarget){axisMenu=null;return;}
     const b=trigger?trigger.getBoundingClientRect():null;
     const rawX=b?b.left:(e?.clientX??120), rawY=b?b.bottom+4:(e?.clientY??120);
     formatBar?.closePopups();
     await syncDraft();rowError='';
     const reason=kind==='col'?colReason:rowReason;
-    const pos=clampMenuPosition(rawX,rawY,220,reason?176:146,window.innerWidth,window.innerHeight,6);
-    axisMenu={kind,...pos};
+    const extraH=cellTarget?(cellTarget.canEdit&&((cellTarget.singleOpenThreadId?34:0)+(cellTarget.singleOwnThreadId||cellTarget.legacyOnly?34:0))+44):0;
+    const pos=clampMenuPosition(rawX,rawY,240,(reason?176:146)+extraH,window.innerWidth,window.innerHeight,6);
+    axisMenu={kind,cellTarget,...pos};
   }
   function gridContext(e){
     const target=e.target.closest('.colhead,.rowhead,.data');
@@ -862,13 +947,167 @@
     }
     const r=Number(target.dataset.row||target.getAttribute('aria-rowindex'));
     const c=Number(target.getAttribute('aria-colindex'));
-    if(target.classList.contains('data')&&selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
-      fire(showAxisMenu('col',e));
+    if(target.classList.contains('data')){
+      const p=canonical(r,c);
+      if(selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
+        fire(showAxisMenu('col',e));
+        return;
+      }
+      if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)||
+        (selectionMode==='cells'&&!extras.length&&inside(region,r,c))))select(p);
+      const summary=cellCommentSummary(cellOf(p.r,p.c));
+      const openThreads=summary.threads.filter(t=>t.status!=='RESOLVED');
+      const ownThreads=summary.threads.filter(t=>t.headPost?.author?.me);
+      const cellTarget={
+        r:p.r,c:p.c,address:addr(p.r,p.c),
+        hasAny:summary.hasAny,
+        singleOpenThreadId:summary.threads.length===1&&openThreads.length===1?openThreads[0].commentId:'',
+        singleOwnThreadId:summary.threads.length===1&&ownThreads.length===1?ownThreads[0].commentId:'',
+        legacyOnly:!summary.threads.length&&!!summary.note,
+        canEdit:canEditNote
+      };
+      fire(showAxisMenu('row',e,cellTarget));
       return;
     }
-    if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)||
-      (selectionMode==='cells'&&!extras.length&&c&&inside(region,r,c))))selectRow(r);
+    if(!((selectionMode==='rows'&&r>=region.r1&&r<=region.r2)))selectRow(r);
     fire(showAxisMenu('row',e));
+  }
+  async function openNoteEditor(r=cell.r,c=cell.c){
+    if(!model||frozen)return;
+    axisMenu=null;hoverNote=null;
+    await syncDraft();
+    const p=canonical(r,c), address=addr(p.r,p.c), value=cellOf(p.r,p.c), summary=cellCommentSummary(value);
+    if(!canEditNote&&!summary.hasAny){status=noteReadOnlyReason;return;}
+    noteTarget={r:p.r,c:p.c,address,cellText:String(value?.text??''),isRedFill:isRedCellColor(value?.style?.fill)};
+    noteDraft='';noteError='';commentModal='note';
+    await commentDialogs?.openEditor();
+  }
+  async function openNoteList(){
+    if(!model||frozen)return;
+    axisMenu=null;hoverNote=null;noteError='';
+    await syncDraft();
+    commentModal='notes';
+    await commentDialogs?.openList();
+  }
+  function closeCommentDialog(){
+    commentDialogs?.closeDialog();
+    commentModal='';noteTarget=null;noteDraft='';noteError='';
+    focusGrid();
+  }
+  async function runCommentOp(op,successMsg){
+    if(!canEditNote||working)return false;
+    const id=sheetId;
+    working=true;pending++;frozen=true;noteError='';
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        state(await book.comment(id,op));
+        if(id===sheetId)model=await book.sheet(id);
+      });
+      status=successMsg;
+      return true;
+    }catch(err){
+      noteError=err?.message||String(err);status=noteError;
+      return false;
+    }finally{working=false;pending--;frozen=false;}
+  }
+  async function insertComment(){
+    if(!noteTarget||!noteDraft.trim())return;
+    const content=applyReviewerPrefix(noteDraft,reviewerName);
+    if(await runCommentOp({kind:'insert',r:noteTarget.r,c:noteTarget.c,content},'Đã đăng cmt ô '+noteTarget.address+'.')){
+      noteDraft='';
+    }
+  }
+  async function replyComment(commentId,content){
+    const text=applyReviewerPrefix(content,reviewerName);
+    await runCommentOp({kind:'reply',commentId,content:text},'Đã gửi trả lời cmt.');
+  }
+  async function resolveComment(commentId,resolve=true){
+    axisMenu=null;
+    await runCommentOp({kind:resolve?'resolve':'reopen',commentId},resolve?'Đã đánh dấu Resolve cmt.':'Đã mở lại cmt.');
+  }
+  async function updateCommentPost(commentId,postId,content){
+    await runCommentOp({kind:'update',commentId,postId,content},'Đã cập nhật nội dung cmt.');
+  }
+  async function deleteCommentThread(commentId){
+    axisMenu=null;
+    await runCommentOp({kind:'delete',commentId},'Đã xóa bình luận.');
+  }
+  async function deleteCommentReply(commentId,postId){
+    await runCommentOp({kind:'deleteReply',commentId,postId},'Đã xóa phản hồi.');
+  }
+  async function deleteTargetFromMenu(target){
+    axisMenu=null;
+    if(!target)return;
+    if(target.singleOwnThreadId){
+      await deleteCommentThread(target.singleOwnThreadId);
+    }else if(target.legacyOnly){
+      await clearLegacyNote(target);
+    }
+  }
+  async function clearLegacyNote(target){
+    if(!target||!canEditNote||working)return;
+    const id=sheetId;
+    working=true;pending++;frozen=true;noteError='';
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        state(await book.note(id,{r:target.r,c:target.c,note:null}));
+        if(id===sheetId)model=await book.sheet(id);
+      });
+      status='Đã xóa ghi chú cũ ô '+target.address+'.';
+    }catch(err){
+      noteError=err?.message||String(err);status=noteError;
+    }finally{working=false;pending--;frozen=false;}
+  }
+  async function jumpToComment(item){
+    closeCommentDialog();
+    select({r:item.r,c:item.c});
+    await tick();reveal(cell);focusGrid();
+    status='Ô '+item.address+(item.preview?' · '+item.preview:'');
+  }
+  export async function openCatalogAudit(){
+    if(!book||frozen)return;
+    axisMenu=null;hoverNote=null;
+    await syncDraft();
+    auditOpen=true;
+  }
+  async function readAuditSheet(id){
+    if(!book)return null;
+    return id===sheetId&&model?model:await book.sheet(id);
+  }
+  async function jumpToAuditIssue(target){
+    if(!book||!target)return;
+    auditOpen=false;
+    await syncDraft();
+    await serial(async()=>{
+      if(target.sheetId&&target.sheetId!==sheetId){remember();await setSheet(target.sheetId);}
+      if(!model)return;
+      const r=clamp(target.r,1,model.maxRow), c=clamp(target.c,1,model.maxCol);
+      select(canonical(r,c));
+      await tick();reveal(cell);focusGrid();
+      status=target.sheetName+' · '+target.address+': '+target.message;
+    });
+  }
+  async function highlightAuditTargets(targets,markTabRed){
+    if(!ready()||!targets?.length)return;
+    working=true;pending++;frozen=true;
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        let touchedActive=false;
+        for(const t of targets){
+          if(!t.changes?.length)continue;
+          state(await book.edit(t.sheetId,t.changes));
+          if(markTabRed&&!tabReason){
+            state(await book.sheetAction(t.sheetId,'color','#EA3323'));
+          }
+          if(t.sheetId===sheetId)touchedActive=true;
+        }
+        if(markTabRed&&!tabReason)info=await book.info();
+        if(touchedActive)model=await book.sheet(sheetId);
+      });
+    }finally{working=false;pending--;frozen=false;}
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -909,7 +1148,8 @@
   }
 </script>
 
-<svelte:window on:pointerdown={e=>{if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;}} on:keydown={e=>{if(e.key==='Escape'&&axisMenu){axisMenu=null;e.stopPropagation();}}} on:blur={()=>{axisMenu=null;}}/>
+<svelte:window on:pointerdown={e=>{book?.notifyActivity?.();if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;}} on:keydown={e=>{book?.notifyActivity?.();if(e.key==='Escape'&&axisMenu){axisMenu=null;e.stopPropagation();}}} on:blur={()=>{axisMenu=null;}} on:focus={()=>{book?.onWindowFocus?.();}}/>
+<svelte:document on:visibilitychange={()=>{if(!document.hidden)book?.onWindowFocus?.();}}/>
 
 <section class="excel-pane" aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
@@ -928,6 +1168,11 @@
       {canUnmerge}
       {canUndo}
       {canRedo}
+      {selectedHasNote}
+      noteCount={sheetComments.length}
+      {openNoteCount}
+      canOpenNotes={!!model&&!frozen}
+      canCheckCatalog={!!model&&!frozen}
       axisMenuKind={axisMenu?.kind||''}
       {scale}
       {zoomPresets}
@@ -940,6 +1185,9 @@
       onundo={()=>fire(undo())}
       onredo={()=>fire(redo())}
       onaxismenu={(kind,e)=>fire(showAxisMenu(kind,e))}
+      oncomment={()=>fire(openNoteEditor(cell.r,cell.c))}
+      oncommentlist={()=>fire(openNoteList())}
+      oncheckcatalog={()=>fire(openCatalogAudit())}
       onzoompercent={pct=>setZoomPercent(pct)}
       onfocusgrid={focusGrid}
     />
@@ -959,25 +1207,30 @@
     <div class="port" role="grid" aria-label="Bảng ô Excel" aria-rowcount={nr} aria-colcount={nc}
       aria-activedescendant={model?'dc-'+addr(cell.r,cell.c):undefined} tabindex={model?0:-1} bind:this={port}
       bind:clientWidth={width} bind:clientHeight={height}
-      on:scroll={()=>{sx=port.scrollLeft;sy=port.scrollTop;}}
+      on:scroll={()=>{sx=port.scrollLeft;sy=port.scrollTop;if(hoverNote)hoverNote=null;}}
       on:wheel|nonpassive={wheel} on:keydown={gridKey}
       on:copy={e=>copy(e)} on:cut={e=>copy(e,true)} on:paste={paste}
-      on:contextmenu={gridContext} on:pointerdown={down} on:pointermove={dragging} on:pointerup={up}
+      on:contextmenu={gridContext} on:pointerdown={down} on:pointermove={dragging} on:pointerleave={()=>(hoverNote=null)} on:pointerup={up}
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
       on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
       {#if model}
         <div class="space" class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
-            {@const value=model.cells[addr(p.r,p.c)]}
+            {@const key=addr(p.r,p.c)}
+            {@const value=model.cells[key]}
+            {@const cmt=value&&(value.comments?.length||value.note)?cellCommentSummary(value):null}
             {@const active=cell.r===p.r&&cell.c===p.c}
-            {@const extra=extraKeys.has(addr(p.r,p.c))}
+            {@const extra=extraKeys.has(key)}
             {@const chosen=inside(region,p.r,p.c)||extra}
-            {@const wrapMode=value?.style?.wrapMode||(value?.style?.wrap?'wrap':wrapModes.get(sheetId+':'+addr(p.r,p.c)))||defaultWrap}
+            {@const wrapMode=value?.style?.wrapMode||(value?.style?.wrap?'wrap':wrapModes.get(sheetId+':'+key))||defaultWrap}
             {@const borders=info.liveSync?googleCellBorders(model.cells,p,scale):''}
-            <div role="gridcell" id={'dc-'+addr(p.r,p.c)} aria-rowindex={p.r} aria-colindex={p.c}
-              aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r}
+            <div role="gridcell" id={'dc-'+key} aria-rowindex={p.r} aria-colindex={p.c}
+              aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:has-note={!!cmt?.hasOpen} class:has-resolved-note={!!cmt?.onlyResolved} class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r} class:overlay-row={overlayRow>0&&p.r<=overlayRow&&overlayRow<=p.r2}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
               style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text,defaultStyle)+borders}><span class="cell-value">{value?.text??''}</span></div>
+          {/each}
+          {#each overlayOutlines as box (box.key)}
+            <div aria-hidden="true" class="overlay-cell-outline" style={rect(box.r1,box.c1,box.r2,box.c2,xs,ys)}></div>
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
@@ -987,7 +1240,7 @@
             <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Chuột phải để chèn hoặc xóa'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:'+sy+'px;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột"></span></div>
           {/each}
           {#each view.rows as r (r)}
-            <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Chuột phải để chèn hoặc xóa'} class:hilite={region.r1<=r&&r<=region.r2} style={'left:'+sx+'px;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng"></span></div>
+            <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Chuột phải để chèn hoặc xóa'} class:hilite={region.r1<=r&&r<=region.r2} class:overlay-row={overlayRow===r} style={'left:'+sx+'px;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng"></span></div>
           {/each}
           <div class="corner" title="Chọn toàn bộ sheet" style={'left:'+sx+'px;top:'+sy+'px;width:'+LEFT+'px;height:'+TOP+'px;'}></div>
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
@@ -1001,7 +1254,7 @@
     </div>
   </div>
   <div class="tabline">
-    <button title="Tìm tab" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
+    <button title={doneSheetCount>0?'Tìm tab · Đã xong '+doneSheetCount+'/'+info.sheets.length+' (tab đen)':'Tìm tab'} class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{doneSheetCount>0?doneSheetCount+'/'+info.sheets.length+' xong':info.sheets.length+' sheet'}</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
     <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet} onmarkblack={tabReason?null:markSheetBlack}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
@@ -1016,8 +1269,72 @@
   {rowError}
   {status}
   {working}
+  cellTarget={axisMenu?.cellTarget||null}
   onaction={(kind,action)=>fire(changeAxis(kind,action))}
+  oncomment={target=>fire(openNoteEditor(target.r,target.c))}
+  onresolvecomment={(id,res)=>fire(resolveComment(id,res))}
+  ondeletecomment={target=>fire(deleteTargetFromMenu(target))}
 />
+
+<CommentDialogs
+  bind:this={commentDialogs}
+  modal={commentModal}
+  {working}
+  {model}
+  sheetName={model?.name||''}
+  {canEditNote}
+  {noteReadOnlyReason}
+  {reviewerName}
+  {noteTarget}
+  bind:noteDraft
+  {noteError}
+  onclose={closeCommentDialog}
+  onreviewerchange={setReviewerName}
+  oninsertcomment={()=>fire(insertComment())}
+  onreplycomment={(id,txt)=>fire(replyComment(id,txt))}
+  onresolvecomment={(id,res)=>fire(resolveComment(id,res))}
+  onupdatepost={(cid,pid,txt)=>fire(updateCommentPost(cid,pid,txt))}
+  ondeletecomment={cid=>fire(deleteCommentThread(cid))}
+  ondeletereply={(cid,pid)=>fire(deleteCommentReply(cid,pid))}
+  onclearlegacynote={target=>fire(clearLegacyNote(target))}
+  onjump={item=>fire(jumpToComment(item))}
+  oneditcell={item=>fire(openNoteEditor(item.r,item.c))}
+/>
+
+<CatalogAuditDialog
+  open={auditOpen}
+  documentKey={auditDocumentKey({ spreadsheetId: info.spreadsheetId, fileName })}
+  sheets={info.sheets}
+  activeSheetId={sheetId}
+  activeSheetName={model?.name||''}
+  {editDisabled}
+  isLiveSync={!!info.liveSync}
+  onreadsheet={readAuditSheet}
+  onjump={target=>fire(jumpToAuditIssue(target))}
+  onhighlight={highlightAuditTargets}
+  onclose={()=>{auditOpen=false;focusGrid();}}
+/>
+
+{#if hoverNote}
+  <div class="note-preview" role="tooltip" style:left={hoverNote.x+'px'} style:top={hoverNote.y+'px'}>
+    <div class="note-preview-head">
+      <strong>Cmt · {hoverNote.address}</strong>
+      <span class="note-preview-status" class:resolved={hoverNote.onlyResolved}>{hoverNote.onlyResolved?'✓ Đã Resolve':'Đang mở'}</span>
+      {#if hoverNote.isRedFill}<span class="note-preview-red">Ô tô đỏ</span>{/if}
+    </div>
+    {#if hoverNote.primaryAuthor}
+      <div class="note-preview-meta">{hoverNote.primaryAuthor}{#if hoverNote.primaryTime} · {hoverNote.primaryTime}{/if}</div>
+    {/if}
+    <p>{hoverNote.primaryText}</p>
+    {#if hoverNote.primaryReplyCount>0||hoverNote.totalCount>1}
+      <div class="note-preview-foot">
+        {#if hoverNote.primaryReplyCount>0}+{hoverNote.primaryReplyCount} trả lời{/if}
+        {#if hoverNote.primaryReplyCount>0&&hoverNote.totalCount>1} · {/if}
+        {#if hoverNote.totalCount>1}{hoverNote.totalCount} luồng cmt{/if}
+      </div>
+    {/if}
+  </div>
+{/if}
 
 <ExcelDialogs
   bind:this={dialogs}
@@ -1025,6 +1342,8 @@
   {working}
   {info}
   {sheetOptions}
+  {doneSheetCount}
+  bind:sheetStatusFilter
   bind:matchSheet
   bind:query
   bind:replacement
@@ -1046,6 +1365,7 @@
   onselecttabform={selectTabForm}
   onsubmittab={()=>fire(submitTabForm())}
   oncleartabcolor={()=>fire(mutateSheet(moreFor,'color',''))}
+  ontogglesheetdone={()=>fire(mutateSheet(moreFor,'color',isSheetDone(menuSheet)?'':'#000000',{keepSelection:true,focus:false}))}
   onbacktab={()=>{tabForm='';tabError='';}}
   oninvalidate={invalidate}
   onsearch={mode=>fire(searchRun(mode))}
@@ -1064,13 +1384,25 @@
   .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:#31557b}.formula input{flex:1}
   .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
   .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
-  .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .data{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .data.has-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #d97706;border-left:8px solid transparent;pointer-events:none}
+  .data.has-resolved-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #16a34a;border-left:8px solid transparent;pointer-events:none}
+  .note-preview{position:fixed;z-index:45;max-width:280px;padding:7px 9px;border:1px solid #e6b875;border-radius:7px;background:#fffbeb;color:#2c2416;box-shadow:0 8px 22px #1c283e26;pointer-events:none;font:12px/1.4 system-ui,sans-serif}
+  .note-preview-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;font-size:11px;color:#92400e}
+  .note-preview-status{padding:0 5px;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:600}
+  .note-preview-status.resolved{background:#dcfce7;color:#166534}
+  .note-preview-red{padding:0 5px;border-radius:999px;background:#fde8e8;color:#a61b1b;font-weight:600}
+  .note-preview-meta,.note-preview-foot{font-size:11px;color:#78532a;margin-bottom:2px}
+  .note-preview-foot{margin-top:3px;margin-bottom:0}
+  .note-preview p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
   .hide-gridlines .data{border-color:transparent}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
-  .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
-  .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
+  .data.selected-row{background-image:linear-gradient(0deg,#3b82f618,#3b82f618)}.data.overlay-row{background-image:linear-gradient(0deg,#ff7a2614,#ff7a2614)}.data.extra{background-image:linear-gradient(0deg,#2173461c,#2173461c)}
+  @keyframes overlay-glow-in{0%{box-shadow:0 0 0 2px #fb923c99,0 0 16px #f97316aa}100%{box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666}}
+  .overlay-cell-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #ea580c;background:#ff7a2614;box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666;animation:overlay-glow-in .28s ease-out}
+  .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c;box-shadow:0 0 0 1px #216b4726,0 0 8px #2674554d}
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
-  .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
+  .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.rowhead.overlay-row{background:#ffe5d0;color:#b83b0a;font-weight:bold;box-shadow:inset 3px 0 0 #ea580c}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
   .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#24764c55}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#217346}.resize-guide.horizontal{height:2px}
   .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}

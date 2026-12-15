@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
@@ -29,7 +30,8 @@ mod service_account {
     };
 
     const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-    const SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
+    const SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.metadata.readonly";
+    const SHEETS_ONLY_SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
 
     #[derive(Deserialize)]
     struct Credentials {
@@ -78,9 +80,9 @@ mod service_account {
                 .map_err(|_| "AUTH: private_key trong JSON không hợp lệ.".into())
         }
 
-        fn assertion(&self, now: u64) -> Result<String, String> {
+        fn assertion(&self, now: u64, scope: &str) -> Result<String, String> {
             let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-            let claims = serde_json::json!({"iss": self.client_email, "scope": SCOPE, "aud": TOKEN_URL, "iat": now, "exp": now + 3600});
+            let claims = serde_json::json!({"iss": self.client_email, "scope": scope, "aud": TOKEN_URL, "iat": now, "exp": now + 3600});
             let payload = URL_SAFE_NO_PAD.encode(
                 serde_json::to_vec(&claims).map_err(|_| "AUTH: Không tạo được yêu cầu token.")?,
             );
@@ -113,6 +115,7 @@ mod service_account {
     pub struct GoogleAuthManager {
         credentials_path: PathBuf,
         token: Mutex<Option<CachedToken>>,
+        drive_scope_fallback: std::sync::atomic::AtomicBool,
         http: reqwest::Client,
     }
 
@@ -121,6 +124,7 @@ mod service_account {
             Self {
                 credentials_path,
                 token: Mutex::new(None),
+                drive_scope_fallback: std::sync::atomic::AtomicBool::new(false),
                 http: reqwest::Client::builder()
                     .timeout(Duration::from_secs(20))
                     .build()
@@ -175,6 +179,8 @@ mod service_account {
                     e.error
                 )
             })?;
+            self.drive_scope_fallback
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             Ok(AuthStatus {
                 configured: true,
                 signed_in: true,
@@ -205,43 +211,60 @@ mod service_account {
                     }
                 }
             }
-            let assertion = credentials.assertion(now_unix())?;
-            let body = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
-                .append_pair("assertion", &assertion)
-                .finish();
-            let response = self
-                .http
-                .post(TOKEN_URL)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| format!("NETWORK: Không kết nối được máy chủ xác thực Google: {e}"))?;
-            let success = response.status().is_success();
-            let json: serde_json::Value = response
-                .json()
-                .await
-                .map_err(|_| "AUTH: Phản hồi token Google không hợp lệ.")?;
-            if !success {
-                let error = json
-                    .get("error")
+            let mut scope = if self
+                .drive_scope_fallback
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                SHEETS_ONLY_SCOPE
+            } else {
+                SCOPE
+            };
+            let (access_token, expires_in) = loop {
+                let assertion = credentials.assertion(now_unix(), scope)?;
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+                    .append_pair("assertion", &assertion)
+                    .finish();
+                let response = self
+                    .http
+                    .post(TOKEN_URL)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("NETWORK: Không kết nối được máy chủ xác thực Google: {e}"))?;
+                let success = response.status().is_success();
+                let json: serde_json::Value = response
+                    .json()
+                    .await
+                    .map_err(|_| "AUTH: Phản hồi token Google không hợp lệ.")?;
+                if !success {
+                    let error = json
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown_error");
+                    if error == "invalid_scope" && scope != SHEETS_ONLY_SCOPE {
+                        self.drive_scope_fallback
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        scope = SHEETS_ONLY_SCOPE;
+                        continue;
+                    }
+                    return Err(format!(
+                        "AUTH: Google từ chối xác thực service account ({error})."
+                    ));
+                }
+                let access_token = json
+                    .get("access_token")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unknown_error");
-                return Err(format!(
-                    "AUTH: Google từ chối xác thực service account ({error})."
-                ));
-            }
-            let access_token = json
-                .get("access_token")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or("AUTH: Google không trả về access_token.")?
-                .to_string();
-            let expires_in = json
-                .get("expires_in")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(3600);
+                    .filter(|s| !s.is_empty())
+                    .ok_or("AUTH: Google không trả về access_token.")?
+                    .to_string();
+                let expires_in = json
+                    .get("expires_in")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(3600);
+                break (access_token, expires_in);
+            };
             let mut guard = self
                 .token
                 .lock()
@@ -295,7 +318,7 @@ EmnCbwfu+hP+0JLokD0frkEoVgOVCp8CxsnOfMo8A+YKutyWV2gzn3TdlXCCmn4D
 -----END PRIVATE KEY-----"#
                     .into(),
             };
-            let assertion = credentials.assertion(1_700_000_000).unwrap();
+            let assertion = credentials.assertion(1_700_000_000, SCOPE).unwrap();
             let parts: Vec<&str> = assertion.split('.').collect();
             assert_eq!(parts.len(), 3);
             let claims: serde_json::Value =

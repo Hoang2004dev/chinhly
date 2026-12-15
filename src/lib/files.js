@@ -14,3 +14,11 @@ export async function restoreDocuments(){return invoke('restore_documents');}
 export async function selectPdfFolder(activePdfId=null){return invoke('select_pdf_folder',{activePdfId});}
 export async function refreshPdfFolder(activePdfId=null){return invoke('refresh_pdf_folder',{activePdfId});}
 export async function openPdfEntry(entryId){return invoke('open_pdf_entry',{entryId});}
+export async function savePdfProgress(entryId,{lastPage,totalPages,done}={}){
+  return invoke('save_pdf_progress',{
+    entryId,
+    lastPage:lastPage??null,
+    totalPages:totalPages??null,
+    done:typeof done==='boolean'?done:null
+  });
+}

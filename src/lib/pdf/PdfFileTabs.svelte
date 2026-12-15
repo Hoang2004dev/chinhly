@@ -1,25 +1,43 @@
 <script>
   import { tick } from 'svelte';
-  import { stripPdfExt, formatPdfSize, matchPdfEntries, stepPdfEntry } from './pdf-folder.js';
+  import {
+    stripPdfExt,
+    formatPdfSize,
+    formatPdfProgress,
+    countDonePdfEntries,
+    filterPdfEntries,
+    stepPdfEntry,
+    resolvePdfEntryStatus
+  } from './pdf-folder.js';
 
   export let folderName = '';
   export let entries = [];
   export let activeId = '';
   export let loadingId = '';
   export let disabled = false;
+  export let autoMatchSheet = true;
+  export let hasExcel = false;
+  export let sheets = [];
+  export let isLiveSheet = false;
   export let onopenfolder = () => {};
   export let onrefresh = () => {};
   export let onselect = () => {};
+  export let ontoggleautomatch = () => {};
+  export let ontoggledone = () => {};
 
   let strip;
   let lastReveal = '';
   let finder;
   let searchInput;
   let query = '';
+  let statusFilter = 'all';
   let pickedIndex = 0;
 
   $: activeIndex = entries.findIndex((e) => e.id === activeId);
-  $: filtered = matchPdfEntries(entries, query);
+  $: activeEntry = activeIndex >= 0 ? entries[activeIndex] : null;
+  $: activeStatus = activeEntry ? (sheets, resolvePdfEntryStatus(activeEntry, sheets)) : null;
+  $: doneCount = countDonePdfEntries(entries, sheets);
+  $: filtered = filterPdfEntries(entries, query, statusFilter, sheets);
   $: if (pickedIndex >= filtered.length) pickedIndex = Math.max(0, filtered.length - 1);
   $: reveal(activeId, entries);
 
@@ -77,6 +95,7 @@
   export async function openFinder() {
     if (!entries.length || disabled) return;
     query = '';
+    statusFilter = 'all';
     pickedIndex = Math.max(0, activeIndex);
     if (finder && !finder.open) finder.showModal();
     await tick();
@@ -144,10 +163,10 @@
       type="button"
       class="counter-btn"
       disabled={disabled || !entries.length}
-      title={'Thư mục “' + folderName + '” · Nhấp để tìm nhanh trong ' + entries.length + ' file PDF'}
+      title={'Thư mục “' + folderName + '” · Đã xong ' + doneCount + '/' + entries.length + ' · Nhấp để tìm nhanh và lọc tiến độ'}
       on:click={openFinder}
     >
-      {entries.length} PDF
+      {doneCount > 0 ? doneCount + '/' + entries.length + ' xong' : entries.length + ' PDF'}
     </button>
     <button
       type="button"
@@ -184,18 +203,26 @@
         {#each entries as entry, idx (entry.id)}
           {@const active = entry.id === activeId}
           {@const loading = entry.id === loadingId}
+          {@const st = resolvePdfEntryStatus(entry, sheets)}
+          {@const prog = formatPdfProgress(entry.progress, st.sheetDone)}
           <button
             type="button"
             class="pdf-tab"
             class:current={active}
             class:loading
+            class:done={st.done}
+            class:sheet-done={st.sheetDone}
             role="tab"
             aria-selected={active}
             tabindex={active || (activeIndex < 0 && idx === 0) ? 0 : -1}
             {disabled}
-            title={entry.name + (entry.size ? ' · ' + formatPdfSize(entry.size) : '') + (active ? ' (đang mở)' : ' · Nhấp để tải')}
+            title={entry.name + (entry.size ? ' · ' + formatPdfSize(entry.size) : '') + (prog ? ' · ' + prog : '') + (st.sheetDone ? ' (tab “' + st.matchedSheet.name + '” trên ' + (isLiveSheet ? 'Google Sheet' : 'Excel') + ' màu đen)' : '') + (active ? ' (đang mở)' : ' · Nhấp để tải') + (st.sheetDone && !st.localDone ? '' : ' · Chuột phải để đánh dấu xong')}
             on:click={() => onselect(entry)}
+            on:contextmenu|preventDefault={() => {
+              if (!disabled) ontoggledone(entry);
+            }}
           >
+            {#if st.done}<span class="done-mark" aria-hidden="true">✓</span>{:else if entry.progress?.lastPage > 1}<span class="seen-dot" aria-hidden="true"></span>{/if}
             <span class="tab-name">{stripPdfExt(entry.name)}</span>
             {#if loading}<span class="loading-dot" aria-hidden="true">…</span>{/if}
           </button>
@@ -215,6 +242,33 @@
       disabled={disabled || !entries.length || (activeIndex >= 0 && activeIndex >= entries.length - 1)}
       on:click={() => step(1)}
     >›</button>
+    {#if activeEntry}
+      <button
+        type="button"
+        class="done-btn"
+        class:is-done={!!activeStatus?.done}
+        class:is-sheet-done={!!activeStatus?.sheetDone && !activeStatus?.localDone}
+        aria-pressed={!!activeStatus?.done}
+        {disabled}
+        title={activeStatus?.sheetDone && !activeStatus?.localDone
+          ? 'Tab “' + activeStatus.matchedSheet.name + '” trên ' + (isLiveSheet ? 'Google Sheet' : 'Excel') + ' đang màu đen (đã xong)'
+          : activeStatus?.done
+            ? 'Bỏ đánh dấu đã xong cho file PDF đang mở'
+            : 'Đánh dấu file PDF đang mở là đã xong'}
+        on:click={() => ontoggledone(activeEntry)}
+      >✓ {activeStatus?.sheetDone && !activeStatus?.localDone ? 'Tab đen' : activeStatus?.done ? 'Đã xong' : 'Xong'}</button>
+    {/if}
+    <button
+      type="button"
+      class="match-btn"
+      class:is-on={autoMatchSheet}
+      aria-pressed={autoMatchSheet}
+      {disabled}
+      title={autoMatchSheet
+        ? (hasExcel ? 'Đang bật tự khớp sheet Excel theo tên file PDF (bấm để tắt)' : 'Đang bật tự khớp sheet theo tên PDF (áp dụng khi mở Excel)')
+        : 'Tự động chuyển sang sheet Excel có tên khớp với tab PDF đang chọn'}
+      on:click={ontoggleautomatch}
+    >Khớp sheet</button>
   {/if}
 </div>
 
@@ -230,7 +284,12 @@
 >
   <div class="finder-head">
     <h3>Thư mục: {folderName}</h3>
-    <span>{filtered.length}/{entries.length} file</span>
+    <span>{doneCount}/{entries.length} xong · hiện {filtered.length}</span>
+  </div>
+  <div class="finder-filters" role="group" aria-label="Lọc theo tiến độ">
+    <button type="button" class:active={statusFilter === 'all'} on:click={() => { statusFilter = 'all'; pickedIndex = 0; }}>Tất cả ({entries.length})</button>
+    <button type="button" class:active={statusFilter === 'pending'} on:click={() => { statusFilter = 'pending'; pickedIndex = 0; }}>Chưa xong ({entries.length - doneCount})</button>
+    <button type="button" class:active={statusFilter === 'done'} on:click={() => { statusFilter = 'done'; pickedIndex = 0; }}>Đã xong ({doneCount})</button>
   </div>
   <input
     class="finder-search"
@@ -243,22 +302,40 @@
   />
   <div class="finder-list">
     {#each filtered as entry, i (entry.id)}
-      <button
-        type="button"
+      {@const st = resolvePdfEntryStatus(entry, sheets)}
+      {@const prog = formatPdfProgress(entry.progress, st.sheetDone)}
+      <div
         class="finder-row"
         class:picked={pickedIndex === i}
         class:active={entry.id === activeId}
-        on:mouseenter={() => (pickedIndex = i)}
-        on:click={() => pickFromFinder(entry)}
+        class:done={st.done}
+        class:sheet-done={st.sheetDone}
       >
-        <span class="finder-name">{entry.name}</span>
-        <span class="finder-meta">
-          {#if entry.id === activeId}<em>Đang mở</em>{/if}
-          {formatPdfSize(entry.size)}
-        </span>
-      </button>
+        <button
+          type="button"
+          class="finder-pick"
+          on:mouseenter={() => (pickedIndex = i)}
+          on:click={() => pickFromFinder(entry)}
+        >
+          <span class="finder-name">{entry.name}</span>
+          <span class="finder-meta">
+            {#if prog}<em class:done-pill={st.done} class:sheet-done-pill={st.sheetDone && !st.localDone}>{prog}</em>{/if}
+            {#if entry.id === activeId}<em>Đang mở</em>{/if}
+            {formatPdfSize(entry.size)}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="finder-done-btn"
+          class:is-done={st.done}
+          class:is-sheet-done={st.sheetDone && !st.localDone}
+          aria-pressed={st.done}
+          title={st.sheetDone && !st.localDone ? 'Đã xong theo tab đen “' + st.matchedSheet.name + '”' : st.done ? 'Bỏ đánh dấu đã xong' : 'Đánh dấu đã xong'}
+          on:click={() => ontoggledone(entry)}
+        >{st.done ? '✓' : '○'}</button>
+      </div>
     {:else}
-      <p class="finder-empty">Không tìm thấy file PDF phù hợp.</p>
+      <p class="finder-empty">Không có file PDF phù hợp.</p>
     {/each}
   </div>
   <div class="finder-actions">
@@ -284,17 +361,41 @@
   .folder-btn,
   .icon-btn,
   .counter-btn,
-  .nav-btn {
+  .nav-btn,
+  .done-btn,
+  .match-btn {
     flex: none;
     height: 26px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     background: #fff;
     border: 1px solid #cbd5de;
     border-radius: 4px;
     padding: 0 7px;
+  }
+  .done-btn,
+  .match-btn {
+    font-size: 11px;
+    color: #42596b;
+  }
+  .done-btn.is-done {
+    background: #e6f4ec;
+    border-color: #88bfa1;
+    color: #1c6b43;
+    font-weight: 600;
+  }
+  .done-btn.is-sheet-done {
+    background: #e5e7eb;
+    border-color: #6b7280;
+    color: #111827;
+  }
+  .match-btn.is-on {
+    background: #e2effa;
+    border-color: #93bedf;
+    color: #165685;
+    font-weight: 600;
   }
   .icon-btn {
     width: 26px;
@@ -319,7 +420,9 @@
   .folder-btn:hover:enabled,
   .icon-btn:hover:enabled,
   .counter-btn:hover:enabled,
-  .nav-btn:hover:enabled {
+  .nav-btn:hover:enabled,
+  .done-btn:hover:enabled,
+  .match-btn:hover:enabled {
     background: #e6f0f7;
     border-color: #8aa8bf;
   }
@@ -373,6 +476,34 @@
     color: #165685;
     border-bottom-color: #1f74b0;
     font-weight: 600;
+  }
+  .pdf-tab.done:not(.current) {
+    color: #216e47;
+    border-bottom-color: #7cc09b;
+  }
+  .pdf-tab.sheet-done:not(.current) {
+    background: #eef1f4;
+    color: #111827;
+    border-bottom-color: #111827;
+  }
+  .pdf-tab.current.sheet-done {
+    border-bottom-color: #111827;
+  }
+  .done-mark {
+    flex: none;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1f7b4c;
+  }
+  .pdf-tab.sheet-done .done-mark {
+    color: #111827;
+  }
+  .seen-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3583c1;
   }
   .pdf-tab.loading {
     background: #fff6dc;
@@ -449,17 +580,30 @@
     padding: 4px;
     background: #fbfcfd;
   }
+  .finder-filters {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .finder-filters button {
+    padding: 3px 9px;
+    border: 1px solid #cbd5de;
+    border-radius: 999px;
+    background: #fff;
+    font-size: 11.5px;
+    color: #465b6c;
+  }
+  .finder-filters button.active {
+    background: #e2effa;
+    border-color: #8fbbe0;
+    color: #165685;
+    font-weight: 600;
+  }
   .finder-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    width: 100%;
-    text-align: left;
-    padding: 6px 9px;
-    border: 0;
+    gap: 4px;
     border-radius: 4px;
-    background: transparent;
   }
   .finder-row.picked {
     background: #e2effa;
@@ -467,6 +611,56 @@
   }
   .finder-row.active .finder-name {
     font-weight: 650;
+  }
+  .finder-row.done .finder-name {
+    color: #1f6944;
+  }
+  .finder-row.sheet-done .finder-name {
+    color: #111827;
+  }
+  .finder-pick {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: left;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+  }
+  .finder-done-btn {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border: 1px solid #cbd5de;
+    border-radius: 4px;
+    background: #fff;
+    color: #6b7d8c;
+    font-size: 12px;
+    line-height: 1;
+    padding: 0;
+  }
+  .finder-done-btn.is-done {
+    background: #e6f4ec;
+    border-color: #88bfa1;
+    color: #1c6b43;
+    font-weight: 700;
+  }
+  .finder-done-btn.is-sheet-done {
+    background: #e5e7eb;
+    border-color: #6b7280;
+    color: #111827;
+  }
+  .finder-meta em.done-pill {
+    background: #e3f4ea;
+    color: #1c6b43;
+  }
+  .finder-meta em.sheet-done-pill {
+    background: #e5e7eb;
+    color: #111827;
   }
   .finder-name {
     min-width: 0;
