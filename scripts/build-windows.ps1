@@ -74,7 +74,15 @@ try {
     Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip')
     $sum = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($stage.Length+1).Replace('\','/')
-        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $relative
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $stream = [System.IO.File]::OpenRead($_.FullName)
+        try {
+            $hex = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
+        $hex + '  ' + $relative
     })
     $sum | Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding ASCII
     $dest = Join-Path $out "R5_5_x64_$stamp"

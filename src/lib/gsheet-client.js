@@ -1,5 +1,5 @@
 import { addr } from './grid-model.js';
-import { dimensionPlan, formatPlan, layoutPlan, mergePlan } from './gsheet-grid.js';
+import { dimensionPlan, formatPlan, layoutPlan, mergePlan, notePlan, commentPlan } from './gsheet-grid.js';
 
 const MAX_UNDO = 100;
 
@@ -7,9 +7,25 @@ const MAX_UNDO = 100;
 function sameGridValue(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameGridValue(a[key], b[key]));
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!sameGridValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    countA++;
+    if (!Object.hasOwn(b, key) || !sameGridValue(a[key], b[key])) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key)) countB++;
+  }
+  return countA === countB;
 }
 
 function isPermissionOrValidationError(err) {
@@ -29,7 +45,13 @@ function encodeValueForApi(raw, literalEscaped) {
 export class GoogleSheetClient {
   constructor(api, options = {}) {
     this.api = api;
-    this.pollMs = options.pollMs ?? 4000;
+    this.pollMs = options.pollMs ?? 1200;
+    this.fastPollMs = options.fastPollMs ?? Math.max(this.pollMs, 1800);
+    this.idlePollMs = options.idlePollMs ?? Math.max(this.pollMs * 3, 4000);
+    this.idleAfterMs = options.idleAfterMs ?? 60000;
+    this.fullPollEvery = options.fullPollEvery ?? 8;
+    this.tabPollEvery = options.tabPollEvery ?? 3;
+    this.now = options.now || (() => Date.now());
     this.onSyncState = options.onSyncState || (() => {});
     this.onRemoteUpdate = options.onRemoteUpdate || (() => {});
     this.getEditingCell = options.getEditingCell || (() => null);
@@ -53,12 +75,27 @@ export class GoogleSheetClient {
     this.activeEdits = 0;
     this.metadataUncertain = false;
     this.timer = null;
+    this._pollTick = 0;
+    this._scheduledDelay = 0;
+    this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
+    this.lastRevision = null;
+    this.lastActivityAt = this.now();
     this.syncState = { status: 'synced', pending: 0, error: '', lastSyncedAt: 0, metadataUncertain: false };
   }
 
   _emitSync(patch = {}) {
-    this.syncState = { ...this.syncState, ...patch };
-    this.onSyncState(this.syncState);
+    const prev = this.syncState;
+    const next = { ...prev, ...patch };
+    const uiChanged =
+      prev.status !== next.status ||
+      prev.pending !== next.pending ||
+      prev.error !== next.error ||
+      prev.metadataUncertain !== next.metadataUncertain ||
+      prev.lastSyncedAt === 0;
+    this.syncState = next;
+    if (uiChanged) {
+      this.onSyncState(this.syncState);
+    }
   }
 
   _pendingCount() {
@@ -100,7 +137,9 @@ export class GoogleSheetClient {
 
   setActiveSheet(id) {
     if (id && this.meta?.sheets?.some(s => s.id === id)) {
+      const changed = this.activeSheetId !== id;
       this.activeSheetId = id;
+      if (changed) this.notifyActivity();
     }
   }
 
@@ -108,22 +147,62 @@ export class GoogleSheetClient {
     return { ...this.syncState };
   }
 
-  _startPolling() {
-    this._stopPolling();
-    if (this.pollMs > 0 && !this.closed) {
-      this.timer = setInterval(() => {
-        if (!this.closed && !this.isDocumentHidden()) {
-          this.pollNow().catch(() => {});
-        }
-      }, this.pollMs);
+  _nextPollDelay() {
+    if (this.pollMs <= 0) return 0;
+    const isIdle = this.now() - this.lastActivityAt >= this.idleAfterMs;
+    if (isIdle) return this.idlePollMs;
+    if (!this._driveAvailable && typeof this.api.gsheetFastPoll === 'function') {
+      return this.fastPollMs;
     }
+    return this.pollMs;
+  }
+
+  notifyActivity() {
+    this.lastActivityAt = this.now();
+    if (this.closed || this.pollMs <= 0 || !this.timer) return;
+    const target = this._nextPollDelay();
+    if (target < this._scheduledDelay) {
+      this._schedulePolling();
+    }
+  }
+
+  onWindowFocus() {
+    this.lastActivityAt = this.now();
+    if (this.closed || this.pollMs <= 0 || !this.meta || this.isDocumentHidden()) return Promise.resolve(false);
+    this._stopPolling();
+    return this.pollSmart()
+      .catch(() => false)
+      .finally(() => {
+        if (!this.closed) this._schedulePolling();
+      });
+  }
+
+  _schedulePolling() {
+    this._stopPolling();
+    const delay = this._nextPollDelay();
+    if (delay > 0 && !this.closed) {
+      this._scheduledDelay = delay;
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        if (this.closed) return;
+        const run = this.isDocumentHidden() ? Promise.resolve(false) : this.pollSmart().catch(() => false);
+        run.finally(() => {
+          if (!this.closed && !this.timer) this._schedulePolling();
+        });
+      }, delay);
+    }
+  }
+
+  _startPolling() {
+    this._schedulePolling();
   }
 
   _stopPolling() {
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
+    this._scheduledDelay = 0;
   }
 
   async open(url) {
@@ -136,6 +215,10 @@ export class GoogleSheetClient {
     this.undos = [];
     this.redos = [];
     this.metadataUncertain = false;
+    this._pollTick = 0;
+    this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
+    this.lastRevision = null;
+    this.lastActivityAt = this.now();
     this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
     this._startPolling();
     return this.info();
@@ -167,13 +250,13 @@ export class GoogleSheetClient {
     if (this.structureBusy) throw Error('Google Sheet đang được cập nhật. Hãy thử lại.');
     const tab = this._sheetMeta(id);
     const version = this.structureVersion;
-    const loaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
+    const rawLoaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
     if (version !== this.structureVersion) {
       if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại.');
       return this.sheet(id);
     }
-    this.sheets.set(id, loaded);
-    return loaded;
+    this.sheets.set(id, rawLoaded);
+    return rawLoaded;
   }
 
   async reload() {
@@ -197,6 +280,8 @@ export class GoogleSheetClient {
       this.sheets.set(targetId, loaded);
       this.activeSheetId = targetId;
       this.metadataUncertain = false;
+      this.lastRevision = null;
+      this.lastActivityAt = this.now();
       this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
       return { info: await this.info(), sheet: loaded };
     } finally {
@@ -222,6 +307,7 @@ export class GoogleSheetClient {
   async _applyEdit(id, changes, { recordUndo }) {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi sửa nội dung.');
     if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại sau.');
+    this.notifyActivity();
     this.activeEdits++;
     try {
       return await this._applyEditInner(id, changes, { recordUndo });
@@ -257,7 +343,7 @@ export class GoogleSheetClient {
       apiPayload.push({ r: ch.r, c: ch.c, value: encodeValueForApi(incoming, true) });
 
       if (cleanRaw === '') {
-        if (prevCell && (Object.keys(prevCell.style || {}).length || prevCell.enteredFormat)) {
+        if (prevCell && (Object.keys(prevCell.style || {}).length || prevCell.enteredFormat || prevCell.note || prevCell.comments?.length)) {
           sheet.cells[key] = { ...prevCell, raw: '', text: '', formula: false };
           optimisticCells[key] = sheet.cells[key];
         } else {
@@ -293,7 +379,7 @@ export class GoogleSheetClient {
         if (srv) {
           const style = sheet.cells[item.key]?.style || {};
           const formula = srv.formula ?? item.isFormula;
-          if (srv.raw === '' && srv.text === '' && !Object.keys(style).length && !sheet.cells[item.key]?.enteredFormat) {
+          if (srv.raw === '' && srv.text === '' && !Object.keys(style).length && !sheet.cells[item.key]?.enteredFormat && !sheet.cells[item.key]?.note && !sheet.cells[item.key]?.comments?.length) {
             delete sheet.cells[item.key];
             optimisticCells[item.key] = null;
           } else {
@@ -394,18 +480,81 @@ export class GoogleSheetClient {
     return true;
   }
 
-  async pollNow() {
+  async pollSmart({ forceFull = false } = {}) {
     if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
     const pollSheetId = this.activeSheetId;
+    if (!this.sheets.get(pollSheetId)) return false;
+
+    if (this._driveAvailable && !forceFull) {
+      let revision;
+      const structureVersion = this.structureVersion;
+      this.polling = true;
+      try {
+        revision = await this.api.gsheetCheckRevision(this.meta.spreadsheetId);
+      } catch (err) {
+        if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId) {
+          this._emitSync({
+            status: 'error',
+            pending: this._pendingCount(),
+            error: String(err?.message || err),
+          });
+        }
+        return false;
+      } finally {
+        this.polling = false;
+      }
+
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId) {
+        return false;
+      }
+
+      if (revision === null || revision === undefined) {
+        this._driveAvailable = false;
+      } else if (this.lastRevision !== null && revision === this.lastRevision) {
+        if (!this._pendingCount()) {
+          this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+        }
+        return false;
+      } else {
+        const result = await this._pollSheet({ fast: false, forceTabCheck: this.lastRevision !== null });
+        if (!result.deferred && !result.failed) {
+          this.lastRevision = revision;
+        }
+        return result.changed;
+      }
+    }
+
+    const canFast = !forceFull
+      && typeof this.api.gsheetFastPoll === 'function'
+      && this.fullPollEvery > 1
+      && ((this._pollTick + 1) % this.fullPollEvery !== 0);
+    const result = await this._pollSheet({ fast: canFast, forceTabCheck: false });
+    return result.changed;
+  }
+
+  async pollNow() {
+    const result = await this._pollSheet({ fast: false, forceTabCheck: false });
+    return result.changed;
+  }
+
+  async _pollSheet({ fast = false, forceTabCheck = false } = {}) {
+    if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) {
+      return { changed: false, deferred: false, failed: false };
+    }
+    const pollSheetId = this.activeSheetId;
     const sheet = this.sheets.get(pollSheetId);
-    if (!sheet) return false;
+    if (!sheet) return { changed: false, deferred: false, failed: false };
     const tab = this._sheetMeta(pollSheetId);
     const pollStartEpoch = this.writeEpoch;
     const structureVersion = this.structureVersion;
     this.polling = true;
     try {
-      const remote = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
-      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || sheet !== this.sheets.get(pollSheetId)) return false;
+      const remote = fast
+        ? await this.api.gsheetFastPoll(this.meta.spreadsheetId, tab.id, tab.name)
+        : await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || sheet !== this.sheets.get(pollSheetId)) {
+        return { changed: false, deferred: true, failed: false };
+      }
       const inflightSet = this.inFlight.get(pollSheetId) || new Set();
       const cellEpochs = this.cellWriteEpoch.get(pollSheetId);
       const failedKeys = new Set();
@@ -423,7 +572,9 @@ export class GoogleSheetClient {
         !sameGridValue(sheet.merges, remote.merges);
       // A moved grid cannot be overlaid with a draft or queued write at its old coordinates.
       // Let that edit finish before installing the new geometry and cancelling old history.
-      if (structureChanged && (editingAddr || inflightSet.size || failedKeys.size || this.writeEpoch !== pollStartEpoch)) return false;
+      if (structureChanged && (editingAddr || inflightSet.size || failedKeys.size || this.writeEpoch !== pollStartEpoch)) {
+        return { changed: false, deferred: true, failed: false };
+      }
 
       const patch = {};
       const { cells, ...metadata } = remote;
@@ -431,30 +582,126 @@ export class GoogleSheetClient {
       for (const key of allKeys) {
         if (inflightSet.has(key) || failedKeys.has(key) || key === editingAddr) continue;
         if (cellEpochs && (cellEpochs.get(key) || 0) > pollStartEpoch) continue;
-        const next = cells[key];
-        if (sameGridValue(sheet.cells[key], next)) continue;
-        if (next) sheet.cells[key] = next;
-        else delete sheet.cells[key];
-        patch[key] = next ?? null;
+        const prev = sheet.cells[key];
+        const nextRaw = cells[key];
+        if (!fast) {
+          if (sameGridValue(prev, nextRaw)) continue;
+          if (nextRaw) sheet.cells[key] = nextRaw;
+          else delete sheet.cells[key];
+          patch[key] = nextRaw ?? null;
+          continue;
+        }
+        if (nextRaw) {
+          const candidate = prev
+            ? {
+                ...prev,
+                raw: nextRaw.raw,
+                text: nextRaw.text,
+                formula: !!nextRaw.formula,
+                ...(nextRaw.note !== undefined ? { note: nextRaw.note } : {}),
+              }
+            : nextRaw;
+          if (prev && nextRaw.note === undefined && 'note' in candidate) {
+            delete candidate.note;
+          }
+          if (sameGridValue(prev, candidate)) continue;
+          sheet.cells[key] = candidate;
+          patch[key] = candidate;
+        } else if (prev) {
+          const hasRich = !!(Object.keys(prev.style || {}).length || Object.keys(prev.enteredFormat || {}).length || prev.comments?.length);
+          if (hasRich) {
+            if (prev.raw === '' && prev.text === '' && !prev.formula && prev.note === undefined) continue;
+            const cleared = { ...prev, raw: '', text: '', formula: false };
+            delete cleared.note;
+            sheet.cells[key] = cleared;
+            patch[key] = cleared;
+          } else {
+            delete sheet.cells[key];
+            patch[key] = null;
+          }
+        }
       }
 
-      const changed = Object.keys(patch).length > 0 || Object.entries(metadata).some(([key, value]) => !sameGridValue(sheet[key], value));
-      if (changed) {
-        if (structureChanged) {
-          this.undos = [];
-          this.redos = [];
+      let sheetChanged;
+      if (fast) {
+        const fastMeta = {
+          gridRows: remote.gridRows,
+          gridCols: remote.gridCols,
+          maxRow: remote.maxRow,
+          maxCol: remote.maxCol,
+          merges: remote.merges,
+          color: remote.color,
+        };
+        const metaChanged = Object.entries(fastMeta).some(([key, value]) => value !== undefined && !sameGridValue(sheet[key], value));
+        sheetChanged = Object.keys(patch).length > 0 || metaChanged;
+        if (sheetChanged) {
+          if (structureChanged) {
+            this.undos = [];
+            this.redos = [];
+          }
+          const updated = { ...sheet, ...fastMeta, cells: sheet.cells };
+          this.sheets.set(pollSheetId, updated);
+          if (updated.color !== undefined) tab.color = updated.color;
         }
-        // Pending value writes hold the existing cells map. Reuse it while giving the
-        // view a new snapshot so it can compare row/column geometry with the previous one.
-        const updated = { ...metadata, cells: sheet.cells };
-        this.sheets.set(pollSheetId, updated);
-        tab.color = updated.color;
-        this.onRemoteUpdate(pollSheetId, patch, updated, this._statusPayload());
+      } else {
+        sheetChanged = Object.keys(patch).length > 0 || Object.entries(metadata).some(([key, value]) => !sameGridValue(sheet[key], value));
+        if (sheetChanged) {
+          if (structureChanged) {
+            this.undos = [];
+            this.redos = [];
+          }
+          // Pending value writes hold the existing cells map. Reuse it while giving the
+          // view a new snapshot so it can compare row/column geometry with the previous one.
+          const updated = { ...metadata, cells: sheet.cells };
+          this.sheets.set(pollSheetId, updated);
+          tab.color = updated.color;
+        }
+      }
+
+      this._pollTick += 1;
+      let tabsChanged = false;
+      const shouldCheckTabs = forceTabCheck || (this.tabPollEvery > 0 && this._pollTick % this.tabPollEvery === 0);
+      if (shouldCheckTabs && typeof this.api.gsheetOpen === 'function') {
+        try {
+          const fresh = await this.api.gsheetOpen(this.url);
+          if (
+            !this.closed &&
+            !this.structureBusy &&
+            structureVersion === this.structureVersion &&
+            pollSheetId === this.activeSheetId &&
+            Array.isArray(fresh?.sheets) &&
+            fresh.sheets.length > 0 &&
+            fresh.sheets.some(s => s.id === pollSheetId)
+          ) {
+            const nextTabs = fresh.sheets.map(s => ({ id: String(s.id), name: String(s.name || ''), color: String(s.color || '') }));
+            if (!sameGridValue(this.meta.sheets, nextTabs)) {
+              this.meta = { ...this.meta, sheets: nextTabs };
+              tabsChanged = true;
+              const validIds = new Set(nextTabs.map(s => s.id));
+              for (const cachedId of this.sheets.keys()) {
+                if (!validIds.has(cachedId)) this.sheets.delete(cachedId);
+              }
+            }
+          }
+        } catch (_) {
+          // Keep active-sheet sync intact if full tab metadata refresh fails transiently.
+        }
+      }
+
+      if (sheetChanged || tabsChanged) {
+        const updated = this.sheets.get(pollSheetId);
+        this.onRemoteUpdate(
+          pollSheetId,
+          sheetChanged ? patch : null,
+          sheetChanged ? updated : null,
+          this._statusPayload(),
+          tabsChanged ? this.meta.sheets.map(s => ({ ...s })) : null,
+        );
       }
       if (!this._pendingCount()) {
         this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
       }
-      return changed;
+      return { changed: sheetChanged || tabsChanged, deferred: false, failed: false };
     } catch (err) {
       if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId) {
         this._emitSync({
@@ -463,7 +710,7 @@ export class GoogleSheetClient {
           error: String(err?.message || err),
         });
       }
-      return false;
+      return { changed: false, deferred: false, failed: true };
     } finally {
       this.polling = false;
     }
@@ -511,10 +758,19 @@ export class GoogleSheetClient {
     return this._updateGrid(id, sheet => layoutPlan(sheet, options));
   }
 
-  async _updateGrid(id, plan, { structural = false, replay = false } = {}) {
+  note(id, change) {
+    return this._updateGrid(id, sheet => notePlan(sheet, change));
+  }
+
+  comment(id, op) {
+    return this._updateGrid(id, sheet => commentPlan(sheet, op), { undoable: false });
+  }
+
+  async _updateGrid(id, plan, { structural = false, replay = false, undoable = true } = {}) {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi thao tác.');
     if (this.structureBusy) throw Error('Google Sheet đang được cập nhật.');
     if (this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác.');
+    this.notifyActivity();
     const tab = this._sheetMeta(id);
     const bookId = this.meta.spreadsheetId;
     this.structureBusy = true;
@@ -537,7 +793,7 @@ export class GoogleSheetClient {
         this.sheets.clear();
         this.cellWriteEpoch.clear();
       }
-      if (!replay) {
+      if (!replay && undoable) {
         this.redos = [];
         if (inverse) {
           this.undos.push({ sheetId: id, grid: true, before: inverse, after: operations });
@@ -569,6 +825,7 @@ export class GoogleSheetClient {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi thao tác sheet.');
     if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
     if (this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác sheet.');
+    this.notifyActivity();
     const tab = this._sheetMeta(id);
     const oldTabs = this.meta.sheets.map(s => ({ ...s }));
     const oldIndex = oldTabs.findIndex(s => s.id === id);

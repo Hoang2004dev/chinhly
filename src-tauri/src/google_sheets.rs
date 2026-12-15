@@ -8,20 +8,36 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
+const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
+const COMMENT_POST_FIELDS: &str = "postId,content,createTime,updateTime,deleted,commentAction,author(displayName,me,anonymous)";
 
 fn sheet_read_fields() -> String {
     format!(
         "properties(defaultFormat({STYLE_FIELDS},borders),spreadsheetTheme(primaryFontFamily,themeColors(colorType,color))),\
-         sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,\
+         comments(commentId,anchorId,status,plainTextQuote,headPost({COMMENT_POST_FIELDS}),replies({COMMENT_POST_FIELDS})),\
+         sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),commentAnchors(anchorId,range),merges,\
          protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),\
          data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),\
-         rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,\
+         rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,note,\
          effectiveFormat({STYLE_FIELDS},borders),userEnteredFormat({STYLE_FIELDS})))))"
     )
+}
+
+fn fast_poll_fields() -> &'static str {
+    "properties(spreadsheetTheme(themeColors(colorType,color))),\
+     sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,\
+     data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue,note))))"
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +143,7 @@ fn sheet_action_request(
 pub struct GoogleSheetsApi {
     auth: Arc<GoogleAuthManager>,
     http: reqwest::Client,
+    drive_unavailable: AtomicBool,
 }
 
 impl GoogleSheetsApi {
@@ -135,7 +152,15 @@ impl GoogleSheetsApi {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("Không khởi tạo được Google Sheets HTTP client");
-        Self { auth, http }
+        Self {
+            auth,
+            http,
+            drive_unavailable: AtomicBool::new(false),
+        }
+    }
+
+    pub fn reset_drive_probe(&self) {
+        self.drive_unavailable.store(false, Ordering::Relaxed);
     }
 
     async fn send_authed<F>(&self, build_req: F) -> Result<Value, String>
@@ -280,12 +305,42 @@ impl GoogleSheetsApi {
         }
         let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
         let body = json!({"requests": requests});
-        self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&body))
+        let body = self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&body))
             .await
             .map_err(|e| if e.starts_with("NETWORK:") {
                 format!("OUTCOME_UNKNOWN: Hãy tải lại Google Sheet để kiểm tra thao tác đã được áp dụng hay chưa. ({e})")
             } else { e })?;
+        if body.get("commentUpdateState").and_then(Value::as_str) == Some("ALL_FAILED_UNKNOWN_REASON") {
+            return Err("Không thể cập nhật bình luận trên Google Sheet. Hãy tải lại và kiểm tra quyền bình luận.".into());
+        }
         Ok(())
+    }
+
+    async fn fetch_sheet_with_fields(
+        &self,
+        spreadsheet_id: &str,
+        sheet_id: &str,
+        sheet_title: &str,
+        fields: &str,
+        include_comments: bool,
+    ) -> Result<GSheetData, String> {
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        {
+            let mut pairs = endpoint.query_pairs_mut();
+            pairs
+                .append_pair("ranges", &quote_sheet_title(sheet_title))
+                .append_pair("includeGridData", "true");
+            if include_comments {
+                pairs.append_pair("commentsViewMode", "COMMENTS_VIEW_MODE_INCLUDED");
+            }
+            pairs.append_pair("fields", fields);
+        }
+        let endpoint_str = endpoint.to_string();
+        let body = self
+            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .await?;
+        map_grid_sheet(&body, sheet_id)
     }
 
     pub async fn read_sheet(
@@ -294,18 +349,83 @@ impl GoogleSheetsApi {
         sheet_id: &str,
         sheet_title: &str,
     ) -> Result<GSheetData, String> {
-        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+        self.fetch_sheet_with_fields(
+            spreadsheet_id,
+            sheet_id,
+            sheet_title,
+            &sheet_read_fields(),
+            true,
+        )
+        .await
+    }
+
+    pub async fn fast_poll_sheet(
+        &self,
+        spreadsheet_id: &str,
+        sheet_id: &str,
+        sheet_title: &str,
+    ) -> Result<GSheetData, String> {
+        self.fetch_sheet_with_fields(
+            spreadsheet_id,
+            sheet_id,
+            sheet_title,
+            fast_poll_fields(),
+            false,
+        )
+        .await
+    }
+
+    pub async fn check_revision(&self, spreadsheet_id: &str) -> Result<Option<String>, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        if self.drive_unavailable.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let mut endpoint = url::Url::parse(&format!("{DRIVE_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
         endpoint
             .query_pairs_mut()
-            .append_pair("ranges", &quote_sheet_title(sheet_title))
-            .append_pair("includeGridData", "true")
-            .append_pair("fields", &sheet_read_fields());
+            .append_pair("fields", "version,modifiedTime,headRevisionId")
+            .append_pair("supportsAllDrives", "true");
         let endpoint_str = endpoint.to_string();
-        let body = self
+        match self
             .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
-            .await?;
-        map_grid_sheet(&body, sheet_id)
+            .await
+        {
+            Ok(body) => {
+                let version = body
+                    .get("version")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(ToOwned::to_owned))
+                    })
+                    .unwrap_or_default();
+                let modified = body
+                    .get("modifiedTime")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let head_rev = body
+                    .get("headRevisionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if version.is_empty() && modified.is_empty() && head_rev.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(format!("{version}|{modified}|{head_rev}")))
+                }
+            }
+            Err(err)
+                if err.starts_with("PERMISSION:")
+                    || err.starts_with("AUTH:")
+                    || err.starts_with("Không tìm thấy Google Sheet") =>
+            {
+                self.drive_unavailable.store(true, Ordering::Relaxed);
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn poll_sheet(
@@ -479,6 +599,37 @@ mod sheet_action_tests {
             "sheets.data.columnMetadata.pixelSize", "sheets.data.rowMetadata.pixelSize", "sheets.data.rowData.values.userEnteredValue"] {
             assert!(leaves.iter().any(|leaf| leaf == field));
         }
+
+        let fast_mask = fast_poll_fields();
+        let mut fast_path = Vec::new();
+        let mut fast_leaves = Vec::new();
+        let mut fast_start = 0;
+        for (i, ch) in fast_mask.char_indices() {
+            if !matches!(ch, '(' | ')' | ',') { continue; }
+            let name = &fast_mask[fast_start..i];
+            if ch == '(' {
+                assert!(!name.is_empty());
+                fast_path.push(name);
+            } else {
+                if !name.is_empty() {
+                    fast_leaves.push(format!("{}.{}", fast_path.join("."), name));
+                }
+                if ch == ')' { fast_path.pop().expect("unmatched closing parenthesis"); }
+            }
+            fast_start = i + 1;
+        }
+        assert!(fast_path.is_empty());
+        assert_eq!(fast_start, fast_mask.len());
+        for field in [
+            "properties.spreadsheetTheme.themeColors.color",
+            "sheets.merges",
+            "sheets.data.rowData.values.userEnteredValue",
+            "sheets.data.rowData.values.formattedValue",
+            "sheets.data.rowData.values.note",
+        ] {
+            assert!(fast_leaves.iter().any(|leaf| leaf == field));
+        }
+        assert!(!fast_leaves.iter().any(|leaf| leaf.contains("effectiveFormat") || leaf.contains("comments")));
     }
 
     #[test]

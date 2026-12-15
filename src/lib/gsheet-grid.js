@@ -159,3 +159,55 @@ export function mergePlan(sheet, range, mode) {
   }
   return { operations };
 }
+
+export function notePlan(sheet, { r, c, note } = {}) {
+  checkIndex(r, gridSize(sheet, 'rows'));
+  checkIndex(c, gridSize(sheet, 'cols'));
+  const raw = note == null ? '' : String(note);
+  const next = raw.trim() ? raw : null;
+  const prev = sheet.cells[addr(r, c)]?.note ?? null;
+  if (prev === next) return { operations: [], inverse: null };
+  const range = { r1: r, r2: r, c1: c, c2: c };
+  return {
+    operations: [{ kind: 'note', range, note: next }],
+    inverse: [{ kind: 'note', range, note: prev }],
+  };
+}
+
+export function commentPlan(sheet, op = {}) {
+  const kind = op?.kind;
+  if (kind === 'insert') {
+    checkIndex(op.r, gridSize(sheet, 'rows'));
+    checkIndex(op.c, gridSize(sheet, 'cols'));
+    const content = String(op.content ?? '').trim();
+    if (!content) throw Error('Nội dung cmt không được để trống.');
+    return { operations: [{ kind: 'insertcomment', r: op.r, c: op.c, content: String(op.content) }], inverse: null };
+  }
+  if (kind === 'reply') {
+    const content = String(op.content ?? '').trim();
+    if (!op.commentId || !content) throw Error('Thiếu mã bình luận hoặc nội dung trả lời.');
+    return { operations: [{ kind: 'addcommentreply', commentId: String(op.commentId), content: String(op.content) }], inverse: null };
+  }
+  if (kind === 'resolve' || kind === 'reopen') {
+    if (!op.commentId) throw Error('Thiếu mã bình luận.');
+    const content = String(op.content ?? '').trim() ? String(op.content) : null;
+    return {
+      operations: [{ kind: 'addcommentreply', commentId: String(op.commentId), action: kind === 'resolve' ? 'RESOLVE' : 'REOPEN', ...(content ? { content } : {}) }],
+      inverse: null,
+    };
+  }
+  if (kind === 'update') {
+    const content = String(op.content ?? '').trim();
+    if (!op.commentId || !op.postId || !content) throw Error('Thiếu thông tin sửa bình luận.');
+    return { operations: [{ kind: 'updatecommentpost', commentId: String(op.commentId), postId: String(op.postId), content: String(op.content) }], inverse: null };
+  }
+  if (kind === 'delete') {
+    if (!op.commentId) throw Error('Thiếu mã bình luận cần xóa.');
+    return { operations: [{ kind: 'deletecomment', commentId: String(op.commentId) }], inverse: null };
+  }
+  if (kind === 'deleteReply') {
+    if (!op.commentId || !op.postId) throw Error('Thiếu mã bình luận hoặc phản hồi cần xóa.');
+    return { operations: [{ kind: 'deletecommentreply', commentId: String(op.commentId), postId: String(op.postId) }], inverse: null };
+  }
+  throw Error('Thao tác bình luận không hợp lệ.');
+}

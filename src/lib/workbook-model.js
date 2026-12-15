@@ -105,7 +105,49 @@ export class WorkbookModel {
   async load(s) {
     if (s.base)return s.base;
     const {root}=s.rowXml?parseXml(s.rowXml):await this.xml(s.source);
-    s.base=this.readBase(root);return s.base;
+    const base=this.readBase(root);
+    await this.loadNotes(s,base);
+    s.base=base;return base;
+  }
+  async loadNotes(s,base) {
+    const relPath=relFile(s.path);
+    const relRaw=s.noteParts?.get(relPath);
+    let relDoc=relRaw?parseXml(relRaw):null;
+    if(!relDoc&&this.zip.file(relPath))relDoc=await this.xml(relPath);
+    if(!relDoc)return;
+    const commentType=t=>t.endsWith('/comments');
+    const threadType=t=>t.endsWith('/threadedComment');
+    const attach=(address,body)=>{
+      if(!address||!String(body||'').trim())return;
+      const [r,c]=pos(address);
+      if(r<1||c<1||r>MAX_ROWS||c>MAX_COLS)return;
+      base.maxRow=Math.min(MAX_ROWS,Math.max(base.maxRow,r));
+      base.maxCol=Math.min(MAX_COLS,Math.max(base.maxCol,c));
+      const existing=base.cells[address]||{text:'',raw:'',formula:false,styleIndex:0};
+      existing.note=existing.note?existing.note+'\n'+body:body;
+      base.cells[address]=existing;
+    };
+    for(const link of kids(relDoc.root,'Relationship')){
+      if(link.attrs.TargetMode==='External')continue;
+      const type=link.attrs.Type||'';
+      if(!commentType(type)&&!threadType(type))continue;
+      const target=resolvePart(s.path,link.attrs.Target);
+      const partRaw=s.noteParts?.get(target);
+      let doc=partRaw?parseXml(partRaw):null;
+      if(!doc&&this.zip.file(target))doc=await this.xml(target);
+      if(!doc)continue;
+      if(commentType(type)){
+        for(const item of kids(one(doc.root,'commentList'),'comment')){
+          const body=decodeOffice(rich(one(item,'text')));
+          attach(item.attrs.ref,body);
+        }
+      }else{
+        for(const item of kids(doc.root,'threadedComment')){
+          const body=decodeOffice(text(one(item,'text')));
+          attach(item.attrs.ref,body);
+        }
+      }
+    }
   }
   readBase(root) {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
@@ -152,7 +194,7 @@ export class WorkbookModel {
     const orig=s.base.cells[a], patch=s.edits.get(a), style=this.styles.display(orig?.styleIndex??0);
     const content=patch?.value;
     return {text:content?.value??orig?.text??'',raw:content?.value??orig?.raw??'',formula:content?.formula??orig?.formula??false,
-      style:patch?.format?{...style,...patch.format}:style};
+      style:patch?.format?{...style,...patch.format}:style,...(orig?.note?{note:orig.note}:{})};
   }
   async sheet(id) {
     const s=this.get(id),b=await this.load(s),cells=Object.create(null);

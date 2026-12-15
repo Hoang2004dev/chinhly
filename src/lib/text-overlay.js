@@ -114,14 +114,32 @@ export function normalizePositions(value){
   }
   return out;
 }
+export function overlayColumns(model,settings){
+  if(!model?.maxCol)return [];
+  const prefs=normalizeOverlay(settings), col=overlayColumn(model,prefs.column);
+  if(col===-1)return Array.from({length:Math.min(8,model.maxCol)},(_,i)=>i+1);
+  if(col===-2)return prefs.columns.filter(c=>c>=1&&c<=model.maxCol);
+  return col>=1&&col<=model.maxCol?[col]:[];
+}
+export function overlayHighlightBoxes(row,cols,merges,maxRow,maxCol){
+  if(!Number.isInteger(row)||row<1||row>maxRow||!Array.isArray(cols)||!cols.length)return [];
+  const seen=new Set(), boxes=[];
+  for(const rawCol of cols){
+    const col=Math.trunc(Number(rawCol));
+    if(!Number.isInteger(col)||col<1||col>maxCol)continue;
+    const m=merges?.find(item=>item.r1<=row&&row<=item.r2&&item.c1<=col&&col<=item.c2);
+    const b=m?{r1:m.r1,c1:m.c1,r2:Math.min(maxRow,m.r2),c2:Math.min(maxCol,m.c2)}:{r1:row,c1:col,r2:row,c2:col};
+    const key=`${b.r1}:${b.c1}:${b.r2}:${b.c2}`;
+    if(seen.has(key))continue;
+    seen.add(key);
+    boxes.push({key,...b});
+  }
+  return boxes;
+}
 export function overlayCells(snapshot,pageInfo,settings){
   const prefs=normalizeOverlay(settings), root=overlayTarget(snapshot,pageInfo,prefs);
   if(!root.ready)return [];
-  const cols=root.col===-1
-    ?Array.from({length:Math.min(8,snapshot.model.maxCol)},(_,i)=>i+1)
-    :root.col===-2
-      ?prefs.columns.filter(c=>c>=1&&c<=snapshot.model.maxCol)
-      :[root.col];
+  const cols=overlayColumns(snapshot.model,prefs);
   return cols.map((col,i)=>{
     const target=overlayTarget(snapshot,pageInfo,{...prefs,column:col});
     const point=prefs.positions[col]||{x:prefs.x,y:Math.min(95,prefs.y+(cols.length>1?i*7:0))};

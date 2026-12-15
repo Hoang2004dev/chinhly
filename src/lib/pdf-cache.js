@@ -12,9 +12,11 @@ export function renderPlan(pages,first,last,direction=1,ahead=10,behind=4){
   return result;
 }
 export class RenderCache{
-  constructor(render,{limit=96*1024*1024,workers=2}={}){
-    this.render=render;this.limit=limit;this.workers=workers;this.cache=new Map();this.jobs=new Map();this.wanted=new Map();this.pinned=new Set();this.running=0;this.bytes=0;this.queued=false;
+  constructor(render,{limit=96*1024*1024,workers=2,dispose=null}={}){
+    this.render=render;this.limit=limit;this.workers=workers;this.dispose=dispose;this.cache=new Map();this.jobs=new Map();this.wanted=new Map();this.pinned=new Set();this.running=0;this.bytes=0;this.queued=false;
   }
+  release(value){if(value!==undefined&&value!==null)try{this.dispose?.(value);}catch{}}
+  owns(value){for(const e of this.cache.values())if(e.value===value)return true;return false;}
   get(key){const e=this.cache.get(key);if(!e)return null;this.cache.delete(key);this.cache.set(key,e);return e.value;}
   request(key,args,priority=0){
     const cached=this.get(key);if(cached)return Promise.resolve(cached);
@@ -38,7 +40,7 @@ export class RenderCache{
   }
   cancel(job){job.controller.abort();if(this.jobs.get(job.key)===job)this.jobs.delete(job.key);job.reject(new DOMException('Render cancelled','AbortError'));}
   trim(){
-    for(const [key,e] of this.cache){if(this.bytes<=this.limit)break;if(this.pinned.has(key))continue;this.cache.delete(key);this.bytes-=e.size;}
+    for(const [key,e] of this.cache){if(this.bytes<=this.limit)break;if(this.pinned.has(key))continue;this.cache.delete(key);this.bytes-=e.size;this.release(e.value);}
   }
   schedule(){if(this.queued)return;this.queued=true;queueMicrotask(()=>{this.queued=false;this.pump();});}
   pump(){
@@ -46,12 +48,13 @@ export class RenderCache{
       const job=[...this.jobs.values()].filter(j=>!j.started).sort((a,b)=>a.priority-b.priority)[0];if(!job)return;
       job.started=true;this.running++;
       Promise.resolve().then(()=>this.render(job.args,job.controller.signal)).then(value=>{
-        if(job.controller.signal.aborted)return;
+        if(job.controller.signal.aborted){this.release(value);return;}
         const size=value.width*value.height*4;
-        if(size<=this.limit){const old=this.cache.get(job.key);if(old)this.bytes-=old.size;this.cache.set(job.key,{value,size});this.bytes+=size;this.trim();}
+        if(size<=this.limit){const old=this.cache.get(job.key);if(old){this.bytes-=old.size;if(old.value!==value)this.release(old.value);}this.cache.set(job.key,{value,size});this.bytes+=size;this.trim();}
+        else{this.release(value);}
         job.resolve(value);
       },e=>job.reject(e)).finally(()=>{if(this.jobs.get(job.key)===job)this.jobs.delete(job.key);this.running--;this.schedule();});
     }
   }
-  clear(){for(const j of this.jobs.values())this.cancel(j);this.cache.clear();this.bytes=0;this.wanted.clear();this.pinned.clear();}
+  clear(){const old=[...this.cache.values()];for(const j of this.jobs.values())this.cancel(j);this.cache.clear();this.bytes=0;this.wanted.clear();this.pinned.clear();for(const e of old)this.release(e.value);}
 }

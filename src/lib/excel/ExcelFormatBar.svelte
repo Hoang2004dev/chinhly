@@ -13,6 +13,10 @@
   export let canUnmerge = false;
   export let canUndo = false;
   export let canRedo = false;
+  export let selectedHasNote = false;
+  export let noteCount = 0;
+  export let openNoteCount = 0;
+  export let canOpenNotes = false;
   export let axisMenuKind = '';
   export let scale = 1;
   export let zoomPresets = [25, 50, 75, 90, 100, 125, 200, 500];
@@ -26,6 +30,10 @@
   export let onundo = () => {};
   export let onredo = () => {};
   export let onaxismenu = () => {};
+  export let oncomment = () => {};
+  export let oncommentlist = () => {};
+  export let canCheckCatalog = false;
+  export let oncheckcatalog = () => {};
   export let onzoompercent = () => {};
   export let onfocusgrid = () => {};
 
@@ -400,6 +408,48 @@
     on:click={(e) => onaxismenu('col', e)}
   >Cột ▾</button>
 
+  <div class="group icon-group">
+    <button
+      type="button"
+      class="cmt-btn"
+      class:pressed={selectedHasNote}
+      title={selectedHasNote ? 'Xem/sửa cmt ở ô đang chọn (Shift+F2)' : 'Thêm cmt ở ô đang chọn (Shift+F2)'}
+      aria-label="Cmt ô đang chọn"
+      disabled={!canOpenNotes}
+      on:click={oncomment}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6l-3.5 3V3.5z" />
+      </svg>
+      <span>Cmt</span>
+    </button>
+    <button
+      type="button"
+      class="cmt-count-btn"
+      class:has-notes={openNoteCount > 0}
+      class:all-resolved={noteCount > 0 && openNoteCount === 0}
+      title={openNoteCount > 0 ? 'Xem danh sách cmt (' + openNoteCount + ' ô chưa Resolve)' : noteCount > 0 ? 'Tất cả cmt đã Resolve (' + noteCount + ')' : 'Xem danh sách tất cả cmt trong sheet'}
+      aria-label="Danh sách cmt"
+      disabled={!canOpenNotes}
+      on:click={oncommentlist}
+    >{openNoteCount > 0 ? openNoteCount + ' cmt' : noteCount > 0 ? noteCount + ' cmt ✓' : '0 cmt'}</button>
+  </div>
+
+  <button
+    type="button"
+    class="audit-btn"
+    title="Kiểm tra lỗi mục lục"
+    aria-label="Kiểm tra lỗi mục lục"
+    disabled={!canCheckCatalog}
+    on:click={oncheckcatalog}
+  >
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M9.5 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V8" />
+      <path d="M6.5 8.5 8.5 10.5 14 4.5" />
+    </svg>
+    <span>Kiểm tra</span>
+  </button>
+
   <ZoomCombo
     percent={Math.round(scale * 100)}
     presets={zoomPresets}
@@ -552,6 +602,36 @@
 
   .wrap-menu button[aria-checked='true'] {
     background: #e6f0f7;
+    font-weight: 600;
+  }
+
+  .cmt-btn,
+  .audit-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+
+  .cmt-count-btn {
+    padding: 0 7px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: #465d71;
+  }
+
+  .cmt-count-btn.has-notes {
+    color: #9a3412;
+    background: #fff7ed;
+    border-color: #fdba74;
+    font-weight: 600;
+  }
+
+  .cmt-count-btn.all-resolved {
+    color: #166534;
+    background: #f0fdf4;
+    border-color: #86efac;
     font-weight: 600;
   }
 

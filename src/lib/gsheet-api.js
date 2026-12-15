@@ -21,6 +21,14 @@ export async function gsheetPollSheet(spreadsheetId, sheetTitle) {
   return invoke('gsheet_poll_sheet', { spreadsheetId, sheetTitle });
 }
 
+export async function gsheetFastPoll(spreadsheetId, sheetId, sheetTitle) {
+  return invoke('gsheet_fast_poll', { spreadsheetId, sheetId, sheetTitle });
+}
+
+export async function gsheetCheckRevision(spreadsheetId) {
+  return invoke('gsheet_check_revision', { spreadsheetId });
+}
+
 export async function gsheetUpdateCells(spreadsheetId, sheetTitle, changes) {
   return invoke('gsheet_update_cells', { spreadsheetId, sheetTitle, changes });
 }

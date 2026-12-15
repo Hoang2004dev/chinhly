@@ -56,6 +56,7 @@
       auth = await googleSaveServiceAccountConfig(configText);
       clearConfigInput();
       notice = 'Đã lưu cấu hình tài khoản dịch vụ.';
+      onstatus(notice);
       await tick();
       urlInput?.focus();
     } catch (e) {

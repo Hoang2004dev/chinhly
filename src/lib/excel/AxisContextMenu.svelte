@@ -8,7 +8,11 @@
   export let rowError = '';
   export let status = '';
   export let working = false;
+  export let cellTarget = null;
   export let onaction = () => {};
+  export let oncomment = () => {};
+  export let onresolvecomment = () => {};
+  export let ondeletecomment = () => {};
 
   $: isCol = axisMenu?.kind === 'col';
   $: axisReason = isCol ? colReason : rowReason;
@@ -23,7 +27,9 @@
     style:top={axisMenu.y + 'px'}
   >
     <div class="row-menu-head">
-      {#if isCol}
+      {#if cellTarget}
+        Ô {cellTarget.address}
+      {:else if isCol}
         {colReason
           ? 'Thao tác cột'
           : region.c1 === region.c2
@@ -37,6 +43,47 @@
             : 'Các hàng ' + region.r1 + '–' + region.r2}
       {/if}
     </div>
+    {#if cellTarget}
+      <button
+        type="button"
+        role="menuitem"
+        disabled={working || (!cellTarget.canEdit && !cellTarget.hasAny)}
+        on:click={() => oncomment(cellTarget)}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6l-3.5 3V3.5z" />
+        </svg>
+        <span>{cellTarget.hasAny ? 'Xem / trả lời cmt ô ' + cellTarget.address : 'Thêm cmt ô ' + cellTarget.address}</span>
+      </button>
+      {#if cellTarget.singleOpenThreadId && cellTarget.canEdit}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={working}
+          on:click={() => onresolvecomment(cellTarget.singleOpenThreadId, true)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3.5,8.5 6.5,11.5 12.5,4.5" />
+          </svg>
+          <span>Resolve cmt ô {cellTarget.address}</span>
+        </button>
+      {/if}
+      {#if (cellTarget.singleOwnThreadId || cellTarget.legacyOnly) && cellTarget.canEdit}
+        <button
+          type="button"
+          class="danger"
+          role="menuitem"
+          disabled={working}
+          on:click={() => ondeletecomment(cellTarget)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M5 4.5l.6 8.5h4.8l.6-8.5" />
+          </svg>
+          <span>Xóa cmt ô {cellTarget.address}</span>
+        </button>
+      {/if}
+      <hr />
+    {/if}
     <button
       type="button"
       role="menuitem"

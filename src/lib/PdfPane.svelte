@@ -11,8 +11,13 @@
   import ZoomCombo from './ui/ZoomCombo.svelte';
   import ColumnPicker from './pdf/ColumnPicker.svelte';
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
+  import { resolvePdfEntryStatus } from './pdf/pdf-folder.js';
   import { shouldAlignRight } from './ui/popover.js';
   import { defaultKeys } from './keys.js';
+  import {
+    LOUPE_WIDTH, LOUPE_HEIGHT, LOUPE_ZOOMS,
+    stepLoupeZoom, findPaperHit, computeLoupeBox, computeTileSpec, tileCovers, drawCanvasRegion
+  } from './pdf/pdf-loupe.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
@@ -22,9 +27,10 @@
   export let onpresets=()=>{};
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
-  export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
-  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{};
+  export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='', autoMatchSheet=true, hasExcel=false, sheets=[], isLiveSheet=false;
+  export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, ontoggleautomatch=()=>{}, ontoggledone=()=>{};
   let fileTabs;
+  $: openPdfStatus=title?resolvePdfEntryStatus({name:title},sheets):{sheetDone:false,matchedSheet:null};
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
@@ -50,11 +56,20 @@
   $: onpage({page:currentPage,total:pdf?.numPages||0});
   $: surfaceHeight=overlaySurfaceHeight(layout,viewHeight,overlayOn);
 
-  let host, viewWidth=600, viewHeight=600, top=0;
-  let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
-  let rotation=0, zoom='fit', loading=false, issue='', pageInput='1', pageTyping=false;
+  let host, stageEl, viewWidth=600, viewHeight=600, top=0;
+  let pdf=null, docTask=null, docAbort=null, docWorker=null, title='', first={width:595,height:842}, measured=new Map();
+  let rotation=0, zoom='fit', loading=false, renderingPaused=false, issue='', pageInput='1', pageTyping=false;
   let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='';
-  const cache=new RenderCache(renderPage);
+  let loupeOn=false, loupePeek=false, loupeZoom=3, loupePos=null, loupeCanvas=null;
+  let loupeTimer=0, loupeSerial=0, loupeRenderTask=null, loupeTile=null, lastPointer=null;
+  const paperNodes=new Map();
+  $: loupeActive=(loupeOn||loupePeek)&&!!pdf&&!editTarget&&!overlayBusy;
+  $: if(!loupeActive)clearLoupeState();
+  function disposeCanvas(canvas){
+    if(!canvas||canvas.isConnected)return;
+    canvas.width=0;canvas.height=0;
+  }
+  const cache=new RenderCache(renderPage,{limit:48*1024*1024,dispose:disposeCanvas});
   const pendingSizes=new Map();
   $: layout=layoutPages(pdf?.numPages||0, measured, first, viewWidth||600, zoom, rotation);
   $: currentPage=layout.pages.length ? pageAt(layout.pages,top+(overlayOn?12:Math.min(24,viewHeight/3)))+1 : 0;
@@ -71,13 +86,19 @@
     const pinned=target&&pages[target.page-1];
     return pinned&&!shown.some(p=>p.n===pinned.n)?[...shown,pinned].sort((a,b)=>a.n-b.n):shown;
   }
-  $: if(paneActive)planPages(pdf,layout.pages,top,viewHeight,rotation,direction);
-  function planPages(doc,pages,y,h,angle,dir){
-    if(!doc||!pages.length)return;
+  $: if(paneActive)planPages(pdf,layout.pages,top,viewHeight,rotation,direction,editTarget,renderingPaused);
+  function planPages(doc,pages,y,h,angle,dir,target,paused=false){
+    if(!doc||!pages.length||paused)return;
     const start=pageAt(pages,y),end=pageAt(pages,y+h);
-    const candidates=renderPlan(pages,start,end,dir,10,4);
+    const candidates=renderPlan(pages,start,end,dir,4,2);
     // The adjacent DOM nodes must remain requested even when direction changes.
     const pinned=pages.slice(Math.max(0,start-1),end+2).map(p=>pageKey(p,angle));
+    const targetPage=target&&pages[target.page-1];
+    if(targetPage){
+      const targetKey=pageKey(targetPage,angle);
+      if(!pinned.includes(targetKey))pinned.push(targetKey);
+      if(!candidates.some(p=>p.n===targetPage.n))candidates.push(targetPage);
+    }
     const pinnedSet=new Set(pinned),plan=[];let estimated=0;
     for(const p of candidates){
       const key=pageKey(p,angle),d=Math.min(window.devicePixelRatio||1,1.5,4096/Math.max(p.width,p.height),Math.sqrt(3_500_000/(p.width*p.height)));
@@ -88,13 +109,131 @@
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
   }
-  function onScroll(){const next=host.scrollTop;if(next!==lastTop)direction=next>lastTop?1:-1;lastTop=next;top=next;}
+  function onScroll(){
+    const next=host.scrollTop;
+    if(next!==lastTop)direction=next>lastTop?1:-1;
+    lastTop=next;top=next;
+    if(loupeActive&&lastPointer)updateLoupeFromPoint(lastPointer.clientX,lastPointer.clientY);
+  }
+  function disposeLoupeTile(){
+    if(loupeTile?.canvas){loupeTile.canvas.width=0;loupeTile.canvas.height=0;}
+    loupeTile=null;
+  }
+  function cancelLoupeRender(){
+    clearTimeout(loupeTimer);loupeTimer=0;loupeSerial++;
+    try{loupeRenderTask?.cancel();}catch{}
+    loupeRenderTask=null;
+  }
+  function clearLoupeState(){
+    cancelLoupeRender();
+    disposeLoupeTile();
+    loupePos=null;
+  }
+  function toggleLoupe(){
+    if(!pdf||overlayBusy)return;
+    loupeOn=!loupeOn;
+    if(!loupeOn){loupePeek=false;clearLoupeState();}
+    else if(lastPointer)updateLoupeFromPoint(lastPointer.clientX,lastPointer.clientY);
+  }
+  function setLoupeZoomLevel(nextZoom){
+    loupeZoom=nextZoom;
+    disposeLoupeTile();
+    if(loupePos)paintLoupe();
+  }
+  function updateLoupeFromPoint(clientX,clientY){
+    lastPointer={clientX,clientY};
+    if(!loupeActive||!host||!stageEl){loupePos=null;return;}
+    const hit=findPaperHit(layout.pages,layout.width,host.scrollLeft,host.scrollTop,clientX,clientY,host.getBoundingClientRect(),stageEl.getBoundingClientRect());
+    if(!hit){loupePos=null;return;}
+    const box=computeLoupeBox(hit.stageX,hit.stageY,stageEl.clientWidth,stageEl.clientHeight);
+    loupePos={...hit,...box};
+    tick().then(()=>{if(loupePos)paintLoupe();});
+  }
+  function paintLoupe(){
+    const pos=loupePos, canvas=loupeCanvas, doc=pdf;
+    if(!pos||!canvas||!doc||!loupeActive)return;
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    const outW=Math.round(LOUPE_WIDTH*dpr), outH=Math.round(LOUPE_HEIGHT*dpr);
+    if(canvas.width!==outW)canvas.width=outW;
+    if(canvas.height!==outH)canvas.height=outH;
+    const ctx=canvas.getContext('2d');
+    if(!ctx)return;
+    if(tileCovers(loupeTile,pos.page.n,rotation,pos.page.width,loupeZoom,dpr,pos.nx,pos.ny)){
+      drawCanvasRegion(ctx,loupeTile.canvas,loupeTile.fullW,loupeTile.fullH,loupeTile.tileLeft,loupeTile.tileTop,pos.nx,pos.ny,pos.page.width,pos.page.height,loupeZoom,outW,outH);
+      return;
+    }
+    const previewCanvas=paperNodes.get(pos.page.n)?.querySelector('canvas');
+    if(previewCanvas){
+      drawCanvasRegion(ctx,previewCanvas,previewCanvas.width,previewCanvas.height,0,0,pos.nx,pos.ny,pos.page.width,pos.page.height,loupeZoom,outW,outH);
+    }else{
+      ctx.fillStyle='#eef1f3';ctx.fillRect(0,0,outW,outH);
+    }
+    scheduleLoupeTile(doc,pos.page,pos.nx,pos.ny,loupeZoom,dpr);
+  }
+  function scheduleLoupeTile(doc,pageMeta,nx,ny,zoomFactor,dpr){
+    clearTimeout(loupeTimer);
+    const token=++loupeSerial;
+    loupeTimer=setTimeout(async()=>{
+      loupeTimer=0;
+      if(!loupeActive||pdf!==doc||token!==loupeSerial)return;
+      try{loupeRenderTask?.cancel();}catch{}
+      let pageObj, tileCanvas;
+      try{
+        pageObj=await doc.getPage(pageMeta.n);
+        if(!loupeActive||pdf!==doc||token!==loupeSerial)return;
+        const angle=(pageObj.rotate+rotation)%360;
+        const original=pageObj.getViewport({scale:1,rotation:angle});
+        const spec=computeTileSpec(pageMeta.width,pageMeta.height,original.width,original.height,nx,ny,zoomFactor,dpr);
+        tileCanvas=document.createElement('canvas');
+        tileCanvas.width=spec.tileW;
+        tileCanvas.height=spec.tileH;
+        const viewport=pageObj.getViewport({scale:spec.tileScale,rotation:angle,offsetX:-spec.tileLeft,offsetY:-spec.tileTop});
+        const task=pageObj.render({canvas:tileCanvas,viewport});
+        loupeRenderTask=task;
+        await task.promise;
+        if(loupeRenderTask===task)loupeRenderTask=null;
+        if(!loupeActive||pdf!==doc||token!==loupeSerial){tileCanvas.width=0;tileCanvas.height=0;return;}
+        disposeLoupeTile();
+        loupeTile={pageNum:pageMeta.n,rotation,pageCssW:pageMeta.width,zoomFactor,dpr,canvas:tileCanvas,...spec};
+        paintLoupe();
+      }catch(e){
+        if(tileCanvas){tileCanvas.width=0;tileCanvas.height=0;}
+        if(e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){/* fallback stays on preview canvas */}
+      }finally{
+        try{pageObj?.cleanup();}catch{}
+      }
+    },40);
+  }
+  function loupePointerDown(e){
+    if(e.button!==2||!pdf||editTarget||overlayBusy||e.target?.closest?.('.inline-editor,.cell-tools'))return;
+    e.preventDefault();
+    loupePeek=true;
+    host?.setPointerCapture?.(e.pointerId);
+    updateLoupeFromPoint(e.clientX,e.clientY);
+  }
+  function loupePointerUp(e){
+    if(!loupePeek)return;
+    loupePeek=false;
+    if(host?.hasPointerCapture?.(e.pointerId))host.releasePointerCapture(e.pointerId);
+    if(!loupeOn)clearLoupeState();
+  }
+  async function destroyTask(task,abort,worker){
+    try{abort?.();}catch{}
+    if(task){
+      await Promise.race([
+        task.destroy().catch(()=>{}),
+        new Promise(resolve=>setTimeout(resolve,800))
+      ]);
+    }
+    try{worker?.destroy();}catch{}
+  }
 
 
-  export async function load(file) {
+  export async function load(file, {initialPage=1}={}) {
     const token=++serial;
     loading=true; issue='';
-    let task, transport, rejectRange, alive=true;
+    let task, transport, worker, rejectRange, alive=true;
+    const abortTransport=()=>{alive=false;};
     const rangeFailure=new Promise((_, reject)=>rejectRange=reject);
     // Attach a rejection handler even if reading the first chunk fails first.
     rangeFailure.catch(()=>{});
@@ -102,38 +241,58 @@
       if (!file.size) throw new Error('PDF trống.');
       const chunk=1024*1024;
       const assets=new URL('./pdf-assets/', document.baseURI).href;
-      const options={isEvalSupported:false,cMapUrl:assets+'cmaps/',cMapPacked:true,wasmUrl:assets+'wasm/',standardFontDataUrl:assets+'standard_fonts/',iccUrl:assets+'iccs/'};
+      // Keep decoded scan images as CPU byte arrays instead of worker ImageBitmaps so WebView2's GPU process does not exhaust texture memory or draw black alpha:false surfaces.
+      const options={isEvalSupported:false,isOffscreenCanvasSupported:false,isImageDecoderSupported:false,cMapUrl:assets+'cmaps/',cMapPacked:true,wasmUrl:assets+'wasm/',standardFontDataUrl:assets+'standard_fonts/',iccUrl:assets+'iccs/'};
       const head=await readRange(file.id,0,Math.min(chunk,file.size));
+      if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
       transport=new pdfjs.PDFDataRangeTransport(file.size,head,true,file.name);
-      transport.abort=()=>{alive=false};
+      transport.abort=abortTransport;
       transport.requestDataRange=(begin,end)=>{
         (async()=>{
+          if(!alive||token!==serial)return;
           // PDF.js can collapse many chunk requests into one. The native bridge bounds each read.
           const blocks=[];
-          for(let start=begin;alive&&start<end;start+=4*1024*1024){
+          for(let start=begin;alive&&token===serial&&start<end;start+=4*1024*1024){
             blocks.push(await readRange(file.id,start,Math.min(end,start+4*1024*1024)));
           }
-          if(!alive)return;
+          if(!alive||token!==serial)return;
           let data=blocks[0];
           if(blocks.length>1){data=new Uint8Array(end-begin);let offset=0;for(const b of blocks){data.set(b,offset);offset+=b.length}}
           transport.onDataRange(begin,data);
-        })().catch(e=>{if(!alive)return;rejectRange(e);if(docTask===task){issue='Không đọc được PDF: '+String(e);onmessage(issue)}task?.destroy().catch(()=>{})});
+        })().catch(e=>{if(!alive)return;rejectRange(e);if(docTask===task){issue='Không đọc được PDF: '+String(e);onmessage(issue)}abortTransport();task?.destroy().catch(()=>{})});
       };
-      task=pdfjs.getDocument({...options,range:transport,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
+      worker=new pdfjs.PDFWorker();
+      task=pdfjs.getDocument({...options,worker,range:transport,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
       const next=await Promise.race([task.promise,rangeFailure]);
       const firstPage=await Promise.race([next.getPage(1),rangeFailure]);
       if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
       const v=firstPage.getViewport({scale:1});
-      const previous=docTask;cache.clear();lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
+      try{firstPage.cleanup();}catch{}
+      const previous=docTask, previousAbort=docAbort, previousWorker=docWorker;
+      renderingPaused=true;
+      clearLoupeState();
+      cache.clear();lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
+      await destroyTask(previous,previousAbort,previousWorker);
+      if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
       first={width:v.width,height:v.height};measured=new Map([[1,first]]);
-      title=file.name;pdf=next;docTask=task;rotation=0;zoom='fit';top=0;lastTop=0;direction=1;
-      await tick();host.scrollTop=0;host.scrollLeft=0;
-      if(previous)await previous.destroy().catch(()=>{});
-      onmessage('Đã mở '+file.name+' · '+next.numPages+' trang');
+      const targetPage=initialPage>1?Math.min(next.numPages,Math.max(1,Math.trunc(initialPage))):1;
+      const initialLayout=layoutPages(next.numPages,measured,first,viewWidth||600,'fit',0);
+      const initialTop=targetPage>1&&initialLayout.pages[targetPage-1]?Math.max(0,initialLayout.pages[targetPage-1].y-12):0;
+      title=file.name;pdf=next;docTask=task;docAbort=abortTransport;docWorker=worker;rotation=0;zoom='fit';top=initialTop;lastTop=initialTop;direction=1;
+      renderingPaused=false;
+      await tick();
+      if(host){
+        host.scrollTop=initialTop;
+        host.scrollLeft=0;
+        onScroll();
+      }
+      onmessage('Đã mở '+file.name+' · '+next.numPages+' trang'+(targetPage>1?' (tiếp tục trang '+targetPage+')':''));
     } catch(e) {
-      if(task!==docTask)await task?.destroy().catch(()=>{});
+      renderingPaused=false;
+      if(task&&task!==docTask)await destroyTask(task,abortTransport,worker);
+      else if(!task)try{worker?.destroy();}catch{}
       throw new Error(e?.name==='PasswordException'?'PDF có mật khẩu. Hãy mở bản đã giải mã.':String(e?.message||e));
-    } finally {if(token===serial)loading=false;}
+    } finally {renderingPaused=false;if(token===serial)loading=false;}
   }
 
   function noteSize(doc,n,size){
@@ -144,7 +303,7 @@
       sizeFrame=0;
       if(pdf!==doc){pendingSizes.clear();return}
       const y=host.scrollTop, index=pageAt(layout.pages,y+12), pos=layout.pages[index];
-      if(!pos)return;
+      if(!pos){pendingSizes.clear();return;}
       const x=(y-pos.y)/pos.height;
       measured=new Map([...measured,...pendingSizes]);pendingSizes.clear();
       await tick();
@@ -154,8 +313,10 @@
   }
 
   async function renderPage(a,signal){
-    const page=await a.doc.getPage(a.n);
-    if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
+    let page;
+    try{page=await a.doc.getPage(a.n);}
+    catch(e){if(signal.aborted)throw new DOMException('Render cancelled','AbortError');throw e;}
+    if(signal.aborted){try{page.cleanup();}catch{}throw new DOMException('Render cancelled','AbortError');}
     const raw=page.getViewport({scale:1});
     noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
     const angle=(page.rotate+a.rotation)%360;
@@ -164,28 +325,47 @@
     const height=width*original.height/original.width;
     const cssScale=width/original.width;
     // Bound rendering resolution (not PDF source quality); zoom still gives more detail.
-    const device=Math.min(window.devicePixelRatio||1,1.5,4096/Math.max(width,height),Math.sqrt(3_500_000/(width*height)));
+    const device=Math.min(window.devicePixelRatio||1,1.5,4096/Math.max(width,height),Math.sqrt(2_500_000/(width*height)));
     const v=page.getViewport({scale:Math.max(0.01,cssScale*device),rotation:angle});
     const canvas=document.createElement('canvas');canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height);
     canvas.style.cssText='width:100%;height:100%;display:block';
     const render=page.render({canvas,viewport:v});
     const cancel=()=>render.cancel();signal.addEventListener('abort',cancel,{once:true});
-    try{await render.promise;return canvas;}finally{signal.removeEventListener('abort',cancel);}
+    let ok=false;
+    try{
+      await render.promise;
+      if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
+      ok=true;
+      return canvas;
+    }finally{
+      signal.removeEventListener('abort',cancel);
+      if(!ok){canvas.width=0;canvas.height=0;}
+      try{page.cleanup();}catch{}
+    }
+  }
+  function clearNode(node,next=null){
+    const kids=[...node.children];
+    if(next)node.replaceChildren(next);else node.replaceChildren();
+    for(const el of kids){
+      if(el!==next&&el instanceof HTMLCanvasElement&&!cache.owns(el)){el.width=0;el.height=0;}
+    }
   }
   function paint(node,args){
-    let version=0,prevKey='',lastDoc=null;
+    let version=0,prevKey='',lastDoc=null,lastPage=0;
     async function apply(a){
       const key=pageKey(a,a.rotation);
+      if(lastPage!==a.n){if(lastPage&&paperNodes.get(lastPage)===node)paperNodes.delete(lastPage);lastPage=a.n;}
+      paperNodes.set(a.n,node);
       if(lastDoc===a.doc&&prevKey===key)return;
-      if(lastDoc!==a.doc)node.replaceChildren();
+      if(lastDoc!==a.doc)clearNode(node);
       prevKey=key;lastDoc=a.doc;const id=++version;
       if(!a.doc)return;
       const cached=cache.get(key);
-      if(cached){node.replaceChildren(cached);return;}
-      try{const canvas=await cache.request(key,a,0);if(id===version)node.replaceChildren(canvas);}
-      catch(e){if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){node.textContent='Trang '+a.n+' · '+String(e?.message||e);}}
+      if(cached){clearNode(node,cached);return;}
+      try{const canvas=await cache.request(key,a,0);if(id===version)clearNode(node,canvas);else if(!cache.owns(canvas))disposeCanvas(canvas);}
+      catch(e){if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){clearNode(node);node.textContent='Trang '+a.n+' · '+String(e?.message||e);}}
     }
-    apply(args);return {update:apply,destroy(){version++;node.replaceChildren();}};
+    apply(args);return {update:apply,destroy(){version++;if(lastPage&&paperNodes.get(lastPage)===node)paperNodes.delete(lastPage);clearNode(node);}};
   }
   function resize(node){
     const ro=new ResizeObserver(async()=>{
@@ -211,6 +391,7 @@
     host.scrollTop=Math.max(0,layout.pages[n-1].y-12);onScroll();
   }
   async function setView(nextZoom,nextRotation=rotation){
+    disposeLoupeTile();
     const i=pageAt(layout.pages,(host?.scrollTop||0)+12), old=layout.pages[i];
     const fraction=old?(host.scrollTop-old.y)/old.height:0;
     zoom=nextZoom;rotation=nextRotation;await tick();
@@ -226,6 +407,11 @@
     const handle=e=>{
       if(e.target.closest?.('.inline-editor'))return;
       if(editTarget||overlayBusy){e.preventDefault();return;}
+      if(loupePeek||(loupeOn&&(e.altKey||e.shiftKey))){
+        e.preventDefault();
+        setLoupeZoomLevel(stepLoupeZoom(loupeZoom,e.deltaY<0?1:-1));
+        return;
+      }
       if(e.ctrlKey||e.metaKey){e.preventDefault();zoomBy(e.deltaY<0?1.12:1/1.12);return}
       if(!pdf)return;e.preventDefault();const d=wheelAmount(e,scrollStep);
       if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){if(host)host.scrollLeft+=d;}
@@ -235,14 +421,34 @@
     };
     node.addEventListener('wheel',handle,{passive:false});return {destroy(){node.removeEventListener('wheel',handle)}};
   }
-  onDestroy(()=>{serial++;cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;docTask?.destroy().catch(()=>{})});
+  onDestroy(()=>{serial++;clearLoupeState();cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;destroyTask(docTask,docAbort,docWorker);docTask=null;docAbort=null;docWorker=null;});
 </script>
 
-<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'&&(settingsOpen||colorMenu)){settingsOpen=false;colorMenu=false;e.stopPropagation();}}} on:blur={()=>{settingsOpen=false;colorMenu=false;}}/>
+<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'){if(loupeOn||loupePeek){loupeOn=false;loupePeek=false;clearLoupeState();e.stopPropagation();return;}if(settingsOpen||colorMenu){settingsOpen=false;colorMenu=false;e.stopPropagation();}}}} on:blur={()=>{settingsOpen=false;colorMenu=false;loupePeek=false;if(!loupeOn)clearLoupeState();}}/>
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
+    {#if openPdfStatus.sheetDone}
+      <span class="sheet-done-badge" title={'Tab “'+openPdfStatus.matchedSheet.name+'” trên '+(isLiveSheet?'Google Sheet':'Excel')+' đang màu đen (đã xong)'}>✓ Tab đen · Đã xong</span>
+    {/if}
     <div class="pdf-tools">
+      <button type="button" class="loupe-btn" class:pressed={loupeOn} disabled={!pdf||overlayBusy} aria-pressed={loupeOn}
+        title="Kính lúp soi nhanh vùng mờ (bấm để bật/tắt, hoặc nhấn giữ Chuột phải trực tiếp trên trang PDF)"
+        on:click={toggleLoupe}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"/>
+          <path d="M10.4 10.4L14 14"/>
+          <path d="M5.2 7H8.8M7 5.2V8.8"/>
+        </svg>
+        <span>Kính lúp</span>
+      </button>
+      {#if loupeOn}
+        <div class="loupe-zooms" role="group" aria-label="Độ phóng kính lúp">
+          {#each [2,3,4] as factor}
+            <button type="button" class="loupe-zoom-chip" class:active={Math.abs(loupeZoom-factor)<0.01} on:click={()=>setLoupeZoomLevel(factor)}>{factor}×</button>
+          {/each}
+        </div>
+      {/if}
       <button class="rotate-btn" disabled={!pdf||overlayBusy} title="Xoay PDF theo chiều kim đồng hồ 90°" aria-label="Xoay PDF theo chiều kim đồng hồ 90°" on:click={rotate}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
@@ -330,8 +536,13 @@
       {:else}<span>✥ Kéo chữ · Nhấp đúp để sửa · Tọa độ tự lưu</span>{/if}
     </div>
   {/if}
-  <div class="pdf-stage" class:overlay-active={overlayOn} use:wheel>
-  <div class="viewport" class:editing={!!editTarget} bind:this={host} use:resize on:scroll={onScroll} tabindex="0" role="region" aria-label="Trang PDF">
+  <div class="pdf-stage" class:overlay-active={overlayOn} bind:this={stageEl} use:wheel>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="viewport" class:editing={!!editTarget} class:loupe-active={loupeActive} bind:this={host} use:resize on:scroll={onScroll}
+    on:pointerdown={loupePointerDown} on:pointermove={e=>{if(loupeActive)updateLoupeFromPoint(e.clientX,e.clientY);else lastPointer={clientX:e.clientX,clientY:e.clientY};}}
+    on:pointerup={loupePointerUp} on:pointercancel={loupePointerUp} on:lostpointercapture={loupePointerUp}
+    on:pointerleave={()=>{if(!loupePeek)loupePos=null;}} on:contextmenu={e=>{if(pdf&&!editTarget&&!overlayBusy&&!e.target?.closest?.('.inline-editor'))e.preventDefault();}}
+    tabindex="0" role="region" aria-label="Trang PDF">
     {#if pdf}
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
@@ -363,6 +574,13 @@
       <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
     </div>
   {/if}
+  {#if loupeActive&&loupePos}
+    <div class="loupe-lens" aria-hidden="true" style:left={loupePos.left+'px'} style:top={loupePos.top+'px'} style:width={LOUPE_WIDTH+'px'} style:height={LOUPE_HEIGHT+'px'}>
+      <canvas bind:this={loupeCanvas}></canvas>
+      <span class="loupe-cross"></span>
+      <div class="loupe-badge">Trang {loupePos.page.n} · {loupeZoom}× · {loupePeek?'Lăn chuột đổi độ phóng':'Esc tắt'}</div>
+    </div>
+  {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}
   </div>
   <footer class="pdf-foot" aria-label="Phân trang và danh sách PDF" inert={!!editTarget||overlayBusy}>
@@ -381,10 +599,16 @@
       entries={folderEntries}
       activeId={activeFolderEntryId}
       loadingId={loadingEntryId}
+      {autoMatchSheet}
+      {hasExcel}
+      {sheets}
+      {isLiveSheet}
       disabled={overlayBusy}
       {onopenfolder}
       onrefresh={onrefreshfolder}
       onselect={onselectentry}
+      {ontoggleautomatch}
+      {ontoggledone}
     />
   </footer>
 </section>
@@ -392,7 +616,14 @@
 .pdf-pane{display:flex;flex-direction:column;height:100%;min-width:0;position:relative;background:#eef1f3}
 header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:6px 8px;background:#f7f9fa;border-bottom:1px solid #cfd8dd;min-height:36px;box-sizing:border-box}
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
+.sheet-done-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#e5e7eb;border:1px solid #9ca3af;color:#111827;font-size:11px;font-weight:600;white-space:nowrap}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+.loupe-btn{display:inline-flex;align-items:center;gap:4px}
+.loupe-btn.pressed{background:#dbeafe;border-color:#60a5fa;color:#1d4ed8;font-weight:600}
+.loupe-zooms{display:inline-flex;align-items:center;border:1px solid #cbd5de;border-radius:4px;overflow:hidden;background:#fff}
+.loupe-zoom-chip{border:0;border-right:1px solid #dce3ea;border-radius:0;height:25px;padding:0 6px;font-size:11px;font-weight:600;color:#425666;background:transparent}
+.loupe-zoom-chip:last-child{border-right:0}
+.loupe-zoom-chip.active{background:#1d4ed8;color:#fff}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
 .pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
 .pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
@@ -402,6 +633,14 @@ strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 .foot-sep{display:block;width:1px;height:20px;background:#cfd8dd;flex:none}
 .pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#eef1f3}.pdf-stage.overlay-active{background:#fff}
 .viewport{overflow-anchor:none;overflow:auto;flex:1;min-height:0;position:relative;overscroll-behavior:contain;scrollbar-gutter:stable}
+.viewport.loupe-active{cursor:crosshair}
+.loupe-lens{position:absolute;z-index:8;pointer-events:none;border-radius:10px;border:2px solid #2563eb;box-shadow:0 14px 32px #0f172a47,0 0 0 1px #ffffffaa;overflow:hidden;background:#eef1f3}
+.loupe-lens canvas{width:100%;height:100%;display:block}
+.loupe-cross{position:absolute;left:50%;top:50%;width:18px;height:18px;transform:translate(-50%,-50%);pointer-events:none}
+.loupe-cross::before,.loupe-cross::after{content:"";position:absolute;background:#2563eb99}
+.loupe-cross::before{left:0;right:0;top:50%;height:1px;transform:translateY(-50%)}
+.loupe-cross::after{top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%)}
+.loupe-badge{position:absolute;left:6px;bottom:6px;padding:2px 7px;border-radius:999px;background:#0f172acc;color:#f8fafc;font:600 10.5px/1.3 system-ui,sans-serif;letter-spacing:.01em;white-space:nowrap}
 .surface{position:relative;margin:0 auto}.paper{position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
 .empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
 .empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}

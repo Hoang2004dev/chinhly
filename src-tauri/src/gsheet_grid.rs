@@ -44,6 +44,32 @@ pub enum GridOperation {
         range: GSheetMerge,
         format: Map<String, Value>,
     },
+    Note {
+        range: GSheetMerge,
+        note: Option<String>,
+    },
+    InsertComment {
+        r: u32,
+        c: u32,
+        content: String,
+    },
+    AddCommentReply {
+        comment_id: String,
+        content: Option<String>,
+        action: Option<String>,
+    },
+    UpdateCommentPost {
+        comment_id: String,
+        post_id: String,
+        content: String,
+    },
+    DeleteComment {
+        comment_id: String,
+    },
+    DeleteCommentReply {
+        comment_id: String,
+        post_id: String,
+    },
     Merge {
         range: GSheetMerge,
     },
@@ -218,6 +244,104 @@ impl GridOperation {
         use GridOperation::*;
         Ok(match self {
             Format { range, format } => format_request(grid_range(sheet, range)?, format)?,
+            Note { range, note } => {
+                let text = note.as_deref().filter(|s| !s.trim().is_empty());
+                let cell = match text {
+                    Some(v) => json!({ "note": v }),
+                    None => json!({}),
+                };
+                json!({
+                    "repeatCell": {
+                        "range": grid_range(sheet, range)?,
+                        "cell": cell,
+                        "fields": "note"
+                    }
+                })
+            }
+            InsertComment { r, c, content } => {
+                if *r == 0 || *c == 0 || *r > i32::MAX as u32 || *c > i32::MAX as u32 {
+                    return Err("Vị trí ô không hợp lệ.".into());
+                }
+                if content.trim().is_empty() || content.len() > 2048 {
+                    return Err("Nội dung cmt không hợp lệ hoặc vượt quá 2.048 byte.".into());
+                }
+                json!({
+                    "insertComment": {
+                        "content": content,
+                        "coordinate": { "sheetId": sheet, "rowIndex": r - 1, "columnIndex": c - 1 }
+                    }
+                })
+            }
+            AddCommentReply {
+                comment_id,
+                content,
+                action,
+            } => {
+                if comment_id.trim().is_empty() {
+                    return Err("Thiếu mã bình luận.".into());
+                }
+                let mut post = Map::new();
+                if let Some(act) = action.as_deref().filter(|s| !s.is_empty()) {
+                    if !matches!(act, "RESOLVE" | "REOPEN") {
+                        return Err("Hành động bình luận không hợp lệ.".into());
+                    }
+                    post.insert("commentAction".into(), json!(act));
+                    if let Some(txt) = content.as_deref().filter(|s| !s.trim().is_empty()) {
+                        if txt.len() > 2048 {
+                            return Err("Nội dung trả lời vượt quá 2.048 byte.".into());
+                        }
+                        post.insert("content".into(), json!(txt));
+                    }
+                } else {
+                    let txt = content.as_deref().unwrap_or("");
+                    if txt.trim().is_empty() || txt.len() > 2048 {
+                        return Err("Nội dung trả lời không hợp lệ hoặc vượt quá 2.048 byte.".into());
+                    }
+                    post.insert("content".into(), json!(txt));
+                }
+                json!({
+                    "addCommentReply": {
+                        "commentId": comment_id,
+                        "post": Value::Object(post)
+                    }
+                })
+            }
+            UpdateCommentPost {
+                comment_id,
+                post_id,
+                content,
+            } => {
+                if comment_id.trim().is_empty() || post_id.trim().is_empty() {
+                    return Err("Thiếu mã bình luận hoặc bài viết.".into());
+                }
+                if content.trim().is_empty() || content.len() > 2048 {
+                    return Err("Nội dung cmt không hợp lệ hoặc vượt quá 2.048 byte.".into());
+                }
+                json!({
+                    "updateCommentPost": {
+                        "commentId": comment_id,
+                        "postId": post_id,
+                        "content": content
+                    }
+                })
+            }
+            DeleteComment { comment_id } => {
+                if comment_id.trim().is_empty() {
+                    return Err("Thiếu mã bình luận.".into());
+                }
+                json!({ "deleteComment": { "commentId": comment_id } })
+            }
+            DeleteCommentReply { comment_id, post_id } => {
+                if comment_id.trim().is_empty() || post_id.trim().is_empty() {
+                    return Err("Thiếu mã bình luận hoặc phản hồi.".into());
+                }
+                json!({
+                    "deleteCommentReply": {
+                        "commentId": comment_id,
+                        "postId": post_id
+                    }
+                })
+            }
             Merge { range } => {
                 json!({"mergeCells":{"range":grid_range(sheet, range)?, "mergeType":"MERGE_ALL"}})
             }
@@ -354,5 +478,46 @@ mod tests {
             unmerge["unmergeCells"]["range"]
         );
         assert_eq!(merge["mergeCells"]["mergeType"], "MERGE_ALL");
+    }
+
+    #[test]
+    fn note_operation_sets_and_clears_cell_note_on_target_range() {
+        let set_op = request(json!({"kind":"note","range":{"r1":2,"c1":3,"r2":2,"c2":3},"note":"Kiem tra lai"})).unwrap();
+        assert_eq!(
+            set_op,
+            json!({
+                "repeatCell": {
+                    "range": {"sheetId":42,"startRowIndex":1,"endRowIndex":2,"startColumnIndex":2,"endColumnIndex":3},
+                    "cell": {"note":"Kiem tra lai"},
+                    "fields": "note"
+                }
+            })
+        );
+        let clear_op = request(json!({"kind":"note","range":{"r1":2,"c1":3,"r2":2,"c2":3},"note":null})).unwrap();
+        assert_eq!(clear_op["repeatCell"]["cell"], json!({}));
+        assert_eq!(clear_op["repeatCell"]["fields"], "note");
+    }
+
+    #[test]
+    fn comment_thread_operations_emit_google_sheets_requests() {
+        let ins = request(json!({"kind":"insertcomment","r":3,"c":2,"content":"Kiem tra"})).unwrap();
+        assert_eq!(ins, json!({"insertComment":{"content":"Kiem tra","coordinate":{"sheetId":42,"rowIndex":2,"columnIndex":1}}}));
+
+        let resolve = request(json!({"kind":"addcommentreply","commentId":"c1","action":"RESOLVE"})).unwrap();
+        assert_eq!(resolve, json!({"addCommentReply":{"commentId":"c1","post":{"commentAction":"RESOLVE"}}}));
+
+        let reply = request(json!({"kind":"addcommentreply","commentId":"c1","content":"Da sua"})).unwrap();
+        assert_eq!(reply, json!({"addCommentReply":{"commentId":"c1","post":{"content":"Da sua"}}}));
+
+        let upd = request(json!({"kind":"updatecommentpost","commentId":"c1","postId":"p1","content":"Moi"})).unwrap();
+        assert_eq!(upd, json!({"updateCommentPost":{"commentId":"c1","postId":"p1","content":"Moi"}}));
+
+        let del = request(json!({"kind":"deletecomment","commentId":"c1"})).unwrap();
+        assert_eq!(del, json!({"deleteComment":{"commentId":"c1"}}));
+
+        let del_rep = request(json!({"kind":"deletecommentreply","commentId":"c1","postId":"p2"})).unwrap();
+        assert_eq!(del_rep, json!({"deleteCommentReply":{"commentId":"c1","postId":"p2"}}));
+
+        assert!(request(json!({"kind":"insertcomment","r":1,"c":1,"content":"  "})).is_err());
     }
 }
