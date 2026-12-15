@@ -5,6 +5,7 @@ import {
   stripPdfExt,
   formatPdfSize,
   matchPdfEntries,
+  matchSheetPdf,
   stepPdfEntry
 } from '../src/lib/pdf/pdf-folder.js';
 
@@ -62,6 +63,24 @@ test('stepPdfEntry navigates prev/next and handles unselected state', () => {
   assert.equal(stepPdfEntry(entries, 'a', 1)?.id, 'b');
   assert.equal(stepPdfEntry(entries, 'c', 1), null);
   assert.equal(stepPdfEntry(entries, 'c', -1)?.id, 'b');
+});
+
+test('sheet pairing respects saved file keys and requires a unique title match', () => {
+  const entries = [
+    { id: '1', key: 'v', name: 'Văn bản 1.pdf' },
+    { id: '2', key: 'plain', name: 'Van ban 1.PDF' },
+    { id: '3', key: 'note', name: 'Ghi chú.pdf' },
+    { id: '4', key: 'same-name', name: 'Ghi chú.pdf' }
+  ];
+  assert.equal(matchSheetPdf(entries, '  VĂN BẢN 1.pdf ')?.id, '1');
+  assert.equal(matchSheetPdf(entries, 'Văn bản 1', 'plain')?.id, '2');
+  assert.equal(matchSheetPdf([{ ...entries[1], id: 'refreshed' }], 'Văn bản 1', 'plain')?.id, 'refreshed');
+  assert.equal(matchSheetPdf(entries, 'Ghi chú'), null);
+  assert.equal(matchSheetPdf(entries, 'Ghi chú', 'same-name')?.id, '4');
+  assert.equal(matchSheetPdf(entries, 'Văn bản 1', 'removed'), null);
+  assert.equal(matchSheetPdf(entries, 'Văn bàn 1'), null);
+  assert.equal(matchSheetPdf([entries[1]], 'Văn bản 1')?.id, '2');
+  assert.equal(matchSheetPdf(entries, 'Văn bản'), null);
 });
 
 test('PDF folder IPC keeps paths isolated in Rust and lazy-opens individual entries', () => {

@@ -169,8 +169,8 @@
   function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
     const switchingSheet=id!==sheetId || !restore;
-    book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
+    book?.setActiveSheet?.(id);
     model=next;sheetId=id;editMode='';editingAt=null;
     if(next.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:next.color}:s)};
     const v=(restore&&views.get(id))||{};
@@ -346,7 +346,7 @@
     fire((async()=>{await syncDraft();await serial(async()=>{remember();await setSheet(id);});
       if(focus)focusGrid();})());
   }
-  export async function stepSheet(delta){
+  export async function stepSheet(delta,expectedId){
     if(frozen||!book)return false;
     await syncDraft();
     if(frozen)return false;
@@ -354,7 +354,9 @@
     try{return await serial(async()=>{
       const i=info.sheets.findIndex(s=>s.id===sheetId), next=i+Math.sign(delta);
       if(i<0||next<0||next>=info.sheets.length)return false;
-      remember();await setSheet(info.sheets[next].id);return true;
+      const id=info.sheets[next].id;
+      if(expectedId&&id!==expectedId)return false;
+      remember();await setSheet(id);return true;
     });}finally{frozen=false;}
   }
   function queueEdit(id,changes,resolveFormat=null){

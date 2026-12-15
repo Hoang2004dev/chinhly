@@ -1,25 +1,35 @@
 <script>
   import {tick, onDestroy} from 'svelte';
-  import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-  import {readRange} from './files.js';
+  import {openPdfDocument, renderPdfCanvas, releasePdfCanvas} from './pdf/pdf-document.js';
   import {RenderCache,pageKey} from './pdf-cache.js';
-  import {turboSettings,turboPlan,rasterScale,readPdfBytes} from './pdf-turbo.js';
-  import {layoutPages, pageAt, wheelAmount, capturePageAnchor, restorePageAnchor, normalizePagePosition, pageStopTop, pdfSurfaceHeight} from './pdf-view.js';
+  import {turboSettings,turboPlan} from './pdf-turbo.js';
+  import {layoutPages, pageAt, visiblePageRange, wheelAmount, capturePageAnchor, restorePageAnchor, normalizePagePosition, pageStopTop, pdfSurfaceHeight} from './pdf-view.js';
   import {defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';
   import ColumnPicker from './pdf/ColumnPicker.svelte';
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
+  import FocusMask from './pdf/FocusMask.svelte';
+  import {focusPageRect, focusViewportRect, revealFocusInterval, focusShortcut} from './pdf/focus-boxes.js';
   import { shouldAlignRight } from './ui/popover.js';
   import { defaultKeys } from './keys.js';
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
-  export let pdfPagePosition=null, onpositionchange=()=>true;
+  export let pdfPagePosition=null, onpositionchange=()=>true, onpagedirection=()=>{};
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
   export let onpresets=()=>{};
+  export let continuousPdf=false, sheetPairAvailable=false;
+  export let ontogglecontinuous=()=>{}, onpairpdf=()=>{}, onturnpage=delta=>stepPage(delta);
+  export let focusBoxes=[], onfocussettings=()=>{};
+  let focusOn=false, focusIndex=0, focusDigits='', focusTimer;
+  $: if(focusIndex>=focusBoxes.length)focusIndex=Math.max(0,focusBoxes.length-1);
+  $: activeFocus=focusOn?focusBoxes[focusIndex]:null;
+  $: focusPage=activeFocus&&layout.pages[currentPage-1];
+  $: focusRect=focusPage?focusViewportRect(focusPageRect(activeFocus,focusPage,layout.width,rotation),left,top,viewWidth,viewHeight):null;
+
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
@@ -42,6 +52,11 @@
     colorMenu=true;
   }
   function pickOverlayColor(hex){colorMenu=false;onoverlaychange({color:hex});}
+  function resizeOverlayWidth(column,width,fromPointer=false){
+    const saved=onoverlaychange({widths:{...overlaySettings.widths,[column]:width}});
+    if(fromPointer)focusViewer();
+    onmessage(saved===false?'Đã chỉnh chiều rộng ô chữ nổi cho phiên này. Chưa lưu được trên máy.':'Đã lưu chiều rộng ô chữ nổi theo cột.');
+  }
   function currentScale(){
     if(zoom!=='fit')return zoom;
     if(!pdf)return 1;
@@ -50,15 +65,15 @@
   }
   $: onpage({page:currentPage,total:pdf?.numPages||0});
 
-  let host, viewWidth=600, viewHeight=600, top=0;
+  let host, viewWidth=600, viewHeight=600, top=0, left=0;
   let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
-  let rotation=0, zoom='fit', loading=false, issue='', pageInput='', pageTyping=false;
+  let rotation=0, zoom='fit', loading=false, installing=false, issue='', pageInput='', pageTyping=false;
   let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='';
   let dpr=window.devicePixelRatio||1;
   const speed=turboSettings(navigator.deviceMemory);
+  const adjacentPages={...speed,ahead:1,behind:1};
   let renderedSinceCleanup=0;
-  const releaseCanvas=canvas=>{canvas.width=0;canvas.height=0;};
-  const cache=new RenderCache(renderPage,{limit:speed.cacheBytes,workers:speed.workers,maxEntries:speed.maxPages,dispose:releaseCanvas,onIdle:async()=>{
+  const cache=new RenderCache(renderPage,{limit:speed.cacheBytes,workers:speed.workers,maxEntries:speed.maxPages,dispose:releasePdfCanvas,onIdle:async()=>{
     const doc=pdf;
     if(!doc||(paneActive&&renderedSinceCleanup<24))return;
     renderedSinceCleanup=0;
@@ -77,8 +92,7 @@
   })();
   $: if (!pageTyping) pageInput=currentPage?String(currentPage):'';
   $: if (!paneActive||overlayBusy||editTarget) positionOpen=false;
-  $: firstVisible=pageAt(layout.pages,top);
-  $: lastVisible=pageAt(layout.pages,top+viewHeight);
+  $: [firstVisible,lastVisible]=continuousPdf?visiblePageRange(layout.pages,top,top+viewHeight):[pageAt(layout.pages,top),pageAt(layout.pages,top+viewHeight)];
   $: editedPage=editTarget?.page;
   $: visible=visiblePages(layout.pages,firstVisible,lastVisible,editedPage);
   function pageNumberAt(pages,y,probe){return pages.length?pageAt(pages,y+probe)+1:0;}
@@ -87,72 +101,57 @@
     const pinned=editPage&&pages[editPage-1];
     return pinned&&!shown.some(p=>p.n===pinned.n)?[...shown,pinned].sort((a,b)=>a.n-b.n):shown;
   }
-  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,editedPage);
+  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,editedPage,continuousPdf?adjacentPages:speed,installing);
   else {lastPlan='';cache.clear();}
-  function planPages(doc,pages,start,end,angle,dir,dpr,editPage){
-    if(!doc||!pages.length)return;
-    const {items,pinned}=turboPlan(pages,start,end,dir,angle,speed,dpr,editPage);
+  function planPages(doc,pages,start,end,angle,dir,dpr,editPage,settings,installing){
+    if(installing||!doc||!pages.length)return;
+    const {items,pinned}=turboPlan(pages,start,end,dir,angle,settings,dpr,editPage);
     const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle}}));
     const signature=plan.map(x=>x.key+(x.urgent?'!':'')).join('|')+';'+pinned.join('|');
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
   }
-  function onScroll(){const next=host.scrollTop;if(next!==lastTop)direction=next>lastTop?1:-1;lastTop=next;top=next;dpr=window.devicePixelRatio||1;}
+  function onScroll(){const next=host.scrollTop;if(next!==lastTop)direction=next>lastTop?1:-1;lastTop=next;top=next;left=host.scrollLeft;dpr=window.devicePixelRatio||1;}
 
 
-  export async function load(file) {
+  export async function load(file,{startAtEnd=false,beforeActivate,carryView=false}={}) {
     const token=++serial;
     loading=true; issue='';
-    let task, transport, rejectRange, alive=true;
-    const rangeFailure=new Promise((_, reject)=>rejectRange=reject);
-    // Attach a rejection handler even if reading the first chunk fails first.
-    rangeFailure.catch(()=>{});
+    let next;
     try {
-      if (!file.size) throw new Error('PDF trống.');
-      const chunk=speed.chunk;
-      const assets=new URL('./pdf-assets/', document.baseURI).href;
-      const options={isEvalSupported:false,cMapUrl:assets+'cmaps/',cMapPacked:true,wasmUrl:assets+'wasm/',standardFontDataUrl:assets+'standard_fonts/',iccUrl:assets+'iccs/'};
-      const read=(start,end)=>readRange(file.id,start,end);
-      const readBytes=(start,end,check)=>readPdfBytes(read,start,end,{alive:check});
-      const fullRead=file.size<=speed.fullReadBytes;
-      const [pdfjs, data]=await Promise.all([
-        import('pdfjs-dist/legacy/build/pdf.mjs'),
-        readBytes(0,fullRead?file.size:chunk,()=>token===serial)
-      ]);
-      if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
-      pdfjs.GlobalWorkerOptions.workerSrc=workerUrl;
-      if(fullRead){
-        // Small files: one contiguous buffer transferred to the PDF worker.
-        task=pdfjs.getDocument({...options,data});
-      }else{
-        // Fetch larger files on demand instead of warming the entire PDF.
-        transport=new pdfjs.PDFDataRangeTransport(file.size,data,true,file.name);
-        transport.abort=()=>{alive=false};
-        transport.requestDataRange=(begin,end)=>{
-          readBytes(begin,end,()=>alive).then(data=>{
-            if(alive)transport.onDataRange(begin,data);
-          }).catch(e=>{
-            if(!alive)return;alive=false;rejectRange(e);
-            if(docTask===task){issue='Không đọc được PDF: '+String(e);onmessage(issue)}
-            task?.destroy().catch(()=>{});
-          });
-        };
-        task=pdfjs.getDocument({...options,range:transport,rangeChunkSize:chunk,disableAutoFetch:true,disableStream:true});
+      next=await openPdfDocument(file,{
+        speed,
+        isCurrent:()=>token===serial,
+        onRangeError:(error,task)=>{
+          if(docTask===task){issue='Không đọc được PDF: '+String(error);onmessage(issue);}
+        }
+      });
+      const start=startAtEnd?next.doc.numPages:1;
+      const sizes=new Map([[1,next.first]]);
+      if(start>1){
+        const page=await next.doc.getPage(start);
+        const {width,height}=page.getViewport({scale:1});
+        sizes.set(start,{width,height});
       }
-      const next=await Promise.race([task.promise,rangeFailure]);
-      const firstPage=await Promise.race([next.getPage(1),rangeFailure]);
       if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
-      const v=firstPage.getViewport({scale:1});
+      if(beforeActivate)await beforeActivate();
+      if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
+      installing=true;
       const previous=docTask;cache.clear();renderedSinceCleanup=0;lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
-      first={width:v.width,height:v.height};measured=new Map([[1,first]]);
-      title=file.name;pdf=next;docTask=task;rotation=0;zoom='fit';top=0;lastTop=0;direction=1;
+      first=next.first;measured=sizes;
+      title=file.name;pdf=next.doc;docTask=next.task;
+      if(!carryView){rotation=0;zoom='fit';}
+      top=0;left=0;lastTop=0;direction=startAtEnd?-1:1;
       await tick();host.scrollTop=0;host.scrollLeft=0;
+      if(carryView||startAtEnd)goPage(start);
+      else if(activeFocus)goPage(1,null);
+      installing=false;
       if(previous)await previous.destroy().catch(()=>{});
-      onmessage('Đã mở '+file.name+' · '+next.numPages+' trang');
-    } catch(e) {
-      if(task!==docTask)await task?.destroy().catch(()=>{});
-      throw new Error(e?.name==='PasswordException'?'PDF có mật khẩu. Hãy mở bản đã giải mã.':String(e?.message||e));
-    } finally {if(token===serial)loading=false;}
+      onmessage('Đã mở '+file.name+' · '+next.doc.numPages+' trang');
+    } finally {
+      if(next&&docTask!==next.task)await next.task.destroy().catch(()=>{});
+      if(token===serial){loading=false;installing=false;}
+    }
   }
 
   function noteSize(doc,n,size){
@@ -176,27 +175,14 @@
 
   async function renderPage(a,signal){
     const page=await a.doc.getPage(a.n);
-    let canvas,render,cancel;
     try{
-      if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
       const raw=page.getViewport({scale:1});
       noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
-      const angle=(page.rotate+a.rotation)%360;
-      const original=page.getViewport({scale:1,rotation:angle});
-      const width=Math.max(1,Math.round(a.width));
-      const height=width*original.height/original.width;
-      const device=rasterScale(width,height,window.devicePixelRatio||1);
-      const v=page.getViewport({scale:Math.max(0.01,width/original.width*device),rotation:angle});
-      canvas=document.createElement('canvas');canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height);
-      canvas.style.cssText='width:100%;height:100%;display:block';
-      render=page.render({canvas,viewport:v});
-      cancel=()=>render.cancel();signal.addEventListener('abort',cancel,{once:true});
-      await render.promise;
-      if(signal.aborted)throw new DOMException('Render cancelled','AbortError');
+      const canvas=await renderPdfCanvas(page,Math.max(1,Math.round(a.width)),a.rotation,signal);
+      if(signal.aborted){releasePdfCanvas(canvas);signal.throwIfAborted();}
       if(pdf===a.doc)renderedSinceCleanup++;
       return canvas;
-    }catch(e){if(canvas)releaseCanvas(canvas);throw e;}
-    finally{if(cancel)signal.removeEventListener('abort',cancel);page.cleanup();}
+    }finally{page.cleanup();}
   }
   function paint(node,args){
     let version=0,prevKey='',lastDoc=null,lastActive=false,release=null;
@@ -237,11 +223,64 @@
   export function goPage(value,position=pdfPagePosition){
     if(!pdf)return;
     const n=Math.min(pdf.numPages,Math.max(1,Math.trunc(Number(value)||1)));
-    host.scrollTop=pageStopTop(layout.pages[n-1],position,pageProbe);onScroll();
+    const page=layout.pages[n-1];
+    host.scrollTop=pageStopTop(page,position,pageProbe);
+    if(activeFocus&&page)revealFocusBox(activeFocus,page);
+    onScroll();
   }
   export function stepPage(delta){
-    const next=currentNumber()+delta;
-    if(pdf&&next>=1&&next<=pdf.numPages)goPage(next);
+    const current=currentNumber(), next=current+delta;
+    if(!pdf||next<1||next>pdf.numPages)return;
+    goPage(next);
+    if(next!==current&&currentNumber()===next)onpagedirection(next<current?'up':'down');
+  }
+  function revealFocusBox(box,page){
+    if(!host||!page)return;
+    const rect=focusPageRect(box,page,layout.width,rotation);
+    host.scrollLeft=revealFocusInterval(host.scrollLeft,host.clientWidth,rect.x,rect.width);
+    host.scrollTop=revealFocusInterval(host.scrollTop,host.clientHeight,rect.y,rect.height);
+    onScroll();
+  }
+  function clearFocusShortcut(){
+    clearTimeout(focusTimer);
+    focusDigits='';
+  }
+  function selectFocusBox(index){
+    clearFocusShortcut();
+    if(!focusBoxes[index])return;
+    focusIndex=index;
+    revealFocusBox(focusBoxes[index],layout.pages[currentNumber()-1]);
+    focusViewer();
+  }
+  function toggleFocusBoxes(){
+    if(!focusBoxes.length){onfocussettings();return;}
+    clearFocusShortcut();
+    focusOn=!focusOn;
+    if(focusOn)selectFocusBox(focusIndex);
+    else focusViewer();
+  }
+  export function restoreFocusView(){
+    if(activeFocus)revealFocusBox(activeFocus,layout.pages[currentNumber()-1]);
+    focusViewer();
+  }
+  export function handleFocusShortcut(code,repeat){
+    if(!focusOn||!pdf)return false;
+    if(focusDigits&&document.activeElement!==host)clearFocusShortcut();
+    const next=focusShortcut(focusDigits,code,focusBoxes.length);
+    if(!next){clearFocusShortcut();return false;}
+    if(repeat)return true;
+    clearFocusShortcut();
+    focusDigits=next.pending;
+    if(next.number)selectFocusBox(next.number-1);
+    else{
+      focusViewer();
+      focusTimer=setTimeout(()=>{
+        const index=Number(focusDigits)-1;
+        clearFocusShortcut();
+        if(focusOn&&paneActive&&document.activeElement===host)selectFocusBox(index);
+      },650);
+    }
+    return true;
   }
   function handlePageInput(e){
     if(e.isComposing||e.keyCode===229||!['Enter','Escape'].includes(e.key))return;
@@ -272,7 +311,10 @@
     const anchor=capturePageAnchor(layout.pages,host?.scrollTop||0,pageProbe);
     zoom=nextZoom;rotation=nextRotation;await tick();
     const next=restorePageAnchor(layout.pages,anchor,pageProbe);
-    if(next!==null){host.scrollTop=next;onScroll();}
+    if(next!==null){
+      host.scrollTop=next;onScroll();
+      if(activeFocus&&anchor)revealFocusBox(activeFocus,layout.pages[anchor.page-1]);
+    }
   }
   export function zoomBy(f){
     setView(Math.max(0.1,Math.min(3,Math.round(currentScale()*f*100)/100)));
@@ -293,7 +335,7 @@
     };
     node.addEventListener('wheel',handle,{passive:false});return {destroy(){node.removeEventListener('wheel',handle)}};
   }
-  onDestroy(()=>{serial++;cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;docTask?.destroy().catch(()=>{})});
+  onDestroy(()=>{serial++;clearFocusShortcut();cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;docTask?.destroy().catch(()=>{})});
 </script>
 
 <svelte:window
@@ -308,7 +350,7 @@
       settingsOpen=false;colorMenu=false;positionOpen=false;e.stopPropagation();
     }
   }}
-  on:blur={()=>{settingsOpen=false;colorMenu=false;positionOpen=false;}}
+  on:blur={()=>{settingsOpen=false;colorMenu=false;positionOpen=false;clearFocusShortcut();}}
 />
 <section class="pdf-pane" aria-label="Khung PDF">
   <header aria-label="Thanh công cụ PDF" inert={!!editTarget||overlayBusy}>
@@ -335,12 +377,18 @@
         onchange={pct=>setView(pct/100)}
       />
       <div class="pdf-pager" role="group" aria-label="Chuyển trang PDF">
-        <button type="button" aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage<=1} on:click={()=>stepPage(-1)}>↑</button>
+        <button type="button" aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||(!continuousPdf&&currentPage<=1)} on:click={()=>onturnpage(-1)}>↑</button>
         <input aria-label="Đi đến trang PDF" title="Nhập số trang rồi nhấn Enter" type="text" inputmode="numeric" placeholder="—" bind:value={pageInput}
           on:focus={e=>{pageTyping=true;e.currentTarget.select();}} on:blur={cancelPageInput}
           on:keydown={handlePageInput} disabled={!pdf}/>
         <span title="Tổng số trang">/ {pdf?.numPages||0}</span>
-        <button type="button" aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||currentPage>=pdf.numPages} on:click={()=>stepPage(1)}>↓</button>
+        <button type="button" aria-label="Trang PDF sau" title={'Trang sau ('+pageKeys.pdfNext.replace('Mod','Ctrl')+')'} disabled={!pdf||(!continuousPdf&&currentPage>=pdf.numPages)} on:click={()=>onturnpage(1)}>↓</button>
+      </div>
+      <div class="pdf-continuous" role="group" aria-label="Chuyển trang theo sheet">
+        <button type="button" aria-pressed={continuousPdf} disabled={!continuousPdf&&!sheetPairAvailable}
+          title="Chuyển sang PDF của sheet liền kề ở đầu hoặc cuối tệp" on:click={ontogglecontinuous}>Liên tục</button>
+        <button type="button" disabled={!sheetPairAvailable} aria-haspopup="dialog"
+          title="Chọn PDF tương ứng với sheet đang mở" on:click={onpairpdf}>Ghép PDF</button>
       </div>
       {#if pdf}
         <div class="pdf-file-nav" role="group" aria-label="Chuyển tệp PDF trong cùng thư mục">
@@ -359,6 +407,23 @@
             <button type="button" disabled={pdfPagePosition===null} on:click={()=>savePagePosition(true)}>Đặt lại về đầu trang</button>
           </div>
         {/if}
+      </div>
+      <div class="pdf-focus-controls" role="group" aria-label="Focus Box">
+        <button type="button" class="focus-toggle" aria-pressed={!!activeFocus} disabled={!pdf&&focusBoxes.length>0}
+          title={activeFocus?'Tắt Focus Box':focusBoxes.length?'Bật Focus Box':'Thiết lập Focus Box'}
+          on:click={toggleFocusBoxes}>Focus Box</button>
+        {#if activeFocus}
+          <select aria-label="Chọn số Focus Box" title="Chọn Focus Box hoặc nhấn phím số trong khung PDF"
+            value={focusIndex} on:change={event=>selectFocusBox(Number(event.currentTarget.value))}>
+            {#each focusBoxes as _, index}<option value={index}>{index+1}</option>{/each}
+          </select>
+        {/if}
+        <button type="button" class="focus-settings-button" aria-label="Thiết lập Focus Box" title="Thiết lập Focus Box"
+          on:click={onfocussettings}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <path d="M2.5 4h11m-11 4h11m-11 4h11M5 2v4m6 0v4m-4 0v4"/>
+          </svg>
+        </button>
       </div>
     </div>
   </header>
@@ -433,10 +498,10 @@
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
           <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
-            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive}}></div>
+            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive&&!installing}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
             </div>
           {/if}
         {/each}
@@ -457,7 +522,12 @@
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
     <div class="screen-layer" style:height={viewHeight+'px'}>
-    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+    </div>
+  {/if}
+  {#if focusRect&&!editTarget}
+    <div class="pdf-focus-mask" style:width={viewWidth+'px'} style:height={viewHeight+'px'}>
+      <FocusMask rect={focusRect}/>
     </div>
   {/if}
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}
@@ -482,6 +552,11 @@ header{position:relative;z-index:7;display:flex;flex-wrap:wrap;gap:5px 7px;align
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
 header strong{flex-basis:44px}
 .pdf-tools{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:5px 6px;max-width:100%}
+.pdf-focus-controls{display:inline-flex;align-items:center;gap:4px}
+.pdf-focus-controls button,.pdf-focus-controls select{height:26px;font-size:12px}
+.focus-toggle[aria-pressed="true"]{background:#e1edf7;border-color:#8eafc9;color:#225b83;font-weight:600}
+.focus-settings-button{display:grid;place-items:center;width:26px;padding:0}
+.pdf-focus-mask{position:absolute;top:0;left:0;z-index:4;pointer-events:none}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
 @container (max-width: 420px){.rotate-btn span{display:none}}
 .pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
@@ -489,6 +564,9 @@ header strong{flex-basis:44px}
 .pdf-pager button,.pdf-file-nav button{height:26px;width:22px;padding:0}
 .pdf-pager input{width:3.4em;height:26px;text-align:center;font-variant-numeric:tabular-nums}
 .pdf-pager span,.pdf-file-nav span{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:#4a6070}
+.pdf-continuous{display:inline-flex;gap:4px}
+.pdf-continuous button{height:26px;font-size:12px}
+.pdf-continuous button[aria-pressed="true"]{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
 .pdf-position{position:relative;flex:none}
 .pdf-position button{font-size:12px}
 .pdf-position>button{height:26px}
@@ -500,7 +578,7 @@ header strong{flex-basis:44px}
 .surface{position:relative;margin:0 auto}.paper{position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
 .empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
 .empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}
-aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
+aside{position:absolute;bottom:8px;left:8px;z-index:5;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
 .overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:#f8fafc;border-bottom:1px solid #dce3ea;flex:none}
 .bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:#f2f6f9;border:1px solid #dde5ec;border-radius:5px}
 .bar-group label{display:flex;align-items:center;gap:4px;font-size:12px;color:#425666}

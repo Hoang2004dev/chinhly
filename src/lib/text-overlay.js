@@ -1,6 +1,6 @@
 import {addr} from './grid-model.js';
 
-export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,dragMode:'cell',anchor:'page',positions:Object.freeze({})});
+export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,dragMode:'cell',anchor:'page',positions:Object.freeze({}),widths:Object.freeze({})});
 const integer=(v,f,min,max)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.max(min,Math.min(max,Math.round(Number(v)))):f;
 export function normalizeColumns(value){
   if(!Array.isArray(value))return [];
@@ -17,7 +17,7 @@ export function normalizeOverlay(v={}) {
     size:integer(v.size,30,12,90),color:typeof v.color==='string'&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color.toLowerCase():defaultOverlay.color,x:integer(v.x,4,0,85),y:integer(v.y,5,0,80),
     imageOpacity:integer(v.imageOpacity,45,0,100),textOpacity:integer(v.textOpacity,100,10,100),
     backgroundEnabled:v.backgroundEnabled!==false,backgroundOpacity:integer(v.backgroundOpacity,85,0,100),
-    labels:v.labels!==false,pageStep:v.pageStep===true,dragMode:['cell','row','off'].includes(v.dragMode)?v.dragMode:'cell',anchor:v.anchor==='screen'?'screen':'page',positions:normalizePositions(v.positions)};
+    labels:v.labels!==false,pageStep:v.pageStep===true,dragMode:['cell','row','off'].includes(v.dragMode)?v.dragMode:'cell',anchor:v.anchor==='screen'?'screen':'page',positions:normalizePositions(v.positions),widths:normalizeWidths(v.widths)};
 }
 // White backing is independent of text opacity and PDF opacity.
 export function overlayBackground(settings){
@@ -92,6 +92,15 @@ export function normalizePositions(value){
     out[key]={x:Math.min(95,Math.max(0,p.x)),y:Math.min(95,Math.max(0,p.y))};
   }
   return out;
+}
+export function clampOverlayWidth(width,x=0){
+  return Math.min(100-x,Math.max(3,width));
+}
+function normalizeWidths(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return {};
+  return Object.fromEntries(Object.entries(value)
+    .filter(([col,width])=>/^[1-9][0-9]{0,2}$/.test(col)&&Number(col)<=512&&Number.isFinite(width))
+    .map(([col,width])=>[col,clampOverlayWidth(width)]));
 }
 export function overlayCells(snapshot,pageInfo,settings){
   const prefs=normalizeOverlay(settings),info=overlayContext(snapshot?.model,pageInfo,prefs);

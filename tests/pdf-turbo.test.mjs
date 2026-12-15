@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PDF_TURBO,MiB,turboSettings,turboPlan,rasterBytes,readPdfBytes} from '../src/lib/pdf-turbo.js';
 import {RenderCache} from '../src/lib/pdf-cache.js';
+import {layoutPages,visiblePageRange} from '../src/lib/pdf-view.js';
 const pages=(count,w=600,h=850)=>Array.from({length:count},(_,i)=>({n:i+1,width:w,height:h}));
 test('rolling cache lowers memory and preserves raster quality',()=>{
  assert.equal(turboSettings(undefined).cacheBytes,96*MiB);assert.equal(turboSettings(4).workers,1);assert.equal(turboSettings(16).cacheBytes,96*MiB);assert.equal(PDF_TURBO.workers,2);
@@ -18,6 +19,20 @@ test('large documents prefetch 6 ahead and 2 behind and keep the edit target',()
  assert.ok(p.items.some(x=>x.page.n===499&&x.urgent));assert.ok(p.pinned.includes('499:600:0'));
  const up=turboPlan(source,200,201,-1,0);assert.ok(up.items.some(x=>x.page.n===195));assert.ok(!up.items.some(x=>x.page.n===194));
  const huge=turboPlan(pages(500,3000,4500),200,201,1,0);assert.ok(huge.items.reduce((s,x)=>s+rasterBytes(x.page),0)<=PDF_TURBO.cacheBytes*.80);
+});
+test('continuous navigation keeps only the visible pages and one neighbor on either side',()=>{
+ const layout=layoutPages(100,new Map(),{width:600,height:800},628,'fit',0);
+ const current=layout.pages[39];
+ const top=current.y-12;
+ const [start,end]=visiblePageRange(layout.pages,top,current.y+current.height+4);
+ assert.deepEqual([start,end],[39,39]);
+ for(const direction of [-1,1]){
+  const plan=turboPlan(layout.pages,start,end,direction,0,{...PDF_TURBO,ahead:1,behind:1});
+  assert.deepEqual(plan.items.map(item=>item.page.n),[40,39,41]);
+  assert.equal(plan.pinned.length,3);
+ }
+ const [finalStart,finalEnd]=visiblePageRange(layout.pages,layout.pages[99].y,layout.height+800);
+ assert.deepEqual([finalStart,finalEnd],[99,99]);
 });
 test('bounded source reads preserve exact bytes, offset and stop on cancellation',async()=>{
  const src=Uint8Array.from({length:37},(_,i)=>i),calls=[];

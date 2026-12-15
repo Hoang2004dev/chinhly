@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeOverlay,normalizePositions,overlayCells,moveOverlayCells,assertOverlayEdit,overlayTextY} from '../src/lib/text-overlay.js';
+import {clampOverlayWidth,normalizeOverlay,normalizePositions,overlayCells,moveOverlayCells,assertOverlayEdit,overlayTextY} from '../src/lib/text-overlay.js';
 import {readFileSync} from 'node:fs';
 const s={model:{name:'Sheet 1',maxRow:6,maxCol:8,merges:[],cells:{H5:{text:'1,TLKS',raw:'1,TLKS'},H6:{text:'2,3',raw:'2,3'},D5:{text:'Trích yếu',raw:'Trích yếu'},B5:{formula:'1+2',text:'3',raw:'=1+2'}}},sheetId:'s1',workbook:{},editable:true};
 const cells=(page,prefs={})=>overlayCells(s,{page,total:2},prefs);
@@ -26,6 +26,19 @@ test('overlay text reaches the page edge while a dragged group retains its rende
 });
 test('layout persists with JSON and reset; rejects invalid stored coordinates',()=>{
  const p=normalizeOverlay({dragMode:'row',anchor:'screen',positions:{8:{x:25.5,y:9},2:{x:200,y:-7},999:{x:1,y:1},bad:{x:4,y:4},3:{x:null,y:4}}});assert.deepEqual(p.positions,{2:{x:95,y:0},8:{x:25.5,y:9}});assert.deepEqual(normalizeOverlay(JSON.parse(JSON.stringify(p))),p);assert.equal(normalizeOverlay({}).anchor,'page');assert.equal(normalizeOverlay({dragMode:'bad'}).dragMode,'cell');assert.deepEqual(normalizePositions([1,2]),{});assert.deepEqual(normalizeOverlay({...p,positions:{}}).positions,{});
+});
+test('overlay widths round-trip by column independently of cell moves and Excel data',()=>{
+ const before=JSON.stringify(s.model);
+ const prefs=normalizeOverlay({column:-2,columns:[4,8],widths:{4:21.5,8:45,2:-3,5:200,6:'40',513:40}});
+ assert.deepEqual(prefs.widths,{2:3,4:21.5,5:100,8:45});
+ assert.deepEqual(normalizeOverlay().widths,{});
+ assert.equal(clampOverlayWidth(45,95),5);
+ assert.equal(clampOverlayWidth(2,95),3);
+ const positions=moveOverlayCells(cells(1,prefs),[8],12,0);
+ const restored=normalizeOverlay(JSON.parse(JSON.stringify({...prefs,positions})));
+ assert.deepEqual(restored.widths,prefs.widths);
+ assert.equal(cells(2,restored)[1].text,'2,3');
+ assert.equal(JSON.stringify(s.model),before);
 });
 test('inline target cannot be retargeted to another worksheet or row',()=>{
  const t=cells(1,{column:-1})[7];assert.throws(()=>assertOverlayEdit(t,{...s,sheetId:'s2'}));assert.throws(()=>assertOverlayEdit({...t,row:6},s));assert.throws(()=>assertOverlayEdit(t,{...s,editable:false}));

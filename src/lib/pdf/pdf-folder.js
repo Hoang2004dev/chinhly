@@ -35,6 +35,18 @@ export function matchPdfEntries(entries, query) {
   });
 }
 
+export function matchSheetPdf(entries, sheetName, preferredFile) {
+  const unique = matches => matches.length && matches.every(entry => (entry.key||entry.id)===(matches[0].key||matches[0].id)) ? matches[0] : null;
+  if (preferredFile) return entries.find(entry => entry.key === preferredFile) ?? unique(entries.filter(entry => entry.name === preferredFile));
+  const nameKey = name => stripPdfExt(String(name || '').trim()).normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const key = nameKey(sheetName);
+  if (!key) return null;
+  const exact = entries.filter(entry => nameKey(entry.name) === key);
+  if (exact.length) return unique(exact);
+  const folded = foldSearch(key);
+  return unique(entries.filter(entry => foldSearch(nameKey(entry.name)) === folded));
+}
+
 /** Pick previous/next entry relative to the currently active entry. */
 export function stepPdfEntry(entries, activeEntryId, delta) {
   if (!Array.isArray(entries) || !entries.length) return null;

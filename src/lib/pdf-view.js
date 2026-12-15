@@ -23,6 +23,12 @@ export function pageAt(pages, y) {
   return Math.min(lo, Math.max(0,pages.length-1));
 }
 
+export function visiblePageRange(pages, top, bottom) {
+  const first = pageAt(pages, top), last = pageAt(pages, bottom);
+  const start = first < pages.length - 1 && pages[first].y + pages[first].height <= top ? first + 1 : first;
+  return [start, last > start && pages[last].y >= bottom ? last - 1 : Math.max(start, last)];
+}
+
 export function wheelAmount(event, step) {
   const value = event.deltaY || event.deltaX;
   if (event.deltaMode === 1) return value / 3 * step;

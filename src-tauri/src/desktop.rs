@@ -61,12 +61,14 @@ struct Selected {
 #[derive(Serialize)]
 struct PdfFolderEntry {
     id: String,
+    key: String,
     name: String,
     size: u64,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PdfFolder {
+    key: String,
     name: String,
     entries: Vec<PdfFolderEntry>,
     active_entry_id: Option<String>,
@@ -90,6 +92,9 @@ fn label(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+fn path_key(path: &Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 fn folder_label(path: &Path) -> String {
     let name = label(path);
@@ -124,12 +129,8 @@ impl Registry {
             name: label(&document.path),
             size: document.size,
             id: id.clone(),
-            workbook_key: matches!(document.source, Source::Excel(_)).then(|| {
-                format!(
-                    "{:x}",
-                    Sha256::digest(document.path.as_os_str().as_encoded_bytes())
-                )
-            }),
+            workbook_key: matches!(document.source, Source::Excel(_))
+                .then(|| path_key(&document.path)),
         };
         sessions.insert(id, Arc::new(document));
         Ok(selected)
@@ -251,9 +252,11 @@ async fn load_pdf_folder(
         {
             active_entry_id = Some(id.clone());
         }
+        let key = path_key(&item.path);
         map.insert(id.clone(), item.path);
         entries.push(PdfFolderEntry {
             id,
+            key,
             name: item.name,
             size: item.size,
         });
@@ -266,6 +269,7 @@ async fn load_pdf_folder(
     }
 
     let folder = PdfFolder {
+        key: path_key(&canonical_dir),
         name: folder_label(&canonical_dir),
         entries,
         active_entry_id,
@@ -281,21 +285,30 @@ fn active_pdf_path(active_pdf_id: Option<String>, sessions: &Registry) -> Option
 async fn select_pdf_folder(
     window: WebviewWindow,
     active_pdf_id: Option<String>,
+    use_active_folder: Option<bool>,
     sessions: Sessions<'_>,
     folder_reg: FolderSessions<'_>,
     recent: State<'_, Arc<RecentStore>>,
 ) -> Res<Option<PdfFolder>> {
-    let picked = AsyncFileDialog::new()
-        .set_parent(&window)
-        .set_title("Chọn thư mục chứa PDF")
-        .pick_folder()
-        .await;
-    let Some(picked) = picked else {
-        return Ok(None);
-    };
     let active_path = active_pdf_path(active_pdf_id, &sessions);
-    let (canonical_dir, folder) =
-        load_pdf_folder(picked.path().to_path_buf(), active_path, &folder_reg).await?;
+    let dir = if use_active_folder.unwrap_or(false) {
+        active_path
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("Không tìm thấy thư mục của PDF đang mở.")?
+            .to_path_buf()
+    } else {
+        let picked = AsyncFileDialog::new()
+            .set_parent(&window)
+            .set_title("Chọn thư mục chứa PDF")
+            .pick_folder()
+            .await;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        picked.path().to_path_buf()
+    };
+    let (canonical_dir, folder) = load_pdf_folder(dir, active_path, &folder_reg).await?;
     let store = recent.inner().clone();
     let _ = blocking(move || {
         store
