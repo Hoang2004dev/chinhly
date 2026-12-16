@@ -97,6 +97,19 @@ export function fromTSV(text) {
  if(!ended){push();rows.push(row);}
  return rows;
 }
+function parseSeriesPair(x, y) {
+ if (/^\d{1,15}$/.test(x) && /^\d{1,15}$/.test(y)) {
+   const pad = /^0\d/.test(x) || /^0\d/.test(y) ? Math.max(x.length, y.length) : 1;
+   return { start: BigInt(y), step: BigInt(y) - BigInt(x), pad, suffix: '' };
+ }
+ const mx = /^(\d{1,15})(\/[^\r\n]+)$/.exec(x);
+ const my = /^(\d{1,15})(\/[^\r\n]+)$/.exec(y);
+ if (mx && my && mx[2] === my[2]) {
+   const pad = /^0\d/.test(mx[1]) || /^0\d/.test(my[1]) ? Math.max(mx[1].length, my[1].length) : 1;
+   return { start: BigInt(my[1]), step: BigInt(my[1]) - BigInt(mx[1]), pad, suffix: mx[2] };
+ }
+ return null;
+}
 export function fillPlan(model, source, end, series) {
  const height=source.r2-source.r1+1, width=source.c2-source.c1+1;
  if(Math.max(0,end-source.r2)*width>LIMIT)throw Error('Mỗi thao tác tối đa 50.000 ô.');
@@ -104,10 +117,15 @@ export function fillPlan(model, source, end, series) {
  for(let c=source.c1;c<=source.c2;c++){
    const raw=r=>String(model.cells[addr(r,c)]?.raw??'');
    const x=raw(source.r1),y=raw(source.r2);
-   const seq=series&&height===2&&/^\d{1,15}$/.test(x)&&/^\d{1,15}$/.test(y);
+   const seq=series&&height===2?parseSeriesPair(x,y):null;
    for(let r=source.r2+1;r<=end;r++){
-     const n=seq?BigInt(y)+(BigInt(y)-BigInt(x))*BigInt(r-source.r2):0n;
-     let value=seq?(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(/^0\d/.test(x)||/^0\d/.test(y)?Math.max(x.length,y.length):1,'0'):raw(source.r1+(r-source.r2-1)%height);
+     let value;
+     if(seq){
+       const n=seq.start+seq.step*BigInt(r-source.r2);
+       value=(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(seq.pad,'0')+seq.suffix;
+     }else{
+       value=raw(source.r1+(r-source.r2-1)%height);
+     }
      out.push({r,c,value});
    }
  }

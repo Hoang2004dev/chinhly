@@ -2,6 +2,7 @@
   import {tick,onDestroy} from 'svelte';
   import {sheetDropIndex} from './sheet-tab-drag.js';
   export let sheets=[], activeId='', disabled=false, reorderable=false;
+  export let commentCounts={};
   export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{};
   let strip,lastReveal='',dragId='',dragOrder='',dropGap=-1,dragX=0,scrollFrame=0,suppressClickUntil=0;
   $: order=sheets.map(s=>s.id).join('\0');
@@ -92,10 +93,11 @@
       class:dragged={dragId===sheet.id} class:drop-before={!!dragId&&dropGap===i} class:drop-after={!!dragId&&dropGap===sheets.length&&i===sheets.length-1}
       style={'--tab-color:'+(sheet.color||'transparent')}>
       <button class="tab-label" type="button" role="tab" aria-selected={sheet.id===activeId}
-      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
+      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(commentCounts[sheet.id]?' · '+commentCounts[sheet.id]+' nhận xét chưa giải quyết':'')+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
+      aria-label={sheet.name+(commentCounts[sheet.id]?', '+commentCounts[sheet.id]+' nhận xét chưa giải quyết':'')}
       draggable={reorderable&&!disabled&&sheets.length>1}
       on:dragstart={e=>startDrag(e,sheet.id)} on:dragend={resetDrag}
-      on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span></button>
+      on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}><span class="name">{sheet.name}</span>{#if commentCounts[sheet.id]}<span class="comment-count" aria-hidden="true">{commentCounts[sheet.id]}</span>{/if}</button>
     </div>
   {/each}
 </div>
@@ -109,6 +111,7 @@
   .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
   .tab-label:hover:enabled{background:transparent;border:0}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .comment-count{flex:none;margin-left:5px;padding:1px 5px;border-radius:10px;background:#fff0cc;color:#854d00;font-size:10px;font-weight:600;line-height:14px}
   button[draggable="true"]{cursor:grab}.is-dragging button{cursor:grabbing}.dragged{opacity:.4}
   .drop-before::before,.drop-after::after{content:"";position:absolute;top:1px;bottom:1px;width:2px;background:#1a73e8;pointer-events:none}.drop-before::before{left:-1px}.drop-after::after{right:-1px}
   button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #2177a6;outline-offset:-2px}

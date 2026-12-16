@@ -12,6 +12,7 @@
   export let comments = [];
   export let commentsLoading = false;
   export let commentsError = '';
+  export let pinnedCommentIds = new Set();
   export let sheetName = '';
   export let cellAddr = '';
   export let cellText = '';
@@ -27,6 +28,7 @@
   export let onreplycomment = () => {};
   export let ondeletecomment = () => {};
   export let onjumpcomment = () => {};
+  export let ontogglepin = () => {};
 
   let noteInput;
   let newCommentInput;
@@ -251,6 +253,11 @@
               {/if}
 
               <div class="thread-body">{item.text}</div>
+
+              {#if item.cell && (item.sheet || item.sheetId)}
+                <button type="button" class="link-btn" aria-pressed={pinnedCommentIds.has(item.id)}
+                  on:click={() => ontogglepin(item.id)}>{pinnedCommentIds.has(item.id) ? 'Bỏ ghim khỏi ô' : 'Ghim hiện tại ô'}</button>
+              {/if}
 
               {#if item.replies?.length}
                 <div class="replies">

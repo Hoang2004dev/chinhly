@@ -82,7 +82,10 @@
   let enterDown=true;
   $: unsaved=!!state.dirty||!!overlayEditTarget;
   let container, prefs, leave, saveErrDialog, help, about, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, saveErrInfo=null, recording='', draft={}, navDraft={}, keyIssue='', dragging=false;
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',dailyReportOpen:'Báo cáo: mở danh sách theo ngày',dailyCheckRaSoat:'Báo cáo: check Rà soát file đang xem',dailyCheckDay:'Báo cáo: check Đẩy file đang xem',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  const quickTabPalette=[['Đen','#000000'],['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
+  let quickTabColor='#000000', quickTabColorDraft='#000000';
+  let quickCellColor='#FFFF00', quickCellColorDraft='#FFFF00';
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfRotate:'PDF: xoay 90°',pdfZoomIn:'PDF: phóng to',pdfZoomOut:'PDF: thu nhỏ',pdfMagnifier:'PDF: bật / tắt kính lúp',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',sheetPrev:'Excel/Sheets: tab trước',sheetNext:'Excel/Sheets: tab sau',tabColorMark:'Excel/Sheets: tô / bỏ màu tab nhanh',tabColorClear:'Excel/Sheets: xóa màu tab',cellFillMark:'Excel/Chữ nổi: tô / bỏ màu ô nhanh',cellFillClear:'Excel/Chữ nổi: xóa màu ô',dailyReportOpen:'Báo cáo: mở danh sách theo ngày',dailyCheckRaSoat:'Báo cáo: check Rà soát file đang xem',dailyCheckDay:'Báo cáo: check Đẩy file đang xem',focusExcel:'Focus: chỉ màn Excel / 2 màn',focusPdf:'Focus: chỉ màn PDF / 2 màn',focusToggle:'Focus: màn đang đứng / 2 màn',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
@@ -291,12 +294,26 @@
   function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode}));return true;}catch{return false;}}
   function rememberPdfSync(){try{localStorage.setItem('doi-chieu.pdfSync.v1',syncPdfWithSheet?'1':'0');}catch{}}
   function rememberGridNav(){try{localStorage.setItem('doi-chieu.gridNav.v1',JSON.stringify(gridNav));}catch{}}
-  function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
+  function rememberQuickTabColor(){try{localStorage.setItem('doi-chieu.quickTabColor.v1',quickTabColor);}catch{}}
+  function rememberQuickCellColor(){try{localStorage.setItem('doi-chieu.quickCellColor.v1',quickCellColor);}catch{}}
+  function readable(s){if(!s)return 'Đã tắt';return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
   function adjust(kind,input){const n=stepValue(input.value,steps[kind]);steps={...steps,[kind]:n};input.value=n;remember()}
   function dialogOpen(){return !!document.querySelector('dialog[open]')}
   function show(d){menu=false;viewMenu=false;settingsMenu=false;if(!d.open)d.showModal()}
-  function showKeys(){draft={...keymap};navDraft={...gridNav};recording='';keyIssue='';show(prefs)}
-  function acceptKeys(){keymap={...draft};gridNav={...navDraft};remember();rememberGridNav();prefs.close();excel?.focusGrid()}
+  function showKeys(){draft={...keymap};navDraft={...gridNav};quickTabColorDraft=quickTabColor;quickCellColorDraft=quickCellColor;recording='';keyIssue='';show(prefs)}
+  function acceptKeys(){keymap={...draft};gridNav={...navDraft};quickTabColor=quickTabColorDraft||'#000000';quickCellColor=quickCellColorDraft||'#FFFF00';remember();rememberGridNav();rememberQuickTabColor();rememberQuickCellColor();prefs.close();excel?.focusGrid()}
+  function focusPane(kind){
+    if(busy||overlayEditTarget)return;
+    if(paneMode===kind){setPaneMode('both');tell('Đã hiện lại cả 2 màn.');return;}
+    if(state.editing){tell('Nhận hoặc hủy ô Excel đang sửa trước khi chuyển màn.');return;}
+    setPaneMode(kind);
+    tell(kind==='excel'?'Đang focus màn Excel (bấm lại để hiện 2 màn).':'Đang focus màn PDF (bấm lại để hiện 2 màn).');
+  }
+  function toggleActivePaneFocus(){
+    if(paneMode!=='both'){focusPane(paneMode);return;}
+    const inPdf=!!document.activeElement?.closest?.('.pdf-slot');
+    focusPane(inPdf?'pdf':'excel');
+  }
   function useWasdNavKeys(){
     recording='';
     const usedByOther=Object.values(draft).some(key=>['W','S','A','D'].includes(key));
@@ -756,7 +773,7 @@
   async function findExcel(replace=false){if(!excelFile||busy||overlayEditTarget)return;revealPane('excel');await tick();await excel.find(replace);}
   function inputFocus(node){return !!node?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]')}
   function handleKey(e){
-    if(e.isComposing||e.keyCode===229)return;
+    if(e.isComposing||(e.keyCode===229&&!e.altKey&&!e.ctrlKey&&!e.metaKey))return;
     const code=chord(e);
     if(prefs?.open&&recording){
       if(!code)return;
@@ -777,6 +794,10 @@
     if(overlayEditTarget){
       if(code==='Mod+S'||code==='Mod+Shift+S'){e.preventDefault();e.stopPropagation();saveInlineAndFile(code==='Mod+Shift+S');}
       else if(code==='Escape'){e.preventDefault();e.stopPropagation();cancelOverlayEdit();}
+      else if(keymap.cellFillMark&&code===keymap.cellFillMark){e.preventDefault();e.stopPropagation();excel?.toggleCellFillAt(overlayEditTarget,quickCellColor);}
+      else if(keymap.cellFillClear&&code===keymap.cellFillClear){e.preventDefault();e.stopPropagation();excel?.toggleCellFillAt(overlayEditTarget,'');}
+      else if(keymap.tabColorMark&&code===keymap.tabColorMark){e.preventDefault();e.stopPropagation();excel?.toggleActiveSheetColor(quickTabColor);}
+      else if(keymap.tabColorClear&&code===keymap.tabColorClear){e.preventDefault();e.stopPropagation();excel?.clearActiveSheetColor();}
       return;
     }
     if(dialogOpen())return;
@@ -810,6 +831,19 @@
       if(scrollKey==='dailyReportOpen'){openDailyReport();return;}
       if(scrollKey==='dailyCheckRaSoat'){checkCurrentFile('ra_soat');return;}
       if(scrollKey==='dailyCheckDay'){checkCurrentFile('day');return;}
+      if(scrollKey==='pdfMagnifier'){pdf?.toggleMagnifier();return;}
+      if(scrollKey==='pdfRotate'){pdf?.rotate();return;}
+      if(scrollKey==='pdfZoomIn'){pdf?.zoomBy(1.15);return;}
+      if(scrollKey==='pdfZoomOut'){pdf?.zoomBy(1/1.15);return;}
+      if(scrollKey==='sheetPrev'){excel?.stepActiveSheet(-1);return;}
+      if(scrollKey==='sheetNext'){excel?.stepActiveSheet(1);return;}
+      if(scrollKey==='tabColorMark'){excel?.toggleActiveSheetColor(quickTabColor);return;}
+      if(scrollKey==='tabColorClear'){excel?.clearActiveSheetColor();return;}
+      if(scrollKey==='cellFillMark'){excel?.toggleActiveCellFill(quickCellColor);return;}
+      if(scrollKey==='cellFillClear'){excel?.clearActiveCellFill();return;}
+      if(scrollKey==='focusExcel'){focusPane('excel');return;}
+      if(scrollKey==='focusPdf'){focusPane('pdf');return;}
+      if(scrollKey==='focusToggle'){toggleActivePaneFocus();return;}
       const which=scrollKey.startsWith('pdf')?'pdf':'excel';
       const page={pdfPrev:pageInfo.page-1,pdfNext:pageInfo.page+1,pdfFirst:1,pdfLast:pageInfo.total}[scrollKey];
       if(page!==undefined)pdf?.goPage(page);
@@ -844,6 +878,8 @@
       gsheetRealtime=localStorage.getItem('doi-chieu.gsheetRealtime.v1')!=='0';
       try{dailyReport=normalizeDailyReport(JSON.parse(localStorage.getItem(DAILY_REPORT_STORAGE_KEY)||'null'));}catch{dailyReport={};}
       try{gridNav=normalizeGridNav(JSON.parse(localStorage.getItem('doi-chieu.gridNav.v1')||'null'));}catch{gridNav={...defaultGridNav};}
+      try{const savedColor=localStorage.getItem('doi-chieu.quickTabColor.v1');if(savedColor)quickTabColor=savedColor;}catch{}
+      try{const savedCellColor=localStorage.getItem('doi-chieu.quickCellColor.v1');if(savedCellColor)quickCellColor=savedCellColor;}catch{}
       overlaySettings=normalizeOverlay(s.overlaySettings);
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
@@ -1025,19 +1061,19 @@
   {#if restoreNotice}<div class="restore-notice" role="status"><span>{restoreNotice}</span><button aria-label="Đóng thông báo mở lại tệp" on:click={()=>restoreNotice=''}>Đóng</button></div>{/if}
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
     <button aria-label="Tab trước" title="Tab Excel trước" disabled={!excelFile||state.sheetIndex<=0} on:click={()=>run(()=>excel.stepSheet(-1))}>‹ Trước</button>
-    <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)}/>
+    <SheetTabs sheets={state.sheets||[]} commentCounts={state.commentCounts||{}} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)}/>
     <button title="Tìm sheet (Ctrl+G)" disabled={!excelFile||state.frozen} on:click={()=>excel.findSheet()}>{state.sheetCount?state.sheetIndex+1:0}/{state.sheetCount||0} ▾</button>
     <button aria-label="Tab sau" title="Tab Excel sau" disabled={!excelFile||state.sheetIndex>=state.sheetCount-1} on:click={()=>run(()=>excel.stepSheet(1))}>Sau ›</button>
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList} onmarkchange={info=>handleTabMarkChange('ra_soat',info)} onsheetmark={handleSheetTabMark}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} focused={paneMode==='excel'} {quickTabColor} onfocuspane={()=>focusPane('excel')} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList} onmarkchange={info=>handleTabMarkChange('ra_soat',info)} onsheetmark={handleSheetTabMark}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet} onmarkchange={info=>handleTabMarkChange('day',info)}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} focused={paneMode==='pdf'} onfocuspane={()=>focusPane('pdf')} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet} onmarkchange={info=>handleTabMarkChange('day',info)}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -1061,12 +1097,55 @@
 </dialog>
 <dialog class="preferences" bind:this={prefs} on:close={()=>{recording='';keyIssue=''}}><h2>Phím tắt thao tác nhanh</h2><p class="pref-lead">Chọn phím bên phải rồi nhấn phím hoặc tổ hợp mới để gán.</p>
   {#each Object.entries(labels) as [id,label]}
-    {#if id==='pdfPrev'}<div class="page-key-note"><strong>Chuyển trang PDF</strong><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{#if keyIssue&&!recording}<p class="key-alert" role="alert">{keyIssue}</p>{/if}{/if}
+    {#if id==='pdfPrev'}<div class="page-key-note"><strong>Chuyển trang & thao tác PDF</strong><button on:click={useSinglePageKeys}>Dùng F7 / F8</button></div>{#if keyIssue&&!recording}<p class="key-alert" role="alert">{keyIssue}</p>{/if}{/if}
     {#if id==='pdfFilePrev'}<div class="page-key-note"><strong>Chuyển file PDF trong thư mục</strong></div>{/if}
     {#if id==='excelFilePrev'}<div class="page-key-note"><strong>Chuyển file Excel trong thư mục</strong></div>{/if}
+    {#if id==='sheetPrev'}
+      <div class="page-key-note"><strong>Tab trang tính & màu tab nhanh</strong></div>
+      <div class="quick-color-row">
+        <span>Màu tab khi bấm phím tắt:</span>
+        <div class="quick-swatches" role="radiogroup" aria-label="Chọn màu tab nhanh">
+          {#each quickTabPalette as [cname,chex]}
+            <button
+              type="button"
+              class="swatch-btn"
+              class:selected={quickTabColorDraft.toUpperCase()===chex}
+              style:background={chex}
+              title={cname}
+              aria-label={'Màu tab '+cname}
+              aria-checked={quickTabColorDraft.toUpperCase()===chex}
+              role="radio"
+              on:click={()=>{quickTabColorDraft=chex;}}
+            ></button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if id==='cellFillMark'}
+      <div class="page-key-note"><strong>Tô màu ô nhanh (Excel / Chữ nổi)</strong></div>
+      <div class="quick-color-row">
+        <span>Màu nền ô khi bấm phím tắt:</span>
+        <div class="quick-swatches" role="radiogroup" aria-label="Chọn màu ô nhanh">
+          {#each quickTabPalette as [cname,chex]}
+            <button
+              type="button"
+              class="swatch-btn"
+              class:selected={quickCellColorDraft.toUpperCase()===chex}
+              style:background={chex}
+              title={cname}
+              aria-label={'Màu ô '+cname}
+              aria-checked={quickCellColorDraft.toUpperCase()===chex}
+              role="radio"
+              on:click={()=>{quickCellColorDraft=chex;}}
+            ></button>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if id==='dailyReportOpen'}<div class="page-key-note"><strong>Báo cáo đã check theo ngày</strong></div>{/if}
+    {#if id==='focusExcel'}<div class="page-key-note"><strong>Focus vào 1 màn</strong></div>{/if}
     {#if id==='overlayRowDec'}<div class="page-key-note"><strong>Chữ nổi PDF (Từ hàng)</strong></div>{/if}
-    <div class="keyrow"><span>{label}</span><div class="binding-controls"><button aria-label={'Đổi phím '+label} on:click={()=>{recording=id;keyIssue=''}}>{recording===id?'Nhấn phím mới…':readable(draft[id]||defaultKeys[id])}</button>{#if recording===id}<button class="cancel-recording" on:click={()=>{recording='';keyIssue=''}}>Hủy gán</button>{/if}</div></div>
+    <div class="keyrow"><span>{label}</span><div class="binding-controls"><button aria-label={'Đổi phím '+label} on:click={()=>{recording=id;keyIssue=''}}>{recording===id?'Nhấn phím mới…':(draft[id]?readable(draft[id]):'Đã tắt')}</button>{#if recording===id}<button class="cancel-recording" on:click={()=>{recording='';keyIssue=''}}>Hủy gán</button>{:else if draft[id]}<button class="cancel-recording" on:click={()=>{draft={...draft,[id]:''};keyIssue='';}}>Tắt</button>{/if}</div></div>
     {#if keyIssue&&recording===id}<p class="key-alert" role="alert">{keyIssue}</p>{/if}
   {/each}
   <div class="page-key-note"><strong>Điều hướng ô bảng tính (Sheets / Excel)</strong><div class="binding-controls"><button on:click={useWasdNavKeys}>Dùng W/S/A/D</button><button on:click={clearNavKeys}>Tắt cả 4</button></div></div>
@@ -1175,4 +1254,8 @@
   .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}
   .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600}
   .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e1e8ed;margin-top:12px;padding:12px 0 4px;font-size:12px}.page-key-note button{flex:none;color:#35654d}
+  .quick-color-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 8px;font-size:12px;color:#4a6070;flex-wrap:wrap}
+  .quick-swatches{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .swatch-btn{width:20px;height:20px;padding:0;border-radius:4px;border:2px solid #cbd5de;cursor:pointer}
+  .swatch-btn.selected{border-color:#1f74b0;box-shadow:0 0 0 2px #b6d7f0;transform:scale(1.08)}
 </style>

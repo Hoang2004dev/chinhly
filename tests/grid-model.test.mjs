@@ -25,11 +25,13 @@ test('Excel clipboard round trips tabs, quotes, line breaks and terminal newline
   assert.deepEqual(fromTSV(toTSV(rows)),rows);assert.deepEqual(fromTSV('a\tb\r\n'),[['a','b']]);
   assert.throws(()=>selectedPoints({r1:1,r2:70000,c1:1,c2:1}));
 });
-test('fill series preserves zeroes, does not infer folio or adjust formula',()=>{
- const data={cells:{A1:{raw:'08'},A2:{raw:'09'},B1:{raw:'01-02'},B2:{raw:'03-04'},C1:{raw:'=A1'}}};
+test('fill series preserves zeroes, increments slash doc numbers, does not infer folio or adjust formula',()=>{
+ const data={cells:{A1:{raw:'08'},A2:{raw:'09'},B1:{raw:'01-02'},B2:{raw:'03-04'},C1:{raw:'=A1'},D1:{raw:'36/2015'},D2:{raw:'37/2015'},E1:{raw:'08/2015/QĐ'},E2:{raw:'09/2015/QĐ'}}};
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:1,c2:1},4,true).map(p=>p.value),['10','11']);
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:2,c2:2},4,true).map(p=>p.value),['01-02','03-04']);
  assert.equal(fillPlan(data,{r1:1,r2:1,c1:3,c2:3},2,false)[0].value,'=A1');
+ assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:4,c2:4},5,true).map(p=>p.value),['38/2015','39/2015','40/2015']);
+ assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:5,c2:5},4,true).map(p=>p.value),['10/2015/QĐ','11/2015/QĐ']);
 });
 test('sheet search accepts Vietnamese accents and ranks exact result first',()=>{
  const s=['1-10','Sổ hộ tịch','1-1'].map(name=>({name}));

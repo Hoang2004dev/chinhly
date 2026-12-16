@@ -181,3 +181,25 @@ test('grid cell navigation keys default to W/S/A/D, support custom remapping and
   const altNav=normalizeGridNav({cellUp:'Alt+I',cellDown:'Alt+K',cellLeft:'Alt+J',cellRight:'Alt+L'});
   assert.deepEqual(gridNavDirection({key:'l',altKey:true},altNav),{delta:[0,1],extend:false});
 });
+
+test('all shortcuts can be disabled individually and new rotate/tabColor/focus shortcuts resolve',()=>{
+  const disabled=normalizeKeymap({...defaultKeys,pdfRotate:'',tabColorMark:'',focusToggle:''});
+  assert.equal(disabled.pdfRotate,'');
+  assert.equal(disabled.tabColorMark,'');
+  assert.equal(disabled.focusToggle,'');
+  assert.equal(shortcutAction(event('r',{shiftKey:true}),disabled,{protectedFocus:true}),'');
+  assert.equal(shortcutAction(event('c'),disabled,{protectedFocus:true}),'');
+  assert.equal(shortcutAction(event('z'),disabled,{protectedFocus:true}),'');
+
+  const full=normalizeKeymap(defaultKeys);
+  assert.equal(shortcutAction(event('r',{shiftKey:true}),full,{protectedFocus:true}),'pdfRotate');
+  assert.equal(shortcutAction(event('c'),full,{protectedFocus:true}),'tabColorMark');
+  assert.equal(shortcutAction(event('1'),full,{pdfVisible:false,excelVisible:true,protectedFocus:true}),'focusExcel');
+  assert.equal(shortcutAction(event('2'),full,{pdfVisible:true,excelVisible:false,protectedFocus:true}),'focusPdf');
+  assert.equal(shortcutAction(event('z'),full,{protectedFocus:true}),'focusToggle');
+
+  const customAlt=normalizeKeymap({...defaultKeys,tabColorMark:'Alt+/'});
+  assert.equal(shortcutAction(event('/'),customAlt,{protectedFocus:true}),'tabColorMark');
+  assert.equal(shortcutAction(event('c'),full,{excelVisible:false,pdfVisible:true,protectedFocus:true}),'tabColorMark');
+  assert.equal(shortcutAction(event('h'),full,{excelVisible:false,pdfVisible:true,protectedFocus:true}),'cellFillMark');
+});

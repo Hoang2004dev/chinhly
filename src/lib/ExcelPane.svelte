@@ -2,6 +2,8 @@
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import { assertOverlayEdit } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
+  import { countSheetComments } from './comment-counts.js';
+  import { COMMENT_PINS_KEY, readCommentPins, toggleCommentPin, pinnedCommentsByCell } from './comment-pins.js';
   import ExcelFileTabs from './excel/ExcelFileTabs.svelte';
   import { countSheetRecordsFromRow } from './daily-report.js';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
@@ -20,7 +22,7 @@
   } from './grid-model.js';
 
   export let enterDown = true;
-  export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, overlayEditing = false, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
+  export let scrollStep = 80, navKeys = defaultGridNav, realtimeSync = true, overlayEditing = false, focused = false, quickTabColor = '#000000', onfocuspane = null, onrealtimetoggle = () => {}, onstate = () => {}, onoverlay = () => {};
   export let folderName = '', folderEntries = [], activeFolderEntryId = '', loadingEntryId = '';
   export let excelFileKeys = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
   export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {}, onmarkchange = () => {}, onsheetmark = () => {};
@@ -34,6 +36,43 @@
   export function toggleActiveExcelMark(){return fileTabs?.toggleActiveMark()??null;}
   export function ensureActiveExcelMarked(markId='done'){return fileTabs?.ensureActiveMarked(markId)??null;}
   export function clearAllExcelMarks(){fileTabs?.clearAllSavedMarks?.();}
+  export function stepActiveSheet(delta){return fire(stepSheet(delta));}
+  export function toggleActiveSheetColor(color='#000000'){
+    if(!sheetId||!book){status='Chưa mở bảng Excel hoặc Google Sheets.';return;}
+    if(frozen||working)return;
+    const cur=info.sheets.find(s=>s.id===sheetId)?.color||'';
+    const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
+    return fire(mutateSheet(sheetId,'color',next,{keepSelection:true,focus:true}));
+  }
+  export function clearActiveSheetColor(){
+    if(!sheetId||!book){status='Chưa mở bảng Excel hoặc Google Sheets.';return;}
+    if(frozen||working)return;
+    return fire(mutateSheet(sheetId,'color','',{keepSelection:true,focus:true}));
+  }
+  export function toggleActiveCellFill(color='#FFFF00'){
+    if(!ready())return;
+    const cur=selected.style?.fill||'';
+    const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
+    format({fill:next});
+    status=(next?'Đã tô màu ô ':'Đã xóa màu ô ')+addr(cell.r,cell.c)+'.';
+  }
+  export function clearActiveCellFill(){
+    if(!ready())return;
+    format({fill:''});
+    status='Đã xóa màu ô '+addr(cell.r,cell.c)+'.';
+  }
+  export async function toggleCellFillAt(target,color='#FFFF00'){
+    if(!target||!book||frozen||info.readOnly)return;
+    const sid=target.sheetId||sheetId;
+    const sh=sid===sheetId&&model?model:await book.sheet(sid).catch(()=>null);
+    if(!sh||sh.protected)return;
+    const key=addr(target.r,target.c);
+    const cur=sh.cells?.[key]?.style?.fill||'';
+    const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
+    await syncDraft();
+    await queueEdit(sid,[{r:target.r,c:target.c,format:{fill:next}}]);
+    status=(next?'Đã tô màu ô ':'Đã xóa màu ô ')+key+'.';
+  }
   export function countActiveSheetRecords(startRow=5){return model?countSheetRecordsFromRow(model.cells,startRow):0;}
   export async function collectMarkedSheets(startRow=5){
     if(!book)return [];
@@ -63,6 +102,13 @@
   let rowError='', axisMenu=null;
   let noteOpen=false, noteTarget=null, noteDraft='', noteBusy=false, noteError='';
   let commentsOpen=false, comments=[], commentsLoading=false, commentsError='';
+  let pinnedCommentIds=readCommentPins(localStorage);
+  $: pinnedCells=pinnedCommentsByCell(comments,pinnedCommentIds,sheetId,model?.name);
+  function togglePin(id){
+    pinnedCommentIds=toggleCommentPin(pinnedCommentIds,id);
+    try{localStorage.setItem(COMMENT_PINS_KEY,JSON.stringify([...pinnedCommentIds]));}
+    catch{status='Không thể ghi nhớ trạng thái ghim trên máy này.';}
+  }
   let hoverNote=null;
   let syncState='idle', syncError='', lastSyncAt='', syncInFlight=false, pushTimer=null, pollTimer=null, pollDelay=5000, pollTicks=0;
   $: isGoogleBook=book?.kind==='google';
@@ -76,6 +122,7 @@
       .map(c=>c.cell.toUpperCase())
   );
   $: openCommentCount=(comments||[]).filter(c=>!c.resolved).length;
+  $: commentCounts=countSheetComments(info.sheets,comments);
   $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
@@ -110,7 +157,7 @@
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked});
+  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,commentCounts,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
@@ -565,6 +612,7 @@
     if(frozen||!book)return;await syncDraft();return serial(async()=>{
       remember();state(await (redo?book.redo():book.undo()));info=await book.info();
       await setSheet(info.sheets.some(s=>s.id===sheetId)?sheetId:info.active||info.sheets[0].id);
+      await loadComments(true);
       hits=[];queryVersion++;focusGrid();
     });
   }
@@ -832,6 +880,7 @@
           (sheetId!==id?sheetId:info.sheets[Math.min(previous,info.sheets.length-1)].id):id;
         await setSheet(active);hits=[];queryVersion++;
       });
+      if(book.kind!=='google')await loadComments(true);
       if(action==='color'){
         const targetSheet=info.sheets.find(s=>s.id===id);
         const cells=id===sheetId&&model?model.cells:(await book.sheet(id).catch(()=>null))?.cells;
@@ -839,7 +888,7 @@
         onsheetmark({sheetId:id,name:targetSheet?.name||oldName,color:value||'',marked:!!value,vbCount});
       }
       status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
-        delete:'Đã xóa sheet '+oldName,color:'Đã cập nhật màu tab '+oldName,
+        delete:'Đã xóa sheet '+oldName,color:(value?'Đã tô màu tab ':'Đã xóa màu tab ')+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
       if(dialogs?.isLookupOpen())closeLookup();else if(focus)focusGrid();
       return true;
@@ -1155,6 +1204,16 @@
         >↻</button>
       </div>
     {/if}
+    {#if onfocuspane}
+      <button
+        type="button"
+        class="focus-pane-btn"
+        class:active={focused}
+        aria-pressed={focused}
+        title={focused ? 'Thoát Focus, hiện lại cả 2 màn' : 'Focus toàn bộ màn hình cho bảng Excel'}
+        on:click={onfocuspane}
+      >{focused ? '◫ 2 màn' : '⛶ Focus'}</button>
+    {/if}
   </header>
   {#if tools}
     <ExcelFormatBar
@@ -1227,6 +1286,15 @@
               on:pointerleave={()=>{if(hoverNote?.address===cellKey)hoverNote=null;}}
               style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text)}><span class="cell-value">{value?.text??''}</span>{#if hasComment}<span class="comment-mark" title="Ô có nhận xét (Ctrl+Alt+M)" aria-hidden="true"></span>{:else if value?.note}<span class="note-mark" aria-hidden="true"></span>{/if}{#if hasComment&&value?.note}<span class="note-dot" aria-hidden="true"></span>{/if}</div>
           {/each}
+          {#each view.cells as p (p.r+':'+p.c)}
+            {@const pinned=pinnedCells[addr(p.r,p.c)]}
+            {#if pinned?.length}
+              <div class="pinned-comments" style={'left:'+(LEFT+xs[p.c-1])+'px;top:'+(TOP+ys[p.r2])+'px;'} title={pinned.map(c=>c.text).join('\n\n')}>
+                <strong>📌 {addr(p.r,p.c)}</strong>
+                {#each pinned as item (item.id)}<div class="pinned-comment">{item.text}</div>{/each}
+              </div>
+            {/if}
+          {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
             <span class="knob" title="Kéo xuống để điền" style={'left:'+(LEFT+xs[outline.c2]-5)+'px;top:'+(TOP+ys[outline.r2]-5)+'px;'}></span>
@@ -1250,8 +1318,16 @@
   </div>
   <div class="tabline">
     <button title="Tìm tab" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
+    <button
+      type="button"
+      class="quick-tab-color-btn"
+      disabled={!sheetId||!book||frozen||working}
+      title={'Tô / bỏ màu tab nhanh'+(excelFileKeys.tabColorMark?' ('+excelFileKeys.tabColorMark.replace('Mod','Ctrl')+')':'')}
+      aria-label="Tô hoặc bỏ màu tab nhanh"
+      on:click={()=>toggleActiveSheetColor(quickTabColor)}
+    ><span class="quick-color-dot" style:background={quickTabColor}></span></button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
-    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
+    <SheetTabs sheets={info.sheets} {commentCounts} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
   </div>
   <div class="file-tabline">
@@ -1306,6 +1382,7 @@
   {comments}
   {commentsLoading}
   {commentsError}
+  {pinnedCommentIds}
   sheetName={model?.name||''}
   cellAddr={model?addr(cell.r,cell.c):''}
   cellText={selected.text||''}
@@ -1320,6 +1397,7 @@
   onreplycomment={handleReplyComment}
   ondeletecomment={handleDeleteComment}
   onjumpcomment={item=>fire(handleJumpComment(item))}
+  ontogglepin={togglePin}
 />
 
 <ExcelDialogs
@@ -1362,6 +1440,9 @@
   .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid #dce3ea;background:#f8fafc;flex:none}
   .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#365276}
   .live-wrap{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
+  .focus-pane-btn{margin-left:auto;flex:none;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#365268}
+  .live-wrap + .focus-pane-btn{margin-left:4px}
+  .focus-pane-btn.active{background:#e2effa;border-color:#84b4d8;color:#165685}
   .live-pill{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#52667a}
   .live-pill.live-on{background:#e7f6ee;border-color:#96cfb1;color:#1b6142}
   .live-pill.live-busy{background:#e8f2fb;border-color:#99c2e6;color:#1b5583}
@@ -1388,6 +1469,9 @@
   .note-preview{position:fixed;z-index:70;max-width:280px;max-height:220px;overflow:auto;padding:7px 9px;background:#fffdf0;border:1px solid #d7c78a;border-radius:6px;box-shadow:0 6px 20px rgba(24,42,58,.18);pointer-events:none;font:12px/1.4 "Segoe UI",system-ui,sans-serif;color:#233547}
   .note-preview-head{font-size:11px;font-weight:700;color:#6b5c22;margin-bottom:3px}
   .note-preview-body{white-space:pre-wrap;overflow-wrap:anywhere}
+  .pinned-comments{position:absolute;z-index:2;pointer-events:none;width:200px;max-height:130px;overflow:hidden;box-sizing:border-box;padding:5px 8px;border:1px solid #d5a64b;border-radius:4px;background:#fff8df;box-shadow:0 3px 9px #26384a33;color:#423517;font:12px/1.35 "Segoe UI",system-ui,sans-serif}
+  .pinned-comments strong{display:block;font-size:11px;color:#805800}
+  .pinned-comment{white-space:pre-wrap;overflow-wrap:anywhere}.pinned-comment+.pinned-comment{margin-top:4px;border-top:1px solid #ead8a4;padding-top:4px}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
@@ -1398,6 +1482,8 @@
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
+  .quick-tab-color-btn{flex:none;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+  .quick-color-dot{width:12px;height:12px;border-radius:3px;border:1px solid #94a3b8}
   .file-tabline{display:flex;align-items:center;min-width:0;padding:3px 6px;border-top:1px solid #d6dfe6;background:#f4f7fa;flex:none}
   .counter{flex:none;font-size:11px}
 </style>
