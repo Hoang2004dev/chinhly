@@ -1,194 +1,235 @@
 <script>
   import { tick } from 'svelte';
   import { googleAuthStatus, googleSaveServiceAccountConfig } from './gsheet-api.js';
-  import { loadRecentSheets, parseGoogleSheetUrl } from './gsheet-url.js';
+  import { loadSheetLinks, removeSheetLink, saveSheetLink } from './gsheet-url.js';
 
   export let onopen = async () => {};
-  export let onstatus = () => {};
 
-  let dialog, urlInput;
-  let auth = { configured: false, signedIn: false, email: null };
-  let url = '';
-  let recent = [];
-  let working = false;
-  let error = '';
-  let notice = '';
-  let configText = '';
-  let editingConfig = false;
+  let dialog, urlInput, configInput;
+  let links = [], editingLink = null, removingUrl = '';
+  let auth = null, authRequest = 0, authError = '';
+  let savingConfig = false, openingUrl = '';
+  let error = '', notice = '', configText = '', editingConfig = false;
+  $: working = savingConfig || !!openingUrl;
 
-  export async function open(initialUrl = '') {
-    error = '';
-    notice = '';
-    configText = '';
-    editingConfig = false;
-    url = initialUrl || '';
-    recent = loadRecentSheets();
-    if (!dialog.open) dialog.showModal();
-    working = true;
+  export async function open() {
+    if (dialog.open) return;
+    error = ''; notice = ''; authError = '';
+    editingLink = null; removingUrl = ''; auth = null;
+    links = [];
+    try { links = loadSheetLinks(localStorage); }
+    catch { error = 'Không đọc được danh sách liên kết trên máy.'; }
+    dialog.showModal();
+
+    const request = ++authRequest;
     try {
-      auth = await googleAuthStatus();
+      const status = await googleAuthStatus();
+      if (request === authRequest) auth = status;
     } catch (e) {
-      auth = { configured: false, signedIn: false, email: null };
-      error = String(e?.message || e);
-    } finally {
-      working = false;
-      editingConfig = !auth.signedIn;
-      await tick();
-      if (auth.signedIn) urlInput?.focus();
+      if (request !== authRequest) return;
+      auth = { signedIn: false };
+      authError = String(e?.message || e);
     }
   }
 
   function clearConfigInput() {
     configText = '';
     editingConfig = false;
+    authError = '';
   }
 
   function close() {
-    if (!working && dialog?.open) dialog.close();
+    if (!working && dialog.open) dialog.close();
+  }
+
+  async function editLink(item = null) {
+    error = ''; notice = ''; removingUrl = '';
+    editingLink = { name: item?.name ?? '', url: item?.url ?? '', originalUrl: item?.url ?? '' };
+    await tick();
+    urlInput?.focus();
+  }
+
+  async function saveLink(event) {
+    error = ''; notice = '';
+    const openAfterSaving = event.submitter?.value === 'open';
+    const updating = !!editingLink.originalUrl;
+    try {
+      const saved = saveSheetLink(localStorage, editingLink, editingLink.originalUrl);
+      links = saved.links;
+      editingLink = null;
+      notice = updating ? 'Đã cập nhật liên kết.' : 'Đã thêm liên kết.';
+      if (openAfterSaving) await openLink(saved.link);
+    } catch (e) {
+      error = String(e?.message || e);
+    }
+  }
+
+  function deleteLink(url) {
+    error = ''; notice = '';
+    try {
+      links = removeSheetLink(localStorage, url);
+      if (editingLink?.originalUrl === url) editingLink = null;
+      removingUrl = '';
+      notice = 'Đã xóa liên kết khỏi danh sách.';
+    } catch (e) {
+      error = String(e?.message || e);
+    }
+  }
+
+  async function showConfig() {
+    authError = '';
+    editingConfig = true;
+    await tick();
+    configInput?.focus();
   }
 
   async function saveConfig() {
-    if (working || !configText.trim()) return;
-    error = '';
-    notice = '';
-    working = true;
+    authError = '';
+    savingConfig = true;
     try {
       auth = await googleSaveServiceAccountConfig(configText);
       clearConfigInput();
       notice = 'Đã lưu cấu hình tài khoản dịch vụ.';
-      await tick();
-      urlInput?.focus();
     } catch (e) {
-      error = String(e?.message || e);
+      authError = String(e?.message || e);
     } finally {
-      working = false;
+      savingConfig = false;
     }
   }
 
-  async function submitUrl(targetUrl = url) {
-    if (working) return;
-    error = '';
-    notice = '';
+  async function openLink(link) {
+    if (working || !auth?.signedIn) return;
+    error = ''; removingUrl = '';
+    openingUrl = link.url;
     try {
-      parseGoogleSheetUrl(targetUrl);
-    } catch (e) {
-      error = String(e?.message || e);
-      return;
-    }
-    if (!auth.signedIn) {
-      error = 'Chưa cấu hình tài khoản dịch vụ Google Sheets. Xem HUONG_DAN_GOOGLE_SHEET.txt.';
-      return;
-    }
-    working = true;
-    try {
-      const opened = await onopen(targetUrl.trim());
-      if (opened !== false) dialog.close();
+      if (await onopen(link.url) !== false) dialog.close();
     } catch (e) {
       error = String(e?.message || e);
     } finally {
-      working = false;
+      openingUrl = '';
     }
   }
 </script>
 
-<dialog bind:this={dialog} class="gsheet-dialog" aria-label="Mở Google Sheet trực tiếp" on:cancel|preventDefault={close} on:close={clearConfigInput}>
-  <h2>Mở Google Sheet trực tiếp</h2>
+<dialog bind:this={dialog} class="gsheet-dialog" aria-labelledby="gsheet-heading" on:cancel|preventDefault={close} on:close={clearConfigInput}>
+  <h2 id="gsheet-heading">Google Sheet</h2>
+
+  <div class="list-heading">
+    <h3>Liên kết đã lưu</h3>
+    <button class="primary" type="button" disabled={working || !!editingLink} on:click={() => editLink()}>Thêm liên kết</button>
+  </div>
+
+  {#if editingLink}
+    <form class="link-form" on:submit|preventDefault={saveLink}>
+      <strong>{editingLink.originalUrl ? 'Sửa liên kết' : 'Thêm liên kết'}</strong>
+      <label for="gsheet-name-input">Tên hiển thị (tùy chọn)</label>
+      <input id="gsheet-name-input" type="text" bind:value={editingLink.name} disabled={working} />
+      <label for="gsheet-url-input">Đường link hoặc mã Google Sheet</label>
+      <input id="gsheet-url-input" bind:this={urlInput} type="text" bind:value={editingLink.url} disabled={working} required
+        placeholder="https://docs.google.com/spreadsheets/d/…" spellcheck="false" autocomplete="off" />
+      <div class="actions">
+        <button class="primary" type="submit" disabled={working || !editingLink.url.trim()}>Lưu liên kết</button>
+        {#if auth?.signedIn}
+          <button type="submit" value="open" disabled={working || !editingLink.url.trim()}>Lưu và mở</button>
+        {/if}
+        <button type="button" disabled={working} on:click={() => { editingLink = null; error = ''; }}>Hủy</button>
+      </div>
+    </form>
+  {/if}
+
+  {#if links.length}
+    <ul class="link-list">
+      {#each links as item (item.url)}
+        <li>
+          <div class="link-details">
+            <strong title={item.name}>{item.name}</strong>
+            <small title={item.url}>{item.url}</small>
+          </div>
+          <div class="actions">
+            <button type="button" aria-label={'Mở ' + item.name} disabled={working || !!editingLink || !auth?.signedIn} on:click={() => openLink(item)}>
+              {openingUrl === item.url ? 'Đang mở…' : 'Mở'}
+            </button>
+            <button type="button" aria-label={'Sửa ' + item.name} disabled={working || !!editingLink} on:click={() => editLink(item)}>Sửa</button>
+            <button type="button" aria-label={'Xóa ' + item.name} disabled={working || !!editingLink} on:click={() => { removingUrl = item.url; error = ''; notice = ''; }}>Xóa</button>
+          </div>
+          {#if removingUrl === item.url}
+            <div class="confirm-remove">
+              <span>Xóa liên kết “{item.name}” khỏi danh sách?</span>
+              <div class="actions">
+                <button class="remove" type="button" disabled={working} on:click={() => deleteLink(item.url)}>Xóa liên kết</button>
+                <button type="button" disabled={working} on:click={() => removingUrl = ''}>Hủy</button>
+              </div>
+            </div>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {:else if !editingLink}
+    <p class="empty-links">Chưa có liên kết đã lưu.</p>
+  {/if}
+
+  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+  {#if error}<p class="err" role="alert">{error}</p>{/if}
 
   <div class="account-box">
     <div class="account-info">
       <strong>Tài khoản dịch vụ Google Sheets</strong>
-      {#if auth.signedIn}
-        <span class="badge ok">Đã cấu hình{auth.email ? ' · ' + auth.email : ''}</span>
-        <small>Hãy chia sẻ bảng tính với tài khoản dịch vụ này để mở và chỉnh sửa.</small>
+      {#if !auth}
+        <small>Đang kiểm tra cấu hình…</small>
+      {:else if auth.signedIn}
+        <small class="notice">{auth.email || 'Đã cấu hình tài khoản dịch vụ'}</small>
+        <small>Chia sẻ bảng tính với tài khoản này để mở và chỉnh sửa.</small>
       {:else}
-        <span class="badge warn">Chưa cấu hình tài khoản dịch vụ</span>
-        <small>Dán cấu hình JSON service account để kết nối Google Sheets.</small>
+        <small>Cần cấu hình tài khoản dịch vụ để mở bảng tính.</small>
       {/if}
     </div>
-    {#if auth.signedIn && !editingConfig}
-      <button type="button" disabled={working} on:click={() => { editingConfig = true; error = ''; notice = ''; }}>Thay cấu hình</button>
+    {#if auth && !editingConfig}
+      <button type="button" disabled={working} on:click={showConfig}>{auth.signedIn ? 'Thay cấu hình' : 'Cấu hình'}</button>
     {/if}
   </div>
 
   {#if editingConfig}
     <form class="config-form" on:submit|preventDefault={saveConfig}>
       <label for="service-account-json">Cấu hình JSON service account</label>
-      <textarea id="service-account-json" bind:value={configText} disabled={working} rows="13" spellcheck="false" autocomplete="off" placeholder={'{\n  "type": "service_account",\n  "project_id": "",\n  "private_key_id": "",\n  "private_key": "",\n  "client_email": "",\n  "client_id": "",\n  "auth_uri": "",\n  "token_uri": "",\n  "auth_provider_x509_cert_url": "",\n  "client_x509_cert_url": "",\n  "universe_domain": ""\n}'}></textarea>
+      <textarea id="service-account-json" bind:this={configInput} bind:value={configText} disabled={working} rows="8" spellcheck="false" autocomplete="off"></textarea>
       <small>Cấu hình được lưu trong tệp google-sheet.json trên máy này.</small>
-      <div class="config-actions">
-        <button class="primary" type="submit" disabled={working || !configText.trim()}>{working ? 'Đang lưu…' : 'Lưu cấu hình'}</button>
-        {#if auth.signedIn}<button type="button" disabled={working} on:click={clearConfigInput}>Hủy</button>{/if}
+      <div class="actions">
+        <button class="primary" type="submit" disabled={working || !configText.trim()}>{savingConfig ? 'Đang lưu…' : 'Lưu cấu hình'}</button>
+        <button type="button" disabled={working} on:click={clearConfigInput}>Hủy</button>
       </div>
     </form>
   {/if}
-
-  <form class="url-form" on:submit|preventDefault={() => submitUrl(url)}>
-    <label for="gsheet-url-input">Đường link Google Sheet</label>
-    <div class="url-row">
-      <input
-        id="gsheet-url-input"
-        bind:this={urlInput}
-        type="text"
-        placeholder="https://docs.google.com/spreadsheets/d/..."
-        bind:value={url}
-        disabled={working}
-      />
-      <button type="submit" class="primary" disabled={working || !auth.signedIn || !url.trim()}>
-        {working ? 'Đang mở…' : 'Mở Sheet'}
-      </button>
-    </div>
-    <small>Mọi thay đổi nội dung ô và Chữ nổi sẽ tự động đồng bộ realtime hai chiều lên Google Sheet.</small>
-  </form>
-
-  {#if recent.length}
-    <div class="recent-box">
-      <strong>Mở gần đây</strong>
-      <div class="recent-list">
-        {#each recent as item (item.spreadsheetId)}
-          <button
-            class="recent-item"
-            disabled={working || !auth.signedIn}
-            title={item.url}
-            on:click={() => submitUrl(item.url)}
-          >
-            <span>{item.name}</span>
-            <small>{item.spreadsheetId.slice(0, 18)}…</small>
-          </button>
-        {/each}
-      </div>
-    </div>
-  {/if}
-
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-  {#if error}<p class="err" role="alert">{error}</p>{/if}
+  {#if authError}<p class="err" role="alert">{authError}</p>{/if}
 
   <div class="dialog-buttons">
-    <button disabled={working} on:click={close}>Đóng</button>
+    <button type="button" disabled={working} on:click={close}>Đóng</button>
   </div>
 </dialog>
 
 <style>
-  .gsheet-dialog { width: min(560px, 92vw); max-height: 90dvh; overflow: auto; }
-  .account-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: #f3f7f5; border: 1px solid #d1dfd8; border-radius: 6px; margin-bottom: 12px; flex-wrap: wrap; }
-  .account-info { display: flex; flex-direction: column; gap: 3px; }
-  .badge { font-size: 12px; }
-  .badge.ok { color: #1e6b46; }
-  .badge.warn { color: #8c5a18; }
-  .config-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-  .config-form label { font-weight: 600; font-size: 13px; }
-  .config-form textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 7px 9px; border: 1px solid #bccad3; border-radius: 4px; font-family: Consolas, monospace; }
-  .config-form small { color: #637784; font-size: 12px; }
-  .config-actions { display: flex; gap: 6px; }
-  .url-form { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
-  .url-form label { font-weight: 600; font-size: 13px; }
-  .url-row { display: flex; gap: 6px; }
-  .url-row input { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid #bccad3; border-radius: 4px; }
-  .url-form small { color: #637784; font-size: 12px; }
-  .recent-box { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
-  .recent-box strong { font-size: 12px; color: #4c606d; }
-  .recent-list { display: flex; flex-direction: column; gap: 4px; }
-  .recent-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: left; padding: 6px 9px; font-size: 12px; }
-  .recent-item small { color: #718491; font-family: Consolas, monospace; }
-  .notice { color: #1e6b46; font-size: 12px; margin: 6px 0; }
-  .err { color: #a82424; font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+  .gsheet-dialog { box-sizing: border-box; width: min(620px, 92vw); max-width: 92vw; max-height: 90dvh; overflow: auto; }
+  .list-heading, .account-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .list-heading h3 { margin: 0; font-size: 14px; }
+  .account-box, .link-form { padding: 10px 12px; background: #f3f7f5; border: 1px solid #d1dfd8; border-radius: 6px; margin-top: 12px; }
+  .account-info, .config-form, .link-form { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .account-info small, .config-form small { color: #526773; overflow-wrap: anywhere; }
+  .link-form input, .config-form textarea { box-sizing: border-box; width: 100%; padding: 7px 9px; border: 1px solid #bccad3; border-radius: 4px; }
+  .config-form { margin-top: 10px; }
+  .config-form textarea { resize: vertical; font-family: monospace; }
+  .config-form label, .link-form label { font-weight: 600; font-size: 13px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .link-list { display: grid; margin: 10px 0 0; padding: 0; list-style: none; border: 1px solid #d6e0e6; border-radius: 6px; }
+  .link-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 10px; }
+  .link-list li + li { border-top: 1px solid #e2e9ed; }
+  .link-details { min-width: 0; }
+  .link-details > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .link-details small, .empty-links { color: #526773; }
+  .empty-links { font-size: 13px; }
+  .confirm-remove { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; overflow-wrap: anywhere; }
+  .remove, .err { color: #a82424; }
+  .notice { color: #1e6b46; }
+  p.notice, p.err { font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
+  @media (max-width: 450px) {
+    .link-list li { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

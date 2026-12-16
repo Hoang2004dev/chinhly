@@ -15,23 +15,28 @@ export function rasterBytes(p,dpr=1){
 }
 export function turboPlan(pages,start,end,direction,angle,settings=PDF_TURBO,dpr=1,editPage=0){
   if(!pages.length)return {items:[],pinned:[]};
-  const budget=settings.cacheBytes*.80;
-  const visible=pages.slice(start,end+1), adjacent=pages.slice(Math.max(0,start-1),end+2);
+  const visible=pages.slice(start,end+1);
+  const adjacent=[pages[start-1],pages[end+1]].filter(Boolean);
+  if(direction<0)adjacent.reverse();
   const edited=pages[editPage-1];
-  const urgent=new Set(visible.map(p=>p.n));
-  if(edited)urgent.add(edited.n);
-  const pinnedPages=[...adjacent,...(edited?[edited]:[])];
-  const pinned=new Set(pinnedPages.map(p=>pageKey(p,angle)));
-  // Visible pages first, then mounted neighbours, then directional warm-up.
-  const ordered=[...visible,...(edited?[edited]:[]),...adjacent,...renderPlan(pages,start,end,direction,settings.ahead,settings.behind)];
-  const items=[],seen=new Set();let estimated=0;
-  for(const p of ordered){
-    const key=pageKey(p,angle);if(seen.has(key))continue;seen.add(key);
-    const bytes=rasterBytes(p,dpr);
-    if(!pinned.has(key)&&(items.length>=settings.maxPages||estimated+bytes>budget))continue;
-    items.push({key,page:p,urgent:urgent.has(p.n)});estimated+=bytes;
+  const required=edited?[...visible,edited]:visible;
+  const items=[],seen=new Set(),pinned=[];
+  let estimated=0;
+  function add(pages,budget,urgent=false){
+    for(const p of pages){
+      const key=pageKey(p,angle,dpr);
+      if(seen.has(key))continue;
+      seen.add(key);
+      const bytes=rasterBytes(p,dpr);
+      if(!urgent&&(items.length>=settings.maxPages||estimated+bytes>budget))continue;
+      items.push({key,page:p,urgent});estimated+=bytes;
+      if(urgent)pinned.push(key);
+    }
   }
-  return {items,pinned:[...pinned]};
+  add(required,settings.cacheBytes,true);
+  add(adjacent,settings.cacheBytes);
+  add(renderPlan(pages,start,end,direction,settings.ahead,settings.behind),settings.cacheBytes*.80);
+  return {items,pinned};
 }
 export async function readPdfBytes(read,start,end,{alive=()=>true,block=PDF_TURBO.readBlock}={}){
   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||!Number.isSafeInteger(block)||block<1||block>PDF_TURBO.readBlock)throw new Error('Khoảng đọc PDF không hợp lệ.');

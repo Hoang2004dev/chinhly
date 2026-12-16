@@ -18,6 +18,24 @@ test('reads sample dimensions, merged title, rendered 0007, formula and cache',a
   assert.deepEqual(a.merges[0],{r1:1,r2:1,c1:1,c2:7});assert.equal(b.cells.B2.text,'0007');
   assert.equal(b.cells.B3.raw,'=1+2');assert.equal(b.cells.B3.text,'3');
 });
+test('evicted sheets retain edits, search, undo and base formatting on export',async()=>{
+  const sample=await readFile(new URL('../MAU_THU/6. MỤC LỤC AN VIỄN SCAN 5_12.xlsx',import.meta.url));
+  const [model,id,...others]=await open(sample);
+  const originalCell=(await model.sheet(id)).cells.A1;
+  await model.edit(id,[{r:1,c:1,value:'Mục cần tìm',format:{bold:true}}]);
+  for(const tab of others.slice(0,5))await model.sheet(tab);
+  assert.equal(model.baseCache.size,4);
+  assert.equal(model.get(id).base,undefined);
+  const [saved]=await open(await model.exportBytes());
+  const savedCell=(await saved.sheet(id)).cells.A1;
+  assert.equal(savedCell.style.font,originalCell.style.font);
+  assert.equal(savedCell.style.bold,true);
+  assert.deepEqual(await model.search(id,/cần tìm/g,null,10),[{id,r:1,c:1,raw:'Mục cần tìm'}]);
+  assert.deepEqual(await model.search(id,/cần tìm/g,{r1:2,r2:10,c1:1,c2:1},10),[]);
+  assert.equal(model.get(id).base,undefined);
+  model.undo();
+  assert.equal((await model.sheet(id)).cells.A1.raw,originalCell.raw);
+});
 test('single operation preserves untouched parts, formatting and exact special text',async()=>{
   const [m,id]=await open();const t='  A&B<" > &amp;\n0042, _x000A_  ';
   const update=await m.edit(id,[{r:5,c:4,value:t,format:{bold:true,fill:'#ab9922',wrap:true}}]);

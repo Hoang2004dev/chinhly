@@ -125,7 +125,7 @@ export async function prepareClone(model,sheet,metadata){
   }
   if(sheet.merges!==null)writeMerges(xml.root,sheet.merges);
   return {...sheet,...metadata,rowXml:xmlBytes(xml),noteParts,cloneTypes,
-    base:model.readBase(xml.root),edits:new Map(sheet.edits),sizes:new Map(sheet.sizes),merges:null};
+    base:undefined,edits:new Map(sheet.edits),sizes:new Map(sheet.sizes),merges:null};
 }
 export function writeCloneTypes(root,sheet){
   for(const [path,ContentType] of sheet.cloneTypes||[]){

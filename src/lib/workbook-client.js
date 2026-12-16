@@ -27,6 +27,7 @@ export class WorkbookClient {
   }
   info(){return this.call('info');}
   sheet(id){return this.call('sheet',id);}
+  search(id,pattern,range,limit){return this.call('search',id,pattern,range,limit);}
   edit(id,changes){return this.call('edit',id,changes);}
   editMany(batches){return this.call('editMany',batches);}
   rows(id,options){return this.call('rows',id,options);}

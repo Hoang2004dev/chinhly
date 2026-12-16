@@ -56,6 +56,7 @@ export class LocalWorkbookProvider {
   open(bytes, options) { return this.client.open(bytes, options); }
   info() { return this.client.info(); }
   sheet(id) { return this.client.sheet(id); }
+  search(id, pattern, range, limit) { return this.client.search(id, pattern, range, limit); }
   edit(id, changes) { return this.client.edit(id, changes); }
   editMany(batches) { return this.client.editMany(batches); }
   rows(id, options) { return this.client.rows(id, options); }

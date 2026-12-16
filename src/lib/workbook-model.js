@@ -5,8 +5,10 @@ import {prepareClone,writeCloneTypes} from './workbook-clone.js';
 import {prepareRows,prepareCols} from './workbook-rows.js';
 import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
+import {matchCellText} from './grid-model.js';
 
 const MAX_ROWS=100000, MAX_COLS=512, MAX_CHANGES=50000;
+const MAX_CACHED_SHEETS=4, MAX_CACHED_CELLS=250000;
 const inside=(r,c,a)=>r>=a.r1 && r<=a.r2 && c>=a.c1 && c<=a.c2;
 const isTrue=v=>v==='1' || v==='true';
 const decodeOffice=s=>s.replace(/_x([A-Fa-f\d]{4})_/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
@@ -37,6 +39,7 @@ export class WorkbookModel {
   constructor() {
     this.sheets=[];this.originalSheets=[];this.undos=[];this.redos=[];this.version=0;
     this.rowSources=new Map(); this.rowBookXml=null;
+    this.baseCache=new Map();this.cachedCells=0;
     this.clock=0;this.saved=0;this.exported=null;
   }
   async xml(path) {return parseXml(await this.xmlText(path));}
@@ -102,10 +105,38 @@ export class WorkbookModel {
     return {...this.status(),active:this.active,readOnly:this.readOnly,structLocked:this.structLocked,sheets:this.sheets.filter(s=>s.visible && s.worksheet).map(s=>({id:s.id,name:s.name,color:s.color??s.base?.color??s.originalColor??''}))};
   }
   get(id) {const sheet=this.sheets.find(s=>s.id===id && s.worksheet && s.visible); if (!sheet) throw Error('Không tìm thấy sheet đã chọn.');return sheet;}
+  async readSheetBase(sheet) {
+    const {root}=sheet.rowXml?parseXml(sheet.rowXml):await this.xml(sheet.source);
+    return this.readBase(root);
+  }
   async load(s) {
-    if (s.base)return s.base;
-    const {root}=s.rowXml?parseXml(s.rowXml):await this.xml(s.source);
-    s.base=this.readBase(root);return s.base;
+    if(!s.base)return this.cacheBase(s,await this.readSheetBase(s));
+    if (this.baseCache.delete(s)) this.baseCache.set(s,s.base.cellCount);
+    else this.cacheBase(s,s.base);
+    return s.base;
+  }
+  cacheBase(sheet,base) {
+    this.invalidateBase(sheet);
+    sheet.base=base;
+    this.baseCache.set(sheet,base.cellCount);
+    this.cachedCells+=base.cellCount;
+    // Edits and XML revisions are stored separately from this rebuildable grid.
+    while(this.baseCache.size>1&&(this.baseCache.size>MAX_CACHED_SHEETS||this.cachedCells>MAX_CACHED_CELLS)) {
+      this.invalidateBase(this.baseCache.keys().next().value);
+    }
+    return base;
+  }
+  invalidateBase(sheet) {
+    this.cachedCells-=this.baseCache.get(sheet)??0;
+    this.baseCache.delete(sheet);
+    sheet.base=undefined;
+  }
+  applySheetPatches(changes,version) {
+    for(const change of changes) {
+      const patch=change[version];
+      if(Object.hasOwn(patch,'rowXml'))this.invalidateBase(change.s);
+      Object.assign(change.s,patch);
+    }
   }
   readBase(root) {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
@@ -146,6 +177,7 @@ export class WorkbookModel {
         extend(r,k);
       }
     }
+    base.cellCount=count;
     return base;
   }
   cell(s,a) {
@@ -156,11 +188,26 @@ export class WorkbookModel {
   }
   async sheet(id) {
     const s=this.get(id),b=await this.load(s),cells=Object.create(null);
-    for(const a of Object.keys(b.cells))cells[a]=this.cell(s,a);
+    for(const a in b.cells)cells[a]=this.cell(s,a);
     for(const a of s.edits.keys())if(!cells[a])cells[a]=this.cell(s,a);
     const widths={...b.widths},heights={...b.heights};
     for(const [key,v] of s.sizes)(key[0]==='r'?heights:widths)[key.slice(1)]=v;
     return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:s.merges??b.merges,protected:b.protected || this.readOnly};
+  }
+  async search(id, pattern, range, limit) {
+    const sheet=this.get(id), matches=[];
+    // A workbook-wide search should leave recently opened tabs in the cache.
+    const base=sheet.base??await this.readSheetBase(sheet);
+    const collect=(address, original) => {
+      const edited=sheet.edits.get(address)?.value;
+      const match=matchCellText(pattern,address,edited?.value??original?.raw,edited?.formula??original?.formula,range);
+      if(!match)return;
+      if(matches.length>=limit)throw Error('Quá 50.000 kết quả. Thu hẹp phạm vi tìm.');
+      matches.push({...match,id});
+    };
+    for(const address in base.cells)collect(address,base.cells[address]);
+    for(const address of sheet.edits.keys())if(!base.cells[address])collect(address);
+    return matches.sort((a,b)=>a.r-b.r||a.c-b.c);
   }
   txn(forward,backward) {
     const act={forward,backward,before:this.version,after:++this.clock};forward();
@@ -322,16 +369,24 @@ export class WorkbookModel {
     this.txn(()=>{
       this.sheets=list;this.active=active;this.rowBookXml=bookXml;
       if(action==='rename')s.name=newName;
-      for(const patch of changes)Object.assign(patch.s,patch.after);
+      this.applySheetPatches(changes,'after');
+      if(action==='delete')this.invalidateBase(s);
     },()=>{
       this.sheets=oldList;this.active=oldActive;this.rowBookXml=oldBook;s.name=oldName;
-      for(const patch of changes)Object.assign(patch.s,patch.before);
+      this.applySheetPatches(changes,'before');
+      if(duplicate)this.invalidateBase(duplicate);
     });
     return this.status();
   }
   async patchSheet(s,styles) {
     const xml=s.rowXml?parseXml(s.rowXml):await this.xml(s.source),root=xml.root,data=one(root,'sheetData');
     if(!data)throw Error('Thiếu sheetData trong '+s.name+'.');
+    let base=s.base;
+    if(!base){
+      for(const edit of s.edits.values()){
+        if(edit.format){base=this.readBase(root);break;}
+      }
+    }
     const rows=new Map(),cells=new Map();let rn=0;
     for(const r of kids(data,'row')){
       rn=Number(r.attrs.r)||rn+1;rows.set(rn,r);let cn=0;
@@ -351,7 +406,7 @@ export class WorkbookModel {
         const i=parent.children.findIndex(n=>local(n)==='extLst'||local(n)==='c' && n.attrs.r && pos(n.attrs.r)[1]>c);
         parent.children.splice(i<0?parent.children.length:i,0,cell);cells.set(a,cell);
       }
-      if(p.format)cell.attrs.s=String(styles.modify(s.base.cells[a]?.styleIndex??0,p.format));
+      if(p.format)cell.attrs.s=String(styles.modify(base?.cells[a]?.styleIndex??0,p.format));
       if(p.value){
         const {value,formula}=p.value;
         cell.children=cell.children.filter(c=>!['f','is','v'].includes(local(c)));

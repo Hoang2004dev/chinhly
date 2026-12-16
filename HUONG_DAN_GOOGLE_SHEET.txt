@@ -16,7 +16,7 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 
 2. CẤU HÌNH TRÊN MÁY CHẠY ỨNG DỤNG
 
-- Trong ứng dụng, bấm "Mở Google Sheet…", mở phần cấu hình tài khoản dịch vụ.
+- Trong ứng dụng, bấm "Google Sheet", rồi bấm "Cấu hình" ở phần tài khoản dịch vụ.
   Mở tệp JSON đã tải bằng trình soạn thảo văn bản, sao chép toàn bộ nội dung,
   dán vào ô cấu hình rồi lưu.
 - Ứng dụng tự tạo hoặc cập nhật tệp google-sheet.json để dùng lại lần sau.
@@ -31,8 +31,11 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 - Mở Google Sheet trên trình duyệt, chọn Chia sẻ (Share), thêm email service
   account ở bước 1 với quyền Người chỉnh sửa (Editor) để ứng dụng đọc và sửa.
   Lặp lại cho từng bảng tính cần sử dụng.
-- Trong ứng dụng, bấm "Mở Google Sheet…", dán đường link rồi bấm "Mở Sheet".
-  Nếu không mở được, kiểm tra cấu hình JSON, API đã bật và quyền chia sẻ của
+- Trong ứng dụng, chọn "Google Sheet" → "Thêm liên kết", dán đường link và bấm
+  "Lưu và mở". Bạn cũng có thể lưu trước và bấm "Mở" khi cần dùng.
+- Dùng "Sửa" để đổi tên hiển thị hoặc đường link. Dùng "Xóa" để bỏ liên kết khỏi
+  danh sách đã lưu trên máy. Bảng tính và dữ liệu trên Google vẫn còn nguyên.
+- Nếu không mở được, kiểm tra cấu hình JSON, API đã bật và quyền chia sẻ của
   service account đối với bảng tính đó.
 
 4. LÀM VIỆC CÙNG ĐỒNG NGHIỆP

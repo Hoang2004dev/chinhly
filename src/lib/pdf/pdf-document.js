@@ -64,12 +64,12 @@ export function releasePdfCanvas(canvas) {
   canvas.height = 0;
 }
 
-export async function renderPdfCanvas(page, width, rotation, signal) {
+export async function renderPdfCanvas(page, width, rotation, signal, dpr = window.devicePixelRatio || 1) {
   signal.throwIfAborted();
   const angle = (page.rotate + rotation) % 360;
   const original = page.getViewport({ scale: 1, rotation: angle });
   const height = width * original.height / original.width;
-  const device = rasterScale(width, height, window.devicePixelRatio || 1);
+  const device = rasterScale(width, height, dpr);
   const viewport = page.getViewport({ scale: Math.max(0.01, width / original.width * device), rotation: angle });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);

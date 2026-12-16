@@ -24,6 +24,17 @@ test('viewport renders merge owner above viewport without covered duplicate cell
   assert.ok(!view.cells.some(p=>p.r===11&&p.c===2));
   assert.ok(view.cells.length<40);
 });
+test('viewport skips a long run of hidden rows and reuses the same cell geometry within a band',()=>{
+  const hidden=Object.fromEntries(Array.from({length:9997},(_,i)=>[i+2,0]));
+  const y=offsets(10000,hidden,24,1), x=offsets(4,{},80,1), cache={};
+  const merges=mergeIndex([{r1:1,r2:9999,c1:1,c2:2}]);
+  const view=visibleCells(x,y,merges,0,0,160,30,cache);
+  assert.deepEqual(view.rows,[1,9999,10000]);
+  assert.equal(view.cells.filter(p=>p.r===1&&p.c===1).length,1);
+  assert.ok(!view.cells.some(p=>p.r===9999&&p.c===2));
+  assert.equal(visibleCells(x,y,merges,1,1,160,30,cache),view);
+  assert.notEqual(visibleCells(x,y,merges,100,25,160,30,cache),view);
+});
 test('cell selection includes complete intersecting merges and stays inside the supported grid',()=>{
   const merges=mergeIndex([{r1:7,r2:7,c1:3,c2:5},{r1:8,r2:15,c1:4,c2:4}]);
   assert.deepEqual(expandMergedRange({r1:7,r2:8,c1:2,c2:3},merges,12,7),{r1:7,r2:12,c1:2,c2:5});

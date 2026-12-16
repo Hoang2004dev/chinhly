@@ -481,6 +481,7 @@ async function prepareAxis(model,id,options,axis){
       unsafe('số ô sau khi sao chép định dạng '+(colAxis?'cột':'hàng')+' sẽ vượt một triệu ô',op);
   }
   const changes=[];
+  let targetBase;
   for(const s of model.sheets){
     if(!s.worksheet)unsafe('workbook có sheet đặc biệt',op);
     const edits=transformedEdits(s,target,op);
@@ -508,8 +509,7 @@ async function prepareAxis(model,id,options,axis){
         }
         if(s===target||formulas||links){
           next.rowXml=xmlBytes(xml);
-          next.base=(s.base || s===target) ? model.readBase(xml.root) : undefined;
-          if(s===target){next.sizes=transformedSizes(s,op);next.merges=null;}
+          if(s===target){targetBase=model.readBase(xml.root);next.sizes=transformedSizes(s,op);next.merges=null;}
         }
       }
     }
@@ -532,8 +532,9 @@ async function prepareAxis(model,id,options,axis){
     }
   }
   const previous=model.rowBookXml,after=changedBook?xmlBytes(wb):previous;
-  model.txn(()=>{for(const {s,after} of changes)Object.assign(s,after);model.rowBookXml=after;},
-            ()=>{for(const {s,before} of changes)Object.assign(s,before);model.rowBookXml=previous;});
+  model.txn(()=>{model.applySheetPatches(changes,'after');model.rowBookXml=after;},
+            ()=>{model.applySheetPatches(changes,'before');model.rowBookXml=previous;});
+  model.cacheBase(target,targetBase);
   return model.status();
 }
 export async function prepareRows(model,id,options){return prepareAxis(model,id,options,'row');}

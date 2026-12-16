@@ -52,7 +52,13 @@ async function readHeader(file,palette){
     parser.ondoctype=()=>{throw Error('Tệp XML có DTD không được hỗ trợ.');};
     stream.on('data',chunk=>{
       if(done)return;
-      try{decoder??=xmlDecoder(chunk);parser.write(decoder.decode(chunk,{stream:true}));}
+      try{
+        decoder??=xmlDecoder(chunk);
+        // An inflated ZIP chunk can contain much more than the worksheet header.
+        for(let start=0;!done&&start<chunk.length;start+=1024){
+          parser.write(decoder.decode(chunk.subarray(start,start+1024),{stream:true}));
+        }
+      }
       catch(error){if(!done){done=true;stream.pause();reject(error);}}
     }).on('end',()=>finish()).on('error',reject).resume();
   });

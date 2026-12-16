@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from 'node:fs';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('GoogleSheetDialog accepts service-account JSON and retains recent links without OAuth login', () => {
+test('GoogleSheetDialog manages saved links and accepts service-account JSON without OAuth login', () => {
   assert.ok(existsSync(new URL('../src/lib/GoogleSheetDialog.svelte', import.meta.url)));
   const dlg = read('src/lib/GoogleSheetDialog.svelte');
   for (const sym of [
@@ -13,8 +13,12 @@ test('GoogleSheetDialog accepts service-account JSON and retains recent links wi
     'bind:value={configText}',
     'on:close={clearConfigInput}',
     'Thay cấu hình',
-    'loadRecentSheets',
-    'parseGoogleSheetUrl',
+    'loadSheetLinks',
+    'saveSheetLink',
+    'removeSheetLink',
+    'Thêm liên kết',
+    'Sửa liên kết',
+    'Xóa liên kết',
     'export async function open',
   ]) {
     assert.ok(dlg.includes(sym), 'Missing symbol in GoogleSheetDialog: ' + sym);
@@ -48,7 +52,7 @@ test('App.svelte mounts GoogleSheetDialog, toolbar button, live sync pill and ke
   const app = read('src/App.svelte');
   for (const sym of [
     'GoogleSheetDialog',
-    'Mở Google Sheet…',
+    '>Google Sheet</button>',
     'openGoogleSheet',
     'excelFile?.liveSync',
     'retryGoogleSync',

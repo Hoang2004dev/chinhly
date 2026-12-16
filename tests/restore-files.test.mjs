@@ -30,6 +30,19 @@ test('startup loads the last Excel and PDF with fresh native IDs',async()=>{
   assert.deepEqual(calls,[['excel',excel.id],['pdf',pdf.id]]);
   assert.deepEqual(result,{loaded:['excel','pdf'],warnings:[]});
 });
+test('the remembered PDF starts loading while the workbook is still opening',async()=>{
+  let finishWorkbook;
+  const workbook=new Promise(resolve=>{finishWorkbook=resolve;});
+  const calls=[];
+  const result=loadRememberedDocuments({restore:async()=>({excel,pdf}),load:async kind=>{
+    calls.push(kind);
+    if(kind==='excel')await workbook;
+  }});
+  await Promise.resolve();
+  assert.deepEqual(calls,['excel','pdf']);
+  finishWorkbook();
+  assert.deepEqual((await result).loaded,['excel','pdf']);
+});
 
 test('missing native file reports a warning and still loads the available file',async()=>{
   const calls=[];

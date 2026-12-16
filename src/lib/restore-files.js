@@ -2,14 +2,18 @@
 // never stop the other pane from opening, or leave its failed native handle open.
 export async function loadRememberedDocuments({restore,load,close,onPdfFolder}){
   const saved=await restore(),loaded=[],warnings=[...(saved.warnings||[])];
-  for(const kind of ['excel','pdf']){
+  const results=await Promise.all(['excel','pdf'].map(async kind=>{
     const file=saved[kind];
-    if(!file)continue;
-    try{await load(kind,file);loaded.push(kind);}
+    if(!file)return null;
+    try{await load(kind,file);return {kind};}
     catch(e){
       await close(file).catch(()=>{});
-      warnings.push('Không mở lại được '+file.name+': '+String(e?.message||e));
+      return {warning:'Không mở lại được '+file.name+': '+String(e?.message||e)};
     }
+  }));
+  for(const result of results){
+    if(result?.kind)loaded.push(result.kind);
+    else if(result?.warning)warnings.push(result.warning);
   }
   if(onPdfFolder&&saved.pdfFolder){
     onPdfFolder({

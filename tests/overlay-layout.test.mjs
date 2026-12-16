@@ -43,7 +43,14 @@ test('overlay widths round-trip by column independently of cell moves and Excel 
 test('inline target cannot be retargeted to another worksheet or row',()=>{
  const t=cells(1,{column:-1})[7];assert.throws(()=>assertOverlayEdit(t,{...s,sheetId:'s2'}));assert.throws(()=>assertOverlayEdit({...t,row:6},s));assert.throws(()=>assertOverlayEdit(t,{...s,editable:false}));
 });
-test('UI includes inline editor, both anchor modes and a shared sheet tab strip',()=>{
+test('one editor serves both overlay anchor modes and keeps the PDF mounted',()=>{
  const read=p=>readFileSync(new URL('../src/'+p,import.meta.url),'utf8');const app=read('App.svelte'),pdf=read('lib/PdfPane.svelte'),page=read('lib/PageOverlay.svelte'),excel=read('lib/ExcelPane.svelte');
- assert.match(page,/textarea/);assert.match(page,/setPointerCapture/);assert.match(page,/on:lostpointercapture/);assert.match(app,/saveInlineAndFile/);assert.match(app,/inert=\{!excelVisible\|\|busy\|\|!!overlayEditTarget\}/);assert.match(pdf,/overlaySettings\.anchor==='page'/);assert.match(pdf,/overlaySettings\.anchor==='screen'/);assert.match(excel,/<SheetTabs sheets=\{info.sheets\}/);assert.match(app,/<SheetTabs sheets=\{state.sheets\|\|\[\]\}/);assert.match(excel,/stepSheet\(-1\)/);assert.match(excel,/stepSheet\(1\)/);
+ const editor=read('lib/pdf/OverlayEditor.svelte');
+ assert.equal((pdf.match(/<OverlayEditor\b/g)||[]).length,1);assert.match(editor,/textarea/);assert.doesNotMatch(page,/textarea/);
+ assert.match(pdf,/<div class="viewport" inert=\{!!editTarget\}/);assert.match(app,/saveInlineAndFile/);
+ assert.match(page,/setPointerCapture/);assert.match(page,/on:lostpointercapture/);
+ assert.match(app,/inert=\{!excelVisible\|\|busy\|\|!!overlayEditTarget\}/);
+ assert.match(pdf,/overlaySettings\.anchor==='page'/);assert.match(pdf,/overlaySettings\.anchor==='screen'/);
+ assert.match(excel,/<SheetTabs sheets=\{info.sheets\}/);assert.match(app,/<SheetTabs sheets=\{state.sheets\|\|\[\]\}/);
+ assert.match(excel,/stepSheet\(-1\)/);assert.match(excel,/stepSheet\(1\)/);
 });

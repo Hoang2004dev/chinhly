@@ -155,11 +155,11 @@ impl GoogleSheetsApi {
                 continue;
             }
 
-            let text = resp
-                .text()
+            let bytes = resp
+                .bytes()
                 .await
                 .map_err(|e| format!("NETWORK: Lỗi đọc phản hồi Google Sheets ({e})."))?;
-            let json_val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let json_val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
 
             if status.is_success() {
                 return Ok(json_val);
@@ -391,15 +391,13 @@ impl GoogleSheetsApi {
 
         let responses = body
             .get("responses")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .and_then(Value::as_array);
 
         let mut updated = HashMap::with_capacity(changes.len());
         for (idx, ch) in changes.iter().enumerate() {
             let key = a1_cell(ch.r, ch.c);
             let formatted_text = responses
-                .get(idx)
+                .and_then(|items| items.get(idx))
                 .and_then(|r| r.pointer("/updatedData/values/0/0"))
                 .and_then(|v| match v {
                     Value::String(s) => Some(s.clone()),

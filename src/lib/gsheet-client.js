@@ -2,14 +2,27 @@ import { addr } from './grid-model.js';
 import { dimensionPlan, formatPlan, layoutPlan, mergePlan } from './gsheet-grid.js';
 
 const MAX_UNDO = 100;
+const MAX_CACHED_TABS = 4;
+const DRAFT_BATCH_SIZE = 2000;
 
 // Rust serializes several grid maps in arbitrary key order.
 function sameGridValue(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameGridValue(a[key], b[key]));
+  let count = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    if (!Object.hasOwn(b, key) || !sameGridValue(a[key], b[key])) return false;
+    count++;
+  }
+  for (const key in b) if (Object.hasOwn(b, key) && --count < 0) return false;
+  return count === 0;
+}
+
+function sameCell(a, b) {
+  return a === b || (!!a && !!b && a.raw === b.raw && a.text === b.text && a.formula === b.formula &&
+    sameGridValue(a.style, b.style) && sameGridValue(a.enteredFormat, b.enteredFormat));
 }
 
 function isPermissionOrValidationError(err) {
@@ -26,6 +39,31 @@ function encodeValueForApi(raw, literalEscaped) {
   return String(raw ?? '');
 }
 
+function cellValue(cell) {
+  return cell && !cell.formula && /^[=']/.test(cell.raw) ? "'" + cell.raw : cell?.raw ?? '';
+}
+
+function applyCellValue(sheet, { r, c, value }) {
+  const key = addr(r, c);
+  const previous = sheet.cells[key];
+  const raw = stripLeadingQuote(value);
+  if (!raw && !Object.keys(previous?.style || {}).length && !previous?.enteredFormat) {
+    delete sheet.cells[key];
+  } else {
+    sheet.cells[key] = {
+      ...previous, raw, text: raw, formula: value.startsWith('=') && value.length > 1,
+      style: previous?.style || {},
+    };
+  }
+  sheet.maxRow = Math.max(sheet.maxRow, r);
+  sheet.maxCol = Math.max(sheet.maxCol, c);
+  return sheet.cells[key] ?? null;
+}
+
+function gridShape(sheet) {
+  return { rows: sheet.gridRows ?? sheet.maxRow, cols: sheet.gridCols ?? sheet.maxCol, merges: sheet.merges || [] };
+}
+
 export class GoogleSheetClient {
   constructor(api, options = {}) {
     this.api = api;
@@ -34,6 +72,10 @@ export class GoogleSheetClient {
     this.onRemoteUpdate = options.onRemoteUpdate || (() => {});
     this.getEditingCell = options.getEditingCell || (() => null);
     this.isDocumentHidden = options.isDocumentHidden || (() => typeof document !== 'undefined' && document.hidden);
+    this.manualSave = options.manualSave === true;
+    this.draftStore = options.draftStore;
+    this.drafts = new Map();
+    this.draftsLoaded = false;
 
     this.liveSync = true;
     this.url = '';
@@ -42,7 +84,8 @@ export class GoogleSheetClient {
     this.sheets = new Map();
     this.inFlight = new Map();
     this.writeEpoch = 0;
-    this.cellWriteEpoch = new Map();
+    this.pollSheetId = null;
+    this.cellsWrittenDuringPoll = new Set();
     this.failedQueue = [];
     this.undos = [];
     this.redos = [];
@@ -57,14 +100,77 @@ export class GoogleSheetClient {
   }
 
   _emitSync(patch = {}) {
-    this.syncState = { ...this.syncState, ...patch };
+    this.syncState = { ...this.syncState, ...patch, manual: this._usesDrafts(), drafts: this._draftCount() };
     this.onSyncState(this.syncState);
   }
 
   _pendingCount() {
+    return this._realtimePendingCount() + this._draftCount();
+  }
+
+  _realtimePendingCount() {
     let count = this.failedQueue.reduce((sum, item) => sum + item.changes.length, 0);
     for (const set of this.inFlight.values()) count += set.size;
     return count;
+  }
+
+  _draftCount() {
+    let count = 0;
+    for (const draft of this.drafts.values()) count += draft.changes.size;
+    return count;
+  }
+
+  _usesDrafts() {
+    return this.manualSave || this.drafts.size > 0;
+  }
+
+  _draftStatus() {
+    this._emitSync({ status: this.drafts.size ? 'draft' : 'synced', pending: this._pendingCount(), error: '' });
+  }
+
+  async _loadDrafts() {
+    if (this.draftsLoaded) return;
+    try {
+      this.drafts = await this.draftStore.load(this.meta.spreadsheetId);
+      this.draftsLoaded = true;
+    } catch {
+      throw Error('Không đọc được bản nháp Google Sheet trên máy.');
+    }
+  }
+
+  async _storeDrafts(next) {
+    try {
+      await this.draftStore.save(this.meta.spreadsheetId, next);
+    } catch {
+      throw Error('Không lưu được bản nháp Google Sheet trên máy.');
+    }
+    this.drafts = next;
+  }
+
+  async setManualSave(enabled) {
+    if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
+    if (enabled) {
+      await this._loadDrafts();
+      if (this.failedQueue.length) {
+        const next = new Map(this.drafts);
+        for (const job of this.failedQueue) {
+          const existing = next.get(job.sheetId);
+          const changes = new Map(existing?.changes);
+          for (const change of job.changes) changes.set(addr(change.r, change.c), { ...change, base: null });
+          next.set(job.sheetId, { grid: existing?.grid || gridShape(this.sheets.get(job.sheetId)), changes });
+        }
+        await this._storeDrafts(next);
+        this.failedQueue = [];
+      }
+    }
+    this.manualSave = enabled;
+    this._draftStatus();
+  }
+
+  _applySavedDraft(id, sheet) {
+    const draft = this.drafts.get(id);
+    if (!draft || !sameGridValue(draft.grid, gridShape(sheet))) return;
+    for (const change of draft.changes.values()) applyCellValue(sheet, change);
   }
 
   _statusPayload() {
@@ -78,12 +184,7 @@ export class GoogleSheetClient {
 
   _bumpCellEpoch(sheetId, key) {
     this.writeEpoch += 1;
-    let map = this.cellWriteEpoch.get(sheetId);
-    if (!map) {
-      map = new Map();
-      this.cellWriteEpoch.set(sheetId, map);
-    }
-    map.set(key, this.writeEpoch);
+    if (sheetId === this.pollSheetId) this.cellsWrittenDuringPoll.add(key);
   }
 
   _supersedeFailed(sheetId, keys) {
@@ -101,6 +202,28 @@ export class GoogleSheetClient {
   setActiveSheet(id) {
     if (id && this.meta?.sheets?.some(s => s.id === id)) {
       this.activeSheetId = id;
+      this._useCachedSheet(id);
+      this._trimSheets();
+    }
+  }
+
+  _useCachedSheet(id) {
+    const sheet = this.sheets.get(id);
+    if (sheet) {
+      this.sheets.delete(id);
+      this.sheets.set(id, sheet);
+    }
+    return sheet;
+  }
+
+  _trimSheets(keepId) {
+    if (this.activeEdits || this.structureBusy || this.sheets.size <= MAX_CACHED_TABS) return;
+    const queued = new Set(this.failedQueue.map(job => job.sheetId));
+    for (const id of this.sheets.keys()) {
+      if (this.sheets.size <= MAX_CACHED_TABS) break;
+      if (id === this.activeSheetId || id === keepId || queued.has(id) || this.inFlight.get(id)?.size) continue;
+      this.sheets.delete(id);
+      this.inFlight.delete(id);
     }
   }
 
@@ -136,7 +259,13 @@ export class GoogleSheetClient {
     this.undos = [];
     this.redos = [];
     this.metadataUncertain = false;
-    this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
+    this.drafts = new Map();
+    this.draftsLoaded = false;
+    if (this.draftStore || this.manualSave) {
+      try { await this._loadDrafts(); }
+      catch (error) { if (this.manualSave) throw error; }
+    }
+    this._emitSync({ status: this.drafts.size ? 'draft' : 'synced', pending: this._pendingCount(), error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
     this._startPolling();
     return this.info();
   }
@@ -162,23 +291,30 @@ export class GoogleSheetClient {
   }
 
   async sheet(id) {
+    if (this.closed) throw Error('Google Sheet đã đóng.');
     if (!this.activeSheetId) this.activeSheetId = id;
-    if (this.sheets.has(id)) return this.sheets.get(id);
+    const cached = this._useCachedSheet(id);
+    if (cached) return cached;
     if (this.structureBusy) throw Error('Google Sheet đang được cập nhật. Hãy thử lại.');
     const tab = this._sheetMeta(id);
     const version = this.structureVersion;
     const loaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
+    if (this.closed) throw Error('Google Sheet đã đóng.');
     if (version !== this.structureVersion) {
       if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại.');
       return this.sheet(id);
     }
+    const current = this._useCachedSheet(id);
+    if (current) return current;
+    this._applySavedDraft(id, loaded);
     this.sheets.set(id, loaded);
+    this._trimSheets(id);
     return loaded;
   }
 
-  async reload() {
+  async reload({ discardDrafts = false } = {}) {
     if (!this.url) throw Error('Chưa mở Google Sheet để tải lại.');
-    if (this.structureBusy || this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi tải lại.');
+    if (this.structureBusy || this.activeEdits || this._realtimePendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi tải lại.');
     const prevId = this.activeSheetId;
     this.structureBusy = true;
     this.structureVersion++;
@@ -188,16 +324,18 @@ export class GoogleSheetClient {
       const tab = meta.sheets.find(s => s.id === targetId);
       if (!tab) throw Error('Không tìm thấy sheet để tải lại.');
       const loaded = await this.api.gsheetReadSheet(meta.spreadsheetId, tab.id, tab.name);
+      if (discardDrafts && this.drafts.size) await this._storeDrafts(new Map());
       this.meta = meta;
       // A refresh may reveal a collaborator's inserted/deleted rows or columns.
       // History records use absolute coordinates from the previous snapshot.
       this.undos = [];
       this.redos = [];
       this.sheets.clear();
+      this._applySavedDraft(targetId, loaded);
       this.sheets.set(targetId, loaded);
       this.activeSheetId = targetId;
       this.metadataUncertain = false;
-      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
+      this._emitSync({ status: this.drafts.size ? 'draft' : 'synced', pending: this._pendingCount(), error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
       return { info: await this.info(), sheet: loaded };
     } finally {
       this.structureBusy = false;
@@ -222,11 +360,13 @@ export class GoogleSheetClient {
   async _applyEdit(id, changes, { recordUndo }) {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi sửa nội dung.');
     if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại sau.');
+    if (this._usesDrafts() && this.activeEdits) throw Error('Đang lưu bản nháp Google Sheet.');
     this.activeEdits++;
     try {
       return await this._applyEditInner(id, changes, { recordUndo });
     } finally {
       this.activeEdits--;
+      this._trimSheets();
     }
   }
 
@@ -234,6 +374,7 @@ export class GoogleSheetClient {
     if (!changes?.length) return { ...this._statusPayload(), cells: {} };
     const sheet = await this.sheet(id);
     const tab = this._sheetMeta(id);
+    if (this._usesDrafts()) return this._stageCellEdits(id, sheet, changes, recordUndo);
     const inflightSet = this.inFlight.get(id) || new Set();
     this.inFlight.set(id, inflightSet);
 
@@ -247,35 +388,11 @@ export class GoogleSheetClient {
       const prevCell = sheet.cells[key] ? structuredClone(sheet.cells[key]) : null;
       const incoming = String(ch.value ?? '');
       const isFormula = incoming.startsWith('=') && incoming.length > 1;
-      const cleanRaw = stripLeadingQuote(incoming);
-      const prevApiValue = prevCell
-        ? (!prevCell.formula && /^[=']/.test(prevCell.raw) ? "'" + prevCell.raw : prevCell.raw)
-        : '';
-
-      before.push({ r: ch.r, c: ch.c, key, prevCell, value: prevApiValue });
+      before.push({ r: ch.r, c: ch.c, key, prevCell, value: cellValue(prevCell) });
       after.push({ r: ch.r, c: ch.c, key, value: incoming, isFormula });
       apiPayload.push({ r: ch.r, c: ch.c, value: encodeValueForApi(incoming, true) });
 
-      if (cleanRaw === '') {
-        if (prevCell && (Object.keys(prevCell.style || {}).length || prevCell.enteredFormat)) {
-          sheet.cells[key] = { ...prevCell, raw: '', text: '', formula: false };
-          optimisticCells[key] = sheet.cells[key];
-        } else {
-          delete sheet.cells[key];
-          optimisticCells[key] = null;
-        }
-      } else {
-        sheet.cells[key] = {
-          ...prevCell,
-          raw: cleanRaw,
-          text: cleanRaw,
-          formula: isFormula,
-          style: prevCell?.style || {},
-        };
-        optimisticCells[key] = sheet.cells[key];
-      }
-      sheet.maxRow = Math.max(sheet.maxRow, ch.r);
-      sheet.maxCol = Math.max(sheet.maxCol, ch.c);
+      optimisticCells[key] = applyCellValue(sheet, { ...ch, value: incoming });
       inflightSet.add(key);
       this._bumpCellEpoch(id, key);
     }
@@ -347,9 +464,110 @@ export class GoogleSheetClient {
     }
   }
 
+  async _stageCellEdits(id, sheet, changes, recordUndo) {
+    if (this.meta.readOnly || sheet.protected) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+    const current = this.drafts.get(id);
+    const grid = gridShape(sheet);
+    if (current && !sameGridValue(current.grid, grid)) {
+      throw Error('Hàng, cột hoặc vùng gộp của sheet đã thay đổi. Hãy kiểm tra bản nháp trước khi sửa tiếp.');
+    }
+    const staged = new Map(current?.changes);
+    const before = [];
+    const after = [];
+    for (const { r, c, value } of changes) {
+      if (!Number.isInteger(r) || !Number.isInteger(c) || r < 1 || c < 1 || r > grid.rows || c > grid.cols) {
+        throw Error('Vị trí nằm ngoài lưới Google Sheet.');
+      }
+      const key = addr(r, c);
+      const previous = staged.get(key);
+      const oldValue = previous?.value ?? cellValue(sheet.cells[key]);
+      const base = previous ? previous.base : oldValue;
+      const incoming = String(value ?? '');
+      before.push({ r, c, value: oldValue });
+      after.push({ r, c, value: incoming });
+      if (incoming === base) staged.delete(key);
+      else staged.set(key, { r, c, value: incoming, base });
+    }
+    const next = new Map(this.drafts);
+    if (staged.size) next.set(id, { grid, changes: staged });
+    else next.delete(id);
+    await this._storeDrafts(next);
+
+    const cells = {};
+    for (const change of after) {
+      const key = addr(change.r, change.c);
+      cells[key] = applyCellValue(sheet, change);
+      this._bumpCellEpoch(id, key);
+    }
+    if (recordUndo) {
+      this.undos.push({ sheetId: id, before, after });
+      if (this.undos.length > MAX_UNDO) this.undos.shift();
+      this.redos = [];
+    }
+    this._draftStatus();
+    return { ...this._statusPayload(), cells };
+  }
+
+  async _flushDrafts() {
+    this.structureBusy = true;
+    this.structureVersion++;
+    this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
+    try {
+      const fresh = await this.api.gsheetOpen(this.url);
+      const targets = [];
+      // Check every sheet before the first write so an outdated layout cannot shift a draft.
+      for (const [id, draft] of this.drafts) {
+        const tab = fresh.sheets.find(sheet => sheet.id === id);
+        if (!tab) throw Error('Không tìm thấy một sheet có bản nháp. Hãy kiểm tra các tab trên Google Sheet.');
+        const remote = await this.api.gsheetReadSheet(fresh.spreadsheetId, tab.id, tab.name);
+        if (!sameGridValue(draft.grid, gridShape(remote))) {
+          throw Error('Hàng, cột hoặc vùng gộp của “' + tab.name + '” đã thay đổi. Bản nháp vẫn được lưu trên máy.');
+        }
+        targets.push({ tab, changes: [...draft.changes.values()] });
+      }
+      for (const { tab, changes } of targets) {
+        for (let start = 0; start < changes.length; start += DRAFT_BATCH_SIZE) {
+          const batch = changes.slice(start, start + DRAFT_BATCH_SIZE).map(({ r, c, value }) => ({ r, c, value }));
+          const response = await this.api.gsheetUpdateCells(fresh.spreadsheetId, tab.name, batch);
+          const current = this.drafts.get(tab.id);
+          const remaining = new Map(current.changes);
+          for (const change of batch) remaining.delete(addr(change.r, change.c));
+          const next = new Map(this.drafts);
+          if (remaining.size) next.set(tab.id, { ...current, changes: remaining });
+          else next.delete(tab.id);
+          await this._storeDrafts(next);
+
+          const sheet = this.sheets.get(tab.id);
+          const patch = {};
+          for (const change of batch) {
+            const key = addr(change.r, change.c);
+            this._bumpCellEpoch(tab.id, key);
+            const cell = response?.[key];
+            if (sheet && cell) {
+              if (sheet.cells[key] || cell.raw || cell.text) {
+                sheet.cells[key] = { style: {}, ...sheet.cells[key], ...cell };
+              }
+              patch[key] = sheet.cells[key] ?? null;
+            }
+          }
+          if (Object.keys(patch).length) this.onRemoteUpdate(tab.id, patch);
+          this._emitSync({ pending: this._pendingCount() });
+        }
+      }
+      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+      return true;
+    } catch (error) {
+      this._emitSync({ status: 'error', pending: this._pendingCount(), error: String(error?.message || error) });
+      throw error;
+    } finally {
+      this.structureBusy = false;
+    }
+  }
+
   async retryFailed() {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
     if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
+    if (this.drafts.size) return this._flushDrafts();
     if (!this.failedQueue.length) {
       this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
       return true;
@@ -381,6 +599,7 @@ export class GoogleSheetClient {
         for (const ch of job.changes) inflightSet.delete(addr(ch.r, ch.c));
         if (isPermissionOrValidationError(err)) {
           this.failedQueue.shift();
+          this._trimSheets();
         }
         this._emitSync({
           status: this.failedQueue.length ? 'error' : 'synced',
@@ -390,12 +609,13 @@ export class GoogleSheetClient {
         throw err;
       }
     }
+    this._trimSheets();
     this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
     return true;
   }
 
   async pollNow() {
-    if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
+    if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId || (this._usesDrafts() && this.activeEdits)) return false;
     const pollSheetId = this.activeSheetId;
     const sheet = this.sheets.get(pollSheetId);
     if (!sheet) return false;
@@ -403,11 +623,12 @@ export class GoogleSheetClient {
     const pollStartEpoch = this.writeEpoch;
     const structureVersion = this.structureVersion;
     this.polling = true;
+    this.pollSheetId = pollSheetId;
     try {
       const remote = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
-      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || sheet !== this.sheets.get(pollSheetId)) return false;
-      const inflightSet = this.inFlight.get(pollSheetId) || new Set();
-      const cellEpochs = this.cellWriteEpoch.get(pollSheetId);
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || sheet !== this.sheets.get(pollSheetId) || (this._usesDrafts() && this.activeEdits)) return false;
+      const inflightSet = this.inFlight.get(pollSheetId);
+      const draftChanges = this.drafts.get(pollSheetId)?.changes;
       const failedKeys = new Set();
       for (const job of this.failedQueue) {
         if (job.sheetId === pollSheetId) {
@@ -423,22 +644,27 @@ export class GoogleSheetClient {
         !sameGridValue(sheet.merges, remote.merges);
       // A moved grid cannot be overlaid with a draft or queued write at its old coordinates.
       // Let that edit finish before installing the new geometry and cancelling old history.
-      if (structureChanged && (editingAddr || inflightSet.size || failedKeys.size || this.writeEpoch !== pollStartEpoch)) return false;
+      if (structureChanged && (editingAddr || inflightSet?.size || draftChanges?.size || failedKeys.size || this.writeEpoch !== pollStartEpoch)) return false;
 
       const patch = {};
       const { cells, ...metadata } = remote;
-      const allKeys = new Set([...Object.keys(sheet.cells), ...Object.keys(cells)]);
-      for (const key of allKeys) {
-        if (inflightSet.has(key) || failedKeys.has(key) || key === editingAddr) continue;
-        if (cellEpochs && (cellEpochs.get(key) || 0) > pollStartEpoch) continue;
-        const next = cells[key];
-        if (sameGridValue(sheet.cells[key], next)) continue;
-        if (next) sheet.cells[key] = next;
-        else delete sheet.cells[key];
-        patch[key] = next ?? null;
+      const localCells = sheet.cells;
+      const isEditing = key => key === editingAddr || inflightSet?.has(key) || draftChanges?.has(key) || failedKeys.has(key) || this.cellsWrittenDuringPoll.has(key);
+      let cellsChanged = false;
+      for (const key in localCells) {
+        if (Object.hasOwn(cells, key) || isEditing(key)) continue;
+        delete localCells[key];
+        patch[key] = null;
+        cellsChanged = true;
+      }
+      for (const key in cells) {
+        if (sameCell(localCells[key], cells[key]) || isEditing(key)) continue;
+        localCells[key] = cells[key];
+        patch[key] = cells[key];
+        cellsChanged = true;
       }
 
-      const changed = Object.keys(patch).length > 0 || Object.entries(metadata).some(([key, value]) => !sameGridValue(sheet[key], value));
+      const changed = cellsChanged || Object.entries(metadata).some(([key, value]) => !sameGridValue(sheet[key], value));
       if (changed) {
         if (structureChanged) {
           this.undos = [];
@@ -452,7 +678,12 @@ export class GoogleSheetClient {
         this.onRemoteUpdate(pollSheetId, patch, updated, this._statusPayload());
       }
       if (!this._pendingCount()) {
-        this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+        const lastSyncedAt = Date.now();
+        if (this.syncState.status === 'synced' && !this.syncState.pending && !this.syncState.error) {
+          this.syncState = { ...this.syncState, lastSyncedAt };
+        } else {
+          this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt });
+        }
       }
       return changed;
     } catch (err) {
@@ -466,6 +697,8 @@ export class GoogleSheetClient {
       return false;
     } finally {
       this.polling = false;
+      this.pollSheetId = null;
+      this.cellsWrittenDuringPoll.clear();
     }
   }
 
@@ -514,7 +747,7 @@ export class GoogleSheetClient {
   async _updateGrid(id, plan, { structural = false, replay = false } = {}) {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi thao tác.');
     if (this.structureBusy) throw Error('Google Sheet đang được cập nhật.');
-    if (this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác.');
+    if (this.activeEdits || this._realtimePendingCount() || (structural && this.drafts.size)) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác.');
     const tab = this._sheetMeta(id);
     const bookId = this.meta.spreadsheetId;
     this.structureBusy = true;
@@ -524,7 +757,7 @@ export class GoogleSheetClient {
       if (this.meta.readOnly || sheet.protected) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
       const { operations, inverse } = plan(sheet);
       if (!operations.length) return this._statusPayload();
-      this._emitSync({ status: 'syncing', pending: 1, error: '' });
+      this._emitSync({ status: 'syncing', pending: 1 + this._pendingCount(), error: '' });
       try {
         await this.api.gsheetGridUpdate(bookId, id, operations);
       } catch (err) {
@@ -535,7 +768,6 @@ export class GoogleSheetClient {
       if (structural) {
         // Formulas on other tabs can move with a row or column, and undo keys are absolute.
         this.sheets.clear();
-        this.cellWriteEpoch.clear();
       }
       if (!replay) {
         this.redos = [];
@@ -548,19 +780,21 @@ export class GoogleSheetClient {
       }
       try {
         const updated = await this.api.gsheetReadSheet(bookId, id, tab.name);
+        this._applySavedDraft(id, updated);
         this.sheets.set(id, updated);
       } catch (err) {
         this.metadataUncertain = true;
         throw Error('Google đã áp dụng thao tác. Hãy tải lại Google Sheet để xem dữ liệu mới. ' + String(err?.message || err));
       }
-      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+      this._emitSync({ status: this.drafts.size ? 'draft' : 'synced', pending: this._pendingCount(), error: '', lastSyncedAt: Date.now() });
       return this._statusPayload();
     } catch (err) {
-      this._emitSync({ status: 'error', pending: 0, error: String(err?.message || err), metadataUncertain: this.metadataUncertain });
+      this._emitSync({ status: 'error', pending: this._pendingCount(), error: String(err?.message || err), metadataUncertain: this.metadataUncertain });
       throw err;
     } finally {
       this.structureVersion++;
       this.structureBusy = false;
+      this._trimSheets(id);
     }
   }
 
@@ -621,7 +855,6 @@ export class GoogleSheetClient {
       }
       if (action === 'delete') {
         this.inFlight.delete(id);
-        this.cellWriteEpoch.delete(id);
       }
       let warning = '';
       try {
@@ -653,5 +886,7 @@ export class GoogleSheetClient {
   close() {
     this.closed = true;
     this._stopPolling();
+    this.sheets.clear();
+    this.cellsWrittenDuringPoll.clear();
   }
 }

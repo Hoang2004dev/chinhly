@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PDF_TURBO,MiB,turboSettings,turboPlan,rasterBytes,readPdfBytes} from '../src/lib/pdf-turbo.js';
-import {RenderCache} from '../src/lib/pdf-cache.js';
+import {RenderCache,pageKey} from '../src/lib/pdf-cache.js';
 import {layoutPages,visiblePageRange} from '../src/lib/pdf-view.js';
 const pages=(count,w=600,h=850)=>Array.from({length:count},(_,i)=>({n:i+1,width:w,height:h}));
 test('rolling cache lowers memory and preserves raster quality',()=>{
@@ -16,7 +16,7 @@ test('small scans use a rolling window, never warm every page',()=>{
 test('large documents prefetch 6 ahead and 2 behind and keep the edit target',()=>{
  const source=pages(500),p=turboPlan(source,200,201,1,0,PDF_TURBO,1,499);
  assert.ok(p.items.some(x=>x.page.n===208));assert.ok(!p.items.some(x=>x.page.n===209));assert.ok(p.items.some(x=>x.page.n===199));assert.ok(!p.items.some(x=>x.page.n===198));
- assert.ok(p.items.some(x=>x.page.n===499&&x.urgent));assert.ok(p.pinned.includes('499:600:0'));
+ assert.ok(p.items.some(x=>x.page.n===499&&x.urgent));assert.ok(p.pinned.includes(pageKey(source[498],0)));
  const up=turboPlan(source,200,201,-1,0);assert.ok(up.items.some(x=>x.page.n===195));assert.ok(!up.items.some(x=>x.page.n===194));
  const huge=turboPlan(pages(500,3000,4500),200,201,1,0);assert.ok(huge.items.reduce((s,x)=>s+rasterBytes(x.page),0)<=PDF_TURBO.cacheBytes*.80);
 });
@@ -28,11 +28,19 @@ test('continuous navigation keeps only the visible pages and one neighbor on eit
  assert.deepEqual([start,end],[39,39]);
  for(const direction of [-1,1]){
   const plan=turboPlan(layout.pages,start,end,direction,0,{...PDF_TURBO,ahead:1,behind:1});
-  assert.deepEqual(plan.items.map(item=>item.page.n),[40,39,41]);
-  assert.equal(plan.pinned.length,3);
+  assert.equal(plan.items[0].page.n,40);
+  assert.deepEqual(plan.items.slice(1).map(item=>item.page.n).sort(),[39,41]);
+  assert.deepEqual(plan.pinned,[pageKey(current,0)]);
  }
  const [finalStart,finalEnd]=visiblePageRange(layout.pages,layout.pages[99].y,layout.height+800);
  assert.deepEqual([finalStart,finalEnd],[99,99]);
+});
+test('large visible pages take precedence over neighbors within the raster budget',()=>{
+ const source=pages(100,1600,2160), settings=turboSettings(4);
+ const plan=turboPlan(source,20,22,1,0,settings,1.5);
+ assert.deepEqual(plan.items.map(item=>item.page.n),[21,22,23]);
+ assert.ok(plan.items.reduce((sum,item)=>sum+rasterBytes(item.page,1.5),0)<=settings.cacheBytes);
+ assert.notEqual(pageKey(source[20],0,1),pageKey(source[20],0,1.5));
 });
 test('bounded source reads preserve exact bytes, offset and stop on cancellation',async()=>{
  const src=Uint8Array.from({length:37},(_,i)=>i),calls=[];

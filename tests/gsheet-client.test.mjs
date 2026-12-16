@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGoogleSheetUrl, loadRecentSheets, rememberRecentSheet } from '../src/lib/gsheet-url.js';
+import { parseGoogleSheetUrl, loadSheetLinks, removeSheetLink, saveSheetLink } from '../src/lib/gsheet-url.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
 
 function memoryStorage() {
@@ -9,6 +9,14 @@ function memoryStorage() {
     getItem: k => (map.has(k) ? map.get(k) : null),
     setItem: (k, v) => map.set(k, String(v)),
     removeItem: k => map.delete(k),
+  };
+}
+
+function draftStorage() {
+  const records = new Map();
+  return {
+    async load(id) { return structuredClone(records.get(id) || new Map()); },
+    async save(id, drafts) { records.set(id, structuredClone(drafts)); },
   };
 }
 
@@ -79,27 +87,31 @@ test('parseGoogleSheetUrl parses full URLs with gid, query params, raw IDs and r
     { spreadsheetId: '1AbC_dEf-1234567890', gid: null }
   );
   assert.throws(() => parseGoogleSheetUrl('https://example.com/test'));
+  assert.throws(() => parseGoogleSheetUrl('https://example.com/docs.google.com/spreadsheets/d/1AbC_dEf-1234567890/edit'));
   assert.throws(() => parseGoogleSheetUrl('   '));
 });
 
-test('rememberRecentSheet deduplicates by spreadsheetId, orders newest first and caps at 5', () => {
+test('saved links retain recent entries and allow editing and removing any entry beyond the old five-link limit', () => {
   const storage = memoryStorage();
+  const id = '1AbC_dEf-1234567890';
+  const url = `https://docs.google.com/spreadsheets/d/${id}/edit`;
+  storage.setItem('doi-chieu.recent-gsheets.v1', JSON.stringify([
+    { spreadsheetId: id, name: 'Recently opened', url: url + '?usp=sharing', updatedAt: 100 },
+  ]));
+  assert.deepEqual(loadSheetLinks(storage), [{ name: 'Recently opened', url }]);
   for (let i = 1; i <= 6; i++) {
-    rememberRecentSheet(storage, {
-      spreadsheetId: '1AbC_dEf-123456789' + i,
-      name: 'Sheet ' + i,
-      url: 'https://docs.google.com/spreadsheets/d/1AbC_dEf-123456789' + i + '/edit',
-    });
+    saveSheetLink(storage, { name: 'Tab ' + i, url: url + '#gid=' + i });
   }
-  const list = rememberRecentSheet(storage, {
-    spreadsheetId: '1AbC_dEf-1234567893',
-    name: 'Sheet 3 Updated',
-    url: 'https://docs.google.com/spreadsheets/d/1AbC_dEf-1234567893/edit',
-  });
-  assert.equal(list.length, 5);
-  assert.equal(list[0].spreadsheetId, '1AbC_dEf-1234567893');
-  assert.equal(list[0].name, 'Sheet 3 Updated');
-  assert.equal(loadRecentSheets(storage).length, 5);
+  assert.equal(loadSheetLinks(storage).length, 7);
+  assert.throws(() => saveSheetLink(storage, { name: 'Duplicate', url: url + '?gid=1' }), /đã có/);
+  const edited = saveSheetLink(storage, { name: 'Renamed', url: url + '#gid=42' }, url + '#gid=1');
+  assert.deepEqual(edited.link, { name: 'Renamed', url: url + '#gid=42' });
+  assert.equal(loadSheetLinks(storage).some(item => item.url === url + '#gid=1'), false);
+  assert.throws(() => saveSheetLink(storage, { name: 'Duplicate edit', url }, edited.link.url), /đã có/);
+  removeSheetLink(storage, url);
+  const remaining = loadSheetLinks(storage);
+  assert.equal(remaining.length, 6);
+  assert.deepEqual(remaining.at(-1), edited.link);
 });
 
 test('optimistic edit pushes only edited cells, applies formatted response and marks synced', async () => {
@@ -619,5 +631,123 @@ test('newer succeeded edit supersedes older failedQueue entry; poll error with 0
   mode = 'permfail';
   await assert.rejects(() => client.retryFailed(), /PERMISSION/);
   assert.equal(client.getSyncState().pending, 0);
+  client.close();
+});
+
+test('manual save persists local contents across reopening and merges unrelated remote cells before Ctrl+S', async () => {
+  const api = makeFakeApi();
+  const draftStore = draftStorage();
+  const first = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
+  await first.open('1AbC_dEf-1234567890');
+  await first.edit('10', [{ r: 2, c: 2, value: "'=literal" }]);
+  await first.edit('10', [{ r: 2, c: 2, value: '=1+2' }]);
+  await first.undo();
+  assert.equal((await first.sheet('10')).cells.B2.formula, false);
+  await first.redo();
+  first.close();
+  assert.equal(api.calls.update.length, 0);
+
+  api.sheetData['10'].cells.C3 = { raw: 'Remote', text: 'Remote', style: {} };
+  const reopened = new GoogleSheetClient(api, { pollMs: 0, draftStore });
+  await reopened.open('1AbC_dEf-1234567890');
+  assert.deepEqual([reopened.getSyncState().manual, reopened.getSyncState().drafts], [true, 1]);
+  assert.equal((await reopened.sheet('10')).cells.B2.raw, '=1+2');
+  api.sheetData['10'].cells.B2.raw = 'Another remote edit';
+  api.sheetData['10'].cells.C3 = { raw: 'New remote', text: 'New remote', style: {} };
+  await reopened.pollNow();
+  assert.equal((await reopened.sheet('10')).cells.B2.raw, '=1+2');
+  assert.equal((await reopened.sheet('10')).cells.C3.raw, 'New remote');
+  assert.equal(api.calls.update.length, 0);
+
+  await reopened.retryFailed();
+  assert.deepEqual(api.calls.update[0].changes, [{ r: 2, c: 2, value: '=1+2' }]);
+  assert.equal((await reopened.sheet('10')).cells.B2.text, '3');
+  assert.equal(reopened.getSyncState().drafts, 0);
+  assert.equal(reopened.getSyncState().manual, false);
+  await reopened.edit('10', [{ r: 1, c: 1, value: 'Live again' }]);
+  assert.equal(api.calls.update.length, 2);
+  assert.equal((await draftStore.load('1AbC_dEf-1234567890')).size, 0);
+  reopened.close();
+});
+
+test('manual save retires successful tabs and keeps rejected tabs available for a later save', async () => {
+  const api = makeFakeApi();
+  api.sheetData['11'] = { ...structuredClone(api.sheetData['10']), id: '11', name: 'Tab 2' };
+  const open = api.gsheetOpen;
+  api.gsheetOpen = async url => {
+    const meta = await open(url);
+    return { ...meta, sheets: [...meta.sheets, { id: '11', name: 'Tab 2' }] };
+  };
+  const update = api.gsheetUpdateCells;
+  let rejectSecond = true;
+  api.gsheetUpdateCells = async (id, title, changes) => {
+    if (title === 'Tab 2' && rejectSecond) throw Error('PERMISSION: tab is protected');
+    return update(id, title, changes);
+  };
+  const draftStore = draftStorage();
+  const client = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
+  await client.open('1AbC_dEf-1234567890');
+  await client.edit('10', [{ r: 1, c: 1, value: 'First tab' }]);
+  await client.edit('11', [{ r: 2, c: 2, value: '' }]);
+  await client.setManualSave(false);
+  assert.equal(api.calls.update.length, 0);
+  await assert.rejects(client.retryFailed(), /PERMISSION/);
+  assert.equal(client.getSyncState().drafts, 1);
+  assert.deepEqual([...((await draftStore.load('1AbC_dEf-1234567890')).keys())], ['11']);
+  rejectSecond = false;
+  await client.retryFailed();
+  assert.deepEqual(api.calls.update.map(call => call.sheetTitle), ["Hồ sơ '2026'", 'Tab 2']);
+  assert.deepEqual(api.calls.update[1].changes, [{ r: 2, c: 2, value: '' }]);
+  assert.equal(client.getSyncState().manual, false);
+  client.close();
+});
+
+test('evicting inactive sheet snapshots restores local drafts and keeps queued live edits available', async () => {
+  const api = makeFakeApi();
+  const open = api.gsheetOpen;
+  api.gsheetOpen = async url => {
+    const meta = await open(url);
+    return { ...meta, sheets: Object.values(api.sheetData).map(({id,name})=>({id,name})) };
+  };
+  const ids = ['11','12','13','14','15'];
+  for (const id of ids) api.sheetData[id] = { ...structuredClone(api.sheetData['10']), id, name: 'Tab ' + id };
+  api.gsheetUpdateCells = async () => { throw Error('NETWORK: offline'); };
+  const client = new GoogleSheetClient(api, { pollMs: 0, draftStore: draftStorage() });
+  await client.open('1AbC_dEf-1234567890');
+  await client.edit('10', [{r:2,c:2,value:'Local'}]);
+  for (const id of ids) {
+    await client.sheet(id);
+    client.setActiveSheet(id);
+  }
+  assert.ok(client.sheets.has('10'));
+  await client.setManualSave(true);
+  for (const id of ids) await client.sheet(id);
+  assert.equal(client.sheets.size,4);
+  assert.equal(client.sheets.has('10'),false);
+  assert.equal((await client.sheet('10')).cells.B2.raw,'Local');
+  client.close();
+  assert.equal(client.sheets.size,0);
+});
+
+test('manual drafts stay durable when storage or remote layout changes prevent saving', async () => {
+  const api = makeFakeApi();
+  const draftStore = draftStorage();
+  const client = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
+  await client.open('1AbC_dEf-1234567890');
+  const persist = draftStore.save;
+  draftStore.save = async () => { throw Error('quota'); };
+  await assert.rejects(client.edit('10', [{ r: 2, c: 2, value: 'Local' }]), /Không lưu được bản nháp/);
+  assert.equal((await client.sheet('10')).cells.B2.raw, '100');
+  draftStore.save = persist;
+  await client.edit('10', [{ r: 2, c: 2, value: 'Local' }]);
+  await client.reload();
+  assert.equal((await client.sheet('10')).cells.B2.raw, 'Local');
+  api.sheetData['10'].maxRow += 1;
+  await assert.rejects(client.retryFailed(), /đã thay đổi/);
+  assert.equal(client.getSyncState().drafts, 1);
+  assert.equal(api.calls.update.length, 0);
+  await client.reload({ discardDrafts: true });
+  assert.equal(client.getSyncState().drafts, 0);
+  assert.equal((await client.sheet('10')).cells.B2.raw, '100');
   client.close();
 });

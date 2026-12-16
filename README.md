@@ -90,7 +90,7 @@ Sau khi giải nén artifact, có thể chạy `shasum -a 256 -c SHA256SUMS.txt`
 
 ## Sử dụng
 
-Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Ứng dụng hỗ trợ mở song song file Excel cục bộ (`.xlsx`/`.xlsm`) và **mở trực tiếp link Google Sheet (đồng bộ realtime hai chiều)** qua nút **Mở Google Sheet…**. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ từng bảng tính cho email service account với quyền chỉnh sửa. Ứng dụng tự lưu cấu hình trong `google-sheet.json`; xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết chi tiết. Không đưa khóa JSON vào Git hoặc bộ cài.
+Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Khung Excel có thể mở file cục bộ (`.xlsx`/`.xlsm`) hoặc bảng tính trực tuyến. Bấm **Google Sheet** để thêm, sửa, xóa hoặc mở các liên kết đã lưu trên máy. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ bảng tính với email service account có quyền chỉnh sửa. Ứng dụng tự lưu cấu hình trong `google-sheet.json`. Xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết chi tiết và giữ khóa JSON ngoài Git và bộ cài.
 
 Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; tài liệu được mở thành công gần nhất được thử mở lại khi khởi động (không khôi phục các sửa đổi chưa lưu).
 

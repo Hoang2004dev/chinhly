@@ -13,10 +13,11 @@
   import { rangeTSV } from './clipboard-range.js';
   import { rememberWorkbookSheet, workbookStartSheet } from './restore-files.js';
   import { GoogleSheetClient } from './gsheet-client.js';
+  import { googleSheetDraftStore } from './gsheet-drafts.js';
   import * as gsheetApi from './gsheet-api.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
-    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
+    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches, matchCellText
   } from './grid-model.js';
 
   export let enterDown = true;
@@ -70,17 +71,26 @@
   $: scale=zoom;
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
+  let indexedMerges, mergeLookup=[];
+  const gridWindow={};
+  let measurementVersion=0, lastMeasurementVersion=-1, measuredView;
+  $: invalidateMeasurements(model,heightLayout,wrapModes);
+  function invalidateMeasurements(){measurementVersion++;}
   let pendingOverlayRow;
   $: pendingOverlayRow=overlayRow;
   $: configureHeights(model,nr,scale,info.liveSync);
-  $: mergeTable=mergeIndex(model?.merges);
+  $: mergeTable=getMergeLookup(model?.merges);
+  function getMergeLookup(merges){
+    if(merges!==indexedMerges){indexedMerges=merges;mergeLookup=mergeIndex(merges);}
+    return mergeLookup;
+  }
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
   $: exactMerged=intersectingMerges.length===1&&intersectingMerges[0].r1===region.r1&&intersectingMerges[0].c1===region.c1&&intersectingMerges[0].r2===region.r2&&intersectingMerges[0].c2===region.c2;
   $: canMerge=!editDisabled&&selectionMode==='cells'&&!extras.length&&(region.r2>region.r1||region.c2>region.c1)&&!exactMerged;
   $: canUnmerge=!editDisabled&&!extras.length&&intersectingMerges.length>0;
   $: outline=selectionMode==='cells' && region.r1===region.r2 && region.c1===region.c2
     ? expandMergedRange(region,mergeTable,nr,nc) : region;
-  $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
+  $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height,gridWindow):empty;
   $: sheetOptions=sheetMatches(info.sheets,query);
   $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),fileName:model?fileName:'',workbookKey:model?(workbookKey||info.spreadsheetId||''):'',sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
@@ -116,18 +126,17 @@
   }
   afterUpdate(()=>{
     if(!port || !model || !heightLayout) return;
-    const cells=port.querySelectorAll('.cell-value');
-    let changed=false;
-    for(const label of cells){
-      const node=label.parentElement;
-      // The inner span is never flex-shrunk. It is laid out by the actual
-      // WebView using the same font, width, zoom and wrapping as the user sees.
-      const required=label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight);
-      if(heightLayout.measure(node.id,Number(node.getAttribute('aria-rowindex')),Number(node.dataset.endrow),required)) changed=true;
-    }
-    if(changed) {
-      installHeights(heightLayout.offsets(),topAnchor(ys,sy));
-      return;
+    if(view!==measuredView||measurementVersion!==lastMeasurementVersion){
+      measuredView=view;lastMeasurementVersion=measurementVersion;
+      const cells=port.querySelectorAll('.cell-value');
+      let changed=false;
+      for(const label of cells){
+        const node=label.parentElement;
+        // Measure the rendered text only when the cells or their layout change.
+        const required=label.textContent?label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight):0;
+        if(heightLayout.measure(node.id,Number(node.getAttribute('aria-rowindex')),Number(node.dataset.endrow),required))changed=true;
+      }
+      if(changed){installHeights(heightLayout.offsets(),topAnchor(ys,sy));return;}
     }
     if(!pendingOverlayRow || frozen || editMode || port.clientHeight<=TOP) return;
     const previous=port.scrollTop;
@@ -197,11 +206,13 @@
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
-  export async function loadGoogleSheet(url,{onSyncState}={}) {
+  export async function loadGoogleSheet(url,{onSyncState,manualSave=false}={}) {
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
       pollMs:4000,
-      onSyncState:s=>{syncState=s;onSyncState?.(s);},
+      manualSave,
+      draftStore:googleSheetDraftStore,
+      onSyncState:s=>{if(candidate===book)syncState=s;onSyncState?.(s);},
       getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
       onRemoteUpdate:(id,patch,updatedSheet,historyState)=>{
         if(candidate!==book||id!==sheetId||!model)return;
@@ -234,7 +245,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Google Sheet không có tab hiển thị.');
       const first=await candidate.sheet(id);
-      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=data.name||'Google Sheet';workbookKey='';syncState=candidate.getSyncState();state({});
+      const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=data.name||'Google Sheet';workbookKey='';syncState=candidate.getSyncState();state(data);
       await setSheet(id,first,false);old?.close();hits=[];
       if(first.truncated)status='Đã mở '+fileName+' (giới hạn hiển thị 100.000 hàng × 512 cột).';
       return {spreadsheetId:data.spreadsheetId,name:fileName,url,liveSync:true};
@@ -243,17 +254,30 @@
   export async function retryGoogleSync(){
     if(!book?.liveSync)return false;
     await syncDraft();
-    return book.retryFailed();
+    return serial(async()=>{
+      try{return await book.retryFailed();}
+      finally{state(await book.info());}
+    });
   }
-  export async function reloadGoogleSheet(){
+  export async function setGoogleManualSave(enabled){
+    if(!book?.liveSync)return;
+    await syncDraft();
+    return serial(async()=>{await book.setManualSave(enabled);state(await book.info());});
+  }
+  export async function keepGoogleDraft(){
+    await syncDraft();
+    await tail;
+  }
+  export async function reloadGoogleSheet(discardDrafts=false){
     if(!book?.liveSync||frozen)return false;
     await syncDraft();
     frozen=true;
     try{
       const result=await serial(async()=>{
         remember();
-        const reloaded=await book.reload();
+        const reloaded=await book.reload({discardDrafts});
         info=reloaded.info;
+        state(info);
         await setSheet(reloaded.sheet.id,reloaded.sheet,true);
         hits=[];queryVersion++;
         return true;
@@ -696,19 +720,26 @@
   async function collect(){
     const version=queryVersion, re=regexFor(query), out=[];
     const subset=scope==='all'?info.sheets:info.sheets.filter(s=>s.id===searchId);
+    const range=scope==='selection'?searchRegion:null;
     for(const s of subset){
-      const sh=s.id===sheetId?model:await book.sheet(s.id);
+      const matches=typeof book.search==='function'
+        ? await book.search(s.id,re,range,LIMIT-out.length)
+        : collectFromGrid(s.id,s.id===sheetId?model:await book.sheet(s.id),re,range,LIMIT-out.length);
       if(version!==queryVersion)throw Error('Đã thay đổi điều kiện tìm.');
-      const matches=[];
-      for(const [key,v] of Object.entries(sh.cells)){
-        if(v.formula||!v.raw)continue;
-        const p=position(key);if(!p||scope==='selection'&&!inside(searchRegion,p.r,p.c))continue;
-        re.lastIndex=0;if(re.test(String(v.raw)))matches.push({...p,id:s.id,raw:String(v.raw)});
-        if(matches.length+out.length>LIMIT)throw Error('Quá 50.000 kết quả. Thu hẹp phạm vi tìm.');
-      }
-      matches.sort((a,b)=>a.r-b.r||a.c-b.c);out.push(...matches);
+      out.push(...matches);
     }
     return out;
+  }
+  function collectFromGrid(id,sheet,pattern,range,limit){
+    const matches=[];
+    for(const address in sheet.cells){
+      const {raw,formula}=sheet.cells[address];
+      const match=matchCellText(pattern,address,raw,formula,range);
+      if(!match)continue;
+      if(matches.length>=limit)throw Error('Quá 50.000 kết quả. Thu hẹp phạm vi tìm.');
+      matches.push({...match,id});
+    }
+    return matches.sort((a,b)=>a.r-b.r||a.c-b.c);
   }
   async function searchRun(mode){
     if(working||!query)return;working=true;

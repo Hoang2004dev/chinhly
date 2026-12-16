@@ -1,5 +1,5 @@
 // Bounded, directional cache. DOM consumers hold their canvases until detached.
-export function pageKey(p,rotation){return `${p.n}:${Math.round(p.width)}:${rotation}`;}
+export function pageKey(p,rotation,dpr=1){return `${p.n}:${Math.round(p.width)}:${rotation}:${Math.min(dpr,1.5)}`;}
 export function renderPlan(pages,first,last,direction=1,ahead=10,behind=4){
   if(!pages.length)return [];
   const result=[];

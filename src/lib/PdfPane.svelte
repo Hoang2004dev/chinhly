@@ -6,6 +6,7 @@
   import {layoutPages, pageAt, visiblePageRange, wheelAmount, capturePageAnchor, restorePageAnchor, normalizePagePosition, pageStopTop, pdfSurfaceHeight, nextRotation} from './pdf-view.js';
   import {defaultOverlay,overlayCells} from './text-overlay.js';
   import PageOverlay from './PageOverlay.svelte';
+  import OverlayEditor from './pdf/OverlayEditor.svelte';
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';
   import ColumnPicker from './pdf/ColumnPicker.svelte';
@@ -17,6 +18,7 @@
   import { defaultKeys } from './keys.js';
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
+  export let pdfDark=false, ontoggledark=()=>{};
   export let pdfPagePosition=null, onpositionchange=()=>true, onpagedirection=()=>{};
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
@@ -35,7 +37,15 @@
   $: focusRect=focusPage?focusViewportRect(focusPageRect(activeFocus,focusPage,layout.width,rotation),left,top,viewWidth,viewHeight):null;
 
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, saving=false, editError='';
-  export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  export let onmoveoverlay=()=>{}, onapply=()=>{}, oncancel=()=>{};
+  let stage, overlayEditor, editorAnchor={x:8,y:8};
+  function beginOverlayEdit(target, source){
+    if(!onoverlayedit(target))return;
+    const bounds=stage.getBoundingClientRect();
+    const text=source.getBoundingClientRect();
+    editorAnchor={x:text.left-bounds.left,y:text.top-bounds.top};
+  }
+  export function getOverlayDraft(){return overlayEditor?.getValue();}
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='';
   export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, onstepfile=()=>{};
   let fileTabs;
@@ -72,7 +82,7 @@
   let host, viewWidth=600, viewHeight=600, top=0, left=0;
   let pdf=null, docTask=null, title='', first={width:595,height:842}, measured=new Map();
   let rotation=0, zoom='fit', loading=false, installing=false, issue='', pageInput='', pageTyping=false;
-  let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='';
+  let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='', lastPlanInput=null;
   let dpr=window.devicePixelRatio||1;
   const speed=turboSettings(navigator.deviceMemory);
   const adjacentPages={...speed,ahead:1,behind:1};
@@ -96,21 +106,18 @@
   })();
   $: if (!pageTyping) pageInput=currentPage?String(currentPage):'';
   $: if (!paneActive||overlayBusy||editTarget) positionOpen=false;
-  $: [firstVisible,lastVisible]=continuousPdf?visiblePageRange(layout.pages,top,top+viewHeight):[pageAt(layout.pages,top),pageAt(layout.pages,top+viewHeight)];
-  $: editedPage=editTarget?.page;
-  $: visible=visiblePages(layout.pages,firstVisible,lastVisible,editedPage);
+  $: [firstVisible,lastVisible]=visiblePageRange(layout.pages,top,top+viewHeight);
+  $: visible=layout.pages.slice(firstVisible,lastVisible+1);
   function pageNumberAt(pages,y,probe){return pages.length?pageAt(pages,y+probe)+1:0;}
-  function visiblePages(pages,start,end,editPage){
-    const shown=pages.slice(Math.max(0,start-1),end+2);
-    const pinned=editPage&&pages[editPage-1];
-    return pinned&&!shown.some(p=>p.n===pinned.n)?[...shown,pinned].sort((a,b)=>a.n-b.n):shown;
-  }
-  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,editedPage,continuousPdf?adjacentPages:speed,installing);
-  else {lastPlan='';cache.clear();}
-  function planPages(doc,pages,start,end,angle,dir,dpr,editPage,settings,installing){
+  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,continuousPdf?adjacentPages:speed,installing);
+  else {lastPlan='';lastPlanInput=null;cache.clear();}
+  function planPages(doc,pages,start,end,angle,dir,dpr,settings,installing){
     if(installing||!doc||!pages.length)return;
-    const {items,pinned}=turboPlan(pages,start,end,dir,angle,settings,dpr,editPage);
-    const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle}}));
+    const previous=lastPlanInput;
+    if(previous?.doc===doc&&previous.pages===pages&&previous.start===start&&previous.end===end&&previous.angle===angle&&previous.dir===dir&&previous.dpr===dpr&&previous.settings===settings)return;
+    lastPlanInput={doc,pages,start,end,angle,dir,dpr,settings};
+    const {items,pinned}=turboPlan(pages,start,end,dir,angle,settings,dpr);
+    const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle,dpr}}));
     const signature=plan.map(x=>x.key+(x.urgent?'!':'')).join('|')+';'+pinned.join('|');
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
@@ -141,7 +148,7 @@
       if(beforeActivate)await beforeActivate();
       if(token!==serial)throw new Error('Lượt mở PDF đã thay đổi.');
       installing=true;
-      const previous=docTask;cache.clear();renderedSinceCleanup=0;lastPlan='';cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
+      const previous=docTask;cache.clear();renderedSinceCleanup=0;lastPlan='';lastPlanInput=null;cancelAnimationFrame(sizeFrame);sizeFrame=0;pendingSizes.clear();
       first=next.first;measured=sizes;
       title=file.name;pdf=next.doc;docTask=next.task;
       if(!carryView){rotation=0;zoom='fit';}
@@ -160,9 +167,8 @@
 
   function noteSize(doc,n,size){
     if(pdf!==doc||measured.has(n)||pendingSizes.has(n))return;
-    // Uniform scan pages already have exactly the correct layout. Avoid a full
-    // layout rebuild and scroll adjustment for every prefetched page.
-    if(size.width===first.width&&size.height===first.height){measured.set(n,size);return;}
+    // Only sizes that differ from the default affect the layout.
+    if(size.width===first.width&&size.height===first.height)return;
     pendingSizes.set(n,size);
     if(sizeFrame)return;
     sizeFrame=requestAnimationFrame(async()=>{
@@ -182,7 +188,7 @@
     try{
       const raw=page.getViewport({scale:1});
       noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
-      const canvas=await renderPdfCanvas(page,Math.max(1,Math.round(a.width)),a.rotation,signal);
+      const canvas=await renderPdfCanvas(page,Math.max(1,Math.round(a.width)),a.rotation,signal,a.dpr);
       if(signal.aborted){releasePdfCanvas(canvas);signal.throwIfAborted();}
       if(pdf===a.doc)renderedSinceCleanup++;
       return canvas;
@@ -192,7 +198,7 @@
     let version=0,prevKey='',lastDoc=null,lastActive=false,release=null;
     function detach(){node.replaceChildren();release?.();release=null;}
     async function apply(a){
-      const key=pageKey(a,a.rotation);
+      const key=pageKey(a,a.rotation,a.dpr);
       if(lastDoc===a.doc&&prevKey===key&&lastActive===a.active)return;
       const id=++version;detach();prevKey=key;lastDoc=a.doc;lastActive=a.active;
       if(!a.doc||!a.active)return;
@@ -385,6 +391,9 @@
         onopen={()=>{settingsOpen=false;colorMenu=false;colMenu=false;}}
         onchange={pct=>setView(pct/100)}
       />
+      <button type="button" class="pdf-dark-toggle" aria-pressed={pdfDark} disabled={!pdf}
+        title={pdfDark?'Trở về màu gốc của trang PDF':'Đảo màu trang PDF để đọc trên nền tối'}
+        on:click={ontoggledark}>Nền tối</button>
       <div class="pdf-pager" role="group" aria-label="Chuyển trang PDF">
         <button type="button" aria-label="Trang PDF trước" title={'Trang trước ('+pageKeys.pdfPrev.replace('Mod','Ctrl')+')'} disabled={!pdf||(!continuousPdf&&currentPage<=1)} on:click={()=>onturnpage(-1)}>↑</button>
         <input aria-label="Đi đến trang PDF" title="Nhập số trang rồi nhấn Enter" type="text" inputmode="numeric" placeholder="—" bind:value={pageInput}
@@ -494,11 +503,7 @@
     <div class="overlay-status" class:warn={!!overlay.warning||!overlay.ready} title={overlay.warning||overlay.reason}>
       {#if overlay.ready}<strong>{overlay.sheet} · {overlay.address} ↔ PDF {overlay.page}/{overlay.total}</strong>{:else}{overlay.reason}{/if}
       {#if overlay.warning}<span>{overlay.warning}</span>{/if}
-      {#if editTarget}
-        <span>Đang sửa {editTarget.sheet} · {editTarget.address} · PDF {editTarget.page}</span>
-        <button disabled={saving} on:click={onapply}>Nhận sửa</button><button disabled={saving} on:click={oncancel}>Hủy (Esc)</button>
-        {#if editError}<span role="alert">{editError}</span>{/if}
-      {:else}<span>{overlaySettings.dragMode==='off'?'Đã khóa vị trí':'Kéo trực tiếp ô chữ · Tọa độ tự lưu'} · Nhấp đúp để sửa</span>{/if}
+      <span class:editing={!!editTarget}>{overlaySettings.dragMode==='off'?'Đã khóa vị trí':'Kéo trực tiếp ô chữ · Tọa độ tự lưu'} · Nhấp đúp để sửa</span>
     </div>
   {/if}
   {#if activeFocus}
@@ -517,16 +522,16 @@
       {/if}
     </div>
   {/if}
-  <div class="pdf-stage" class:overlay-active={overlayOn} use:wheel>
-  <div class="viewport" class:editing={!!editTarget} bind:this={host} use:resize on:scroll={onScroll} tabindex="0" role="region" aria-label="Trang PDF">
+  <div class="pdf-stage" class:overlay-active={overlayOn} class:dark-pages={pdfDark&&!!pdf} bind:this={stage} use:wheel>
+  <div class="viewport" inert={!!editTarget} bind:this={host} use:resize on:scroll={onScroll} tabindex="0" role="region" aria-label="Trang PDF">
     {#if pdf}
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
           <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
-            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,active:paneActive&&!installing}}></div>
+            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,dpr,active:paneActive&&!installing}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={beginOverlayEdit}/>
             </div>
           {/if}
         {/each}
@@ -546,9 +551,12 @@
     {/if}
   </div>
   {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
-    <div class="screen-layer" style:height={viewHeight+'px'}>
-    <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} height={viewHeight} blocked={overlayBusy} {editTarget} {saving} error={editError} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
+    <div class="screen-layer" style:height={viewHeight+'px'} inert={!!editTarget}>
+    <PageOverlay cells={overlayCells(overlaySnapshot,{page:currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={currentPage} height={viewHeight} blocked={overlayBusy} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={beginOverlayEdit}/>
     </div>
+  {/if}
+  {#if editTarget}
+    <OverlayEditor bind:this={overlayEditor} target={editTarget} anchor={editorAnchor} {saving} error={editError} {onapply} {oncancel}/>
   {/if}
   {#if focusRect&&!editTarget}
     <div class="pdf-focus-mask" style:width={viewWidth+'px'} style:height={viewHeight+'px'}>
@@ -577,6 +585,8 @@ header{position:relative;z-index:7;display:flex;flex-wrap:wrap;gap:5px 7px;align
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
 header strong{flex-basis:44px}
 .pdf-tools{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:5px 6px;max-width:100%}
+.pdf-dark-toggle{height:26px;font-size:12px;font-weight:600}
+.pdf-dark-toggle[aria-pressed="true"]{background:#e1edf7;border-color:#8eafc9;color:#225b83}
 .pdf-focus-controls{display:inline-flex;align-items:center;gap:4px}
 .pdf-focus-controls button,.pdf-focus-controls select{height:26px;font-size:12px}
 .focus-toggle[aria-pressed="true"]{background:#e1edf7;border-color:#8eafc9;color:#225b83;font-weight:600}
@@ -601,6 +611,9 @@ header strong{flex-basis:44px}
 .pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#eef1f3}.pdf-stage.overlay-active{background:#fff}
 .viewport{overflow-anchor:none;overflow:auto;flex:1;min-height:0;position:relative;overscroll-behavior:contain;scrollbar-gutter:stable}
 .surface{position:relative;margin:0 auto}.paper{position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
+.pdf-stage.dark-pages{background:#151a20}
+.dark-pages .paper{background:#000;color:#e1e8ef;box-shadow:0 1px 5px #0008}
+.dark-pages .paper :global(canvas){filter:invert(1)}
 .empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
 .empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}
 aside{position:absolute;bottom:8px;left:8px;z-index:5;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
@@ -629,10 +642,11 @@ aside{position:absolute;bottom:8px;left:8px;z-index:5;padding:5px 10px;backgroun
 .overlay-settings .check input{width:auto;margin:0}
 .pop-reset{margin-left:auto}
 .overlay-status{display:flex;gap:8px;flex-wrap:wrap;background:#edf5f0;color:#385b48;padding:4px 9px;font-size:11px;line-height:1.35}.overlay-status strong{max-width:100%;color:inherit}.overlay-status.warn{background:#fff3df;color:#85561c}
+.overlay-status .editing{visibility:hidden}
 .focus-status{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;background:#e8f1f8;color:#1e4f73;border-bottom:1px solid #d0e1ee;padding:4px 9px;font-size:11px;line-height:1.35}
 .focus-status strong{flex:0 1 auto;max-width:100%;color:inherit}
 .focus-progress-btn{height:20px;padding:0 7px;font-size:11px;background:#fff;border-color:#9bbad2;color:#1e4f73}
 .page-layer{position:absolute;pointer-events:none;z-index:2;overflow:hidden}
-.viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px auto 0;pointer-events:none;z-index:3;overflow:hidden}
+.screen-layer{position:absolute;inset:0 14px auto 0;pointer-events:none;z-index:3;overflow:hidden}
 </style>
 

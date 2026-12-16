@@ -9,6 +9,14 @@ export function position(ref) {
   const m = /^([A-Z]+)([1-9]\d*)$/.exec(ref);
   return m ? {r:Number(m[2]), c:[...m[1]].reduce((n,k)=>26*n+k.charCodeAt(0)-64,0)} : null;
 }
+export function matchCellText(pattern, address, raw, formula, range) {
+  if (formula || !raw) return null;
+  const value = String(raw);
+  pattern.lastIndex = 0;
+  if (!pattern.test(value)) return null;
+  const cell = position(address);
+  return cell && (!range || inside(range, cell.r, cell.c)) ? { ...cell, raw: value } : null;
+}
 export function folded(s) {
   return s.toLocaleLowerCase('vi').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d');
 }
@@ -71,20 +79,39 @@ export function expandMergedRange(region, index, rows, cols) {
     if (!grew) return {r1,r2,c1,c2};
   }
 }
-export function visibleCells(xs,ys,merges,sx,sy,w,h){
+function visibleIndices(axis, start, end) {
+  const indices = [];
+  for (let index = start; index <= end;) {
+    if (axis[index] > axis[index-1]) {
+      indices.push(index++);
+    } else {
+      const next = indexAt(axis, axis[index]);
+      if (next === index) break;
+      index = next;
+    }
+  }
+  return indices;
+}
+
+export function visibleCells(xs,ys,merges,sx,sy,w,h,cache){
   if(!w||!h)return {cells:[],rows:[],cols:[]};
   const r1=indexAt(ys,sy),c1=indexAt(xs,sx);
   const r2=Math.min(ys.length-1,indexAt(ys,sy+h)+1),c2=Math.min(xs.length-1,indexAt(xs,sx+w)+1);
-  const rows=[],cols=[],cells=[],covered=new Set();
-  for(let r=r1;r<=r2;r++)if(ys[r]>ys[r-1])rows.push(r);
-  for(let c=c1;c<=c2;c++)if(xs[c]>xs[c-1])cols.push(c);
-  for(const m of intersectMerges(merges,r1,r2,c1,c2)){
+  if(cache&&cache.xs===xs&&cache.ys===ys&&cache.merges===merges&&
+      cache.r1===r1&&cache.r2===r2&&cache.c1===c1&&cache.c2===c2)return cache.view;
+  const rows=visibleIndices(ys,r1,r2),cols=visibleIndices(xs,c1,c2),cells=[];
+  const merged=intersectMerges(merges,r1,r2,c1,c2);
+  const covered=merged.length?new Set():null;
+  const stride=xs.length;
+  for(const m of merged){
     cells.push({r:m.r1,c:m.c1,r2:m.r2,c2:m.c2});
-    for(let r=Math.max(r1,m.r1);r<=Math.min(r2,m.r2);r++)
-      for(let c=Math.max(c1,m.c1);c<=Math.min(c2,m.c2);c++)covered.add(r+':'+c);
+    for(const r of rows)if(r>=m.r1&&r<=m.r2)
+      for(const c of cols)if(c>=m.c1&&c<=m.c2)covered.add(r*stride+c);
   }
-  for(const r of rows)for(const c of cols)if(!covered.has(r+':'+c))cells.push({r,c,r2:r,c2:c});
-  return {cells,rows,cols};
+  for(const r of rows)for(const c of cols)if(!covered?.has(r*stride+c))cells.push({r,c,r2:r,c2:c});
+  const view={cells,rows,cols};
+  if(cache)Object.assign(cache,{xs,ys,merges,r1,r2,c1,c2,view});
+  return view;
 }
 export function toTSV(matrix) {
  return matrix.map(row=>row.map(v=>/[\t\r\n"]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v).join('\t')).join('\n');
