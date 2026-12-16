@@ -6,8 +6,11 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
-  import CatalogAuditDialog from './excel/CatalogAuditDialog.svelte';
   import { auditDocumentKey } from './catalog-audit-ignore.js';
+  let AuditDialog=null;
+  async function loadAuditDialog(){if(!AuditDialog)AuditDialog=(await import('./excel/CatalogAuditDialog.svelte')).default;}
+  let overlayEditing=false;
+  export function setOverlayEditing(v){overlayEditing=!!v;}
   import { collectSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
@@ -258,6 +261,7 @@
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
       pollMs:1200,
+      shouldDeferPoll:()=>overlayEditing,
       onSyncState:s=>{syncState=s;onSyncState?.(s);},
       getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
       onRemoteUpdate:(id,patch,updatedSheet,historyState,remoteSheets)=>{
@@ -270,6 +274,7 @@
         if(updatedSheet){
           if(Math.min(100000,updatedSheet.maxRow)!==nr)fixedRows.delete(id);
           model=updatedSheet;
+          modelGen++;
           const inBounds=p=>({r:clamp(p.r,1,model.maxRow),c:clamp(p.c,1,model.maxCol)});
           cell=inBounds(cell);anchor=inBounds(anchor);
           extras=extras.filter(p=>p.r<=model.maxRow&&p.c<=model.maxCol);
@@ -281,7 +286,7 @@
           hits=[];queryVersion++;
           return;
         }
-        if(!patch)return;
+        if(!patch||!Object.keys(patch).length)return;
         for(const [k,v] of Object.entries(patch)){
           if(v){
             model.cells[k]=v;
@@ -308,7 +313,9 @@
   export async function retryGoogleSync(){
     if(!book?.liveSync)return false;
     await syncDraft();
-    return book.retryFailed();
+    const retried=await book.retryFailed();
+    await book.pollSmart?.({bypassRevision:true});
+    return retried;
   }
   export async function reloadGoogleSheet(){
     if(!book?.liveSync||frozen)return false;
@@ -1070,6 +1077,7 @@
     if(!book||frozen)return;
     axisMenu=null;hoverNote=null;
     await syncDraft();
+    await loadAuditDialog();
     auditOpen=true;
   }
   async function readAuditSheet(id){
@@ -1301,7 +1309,8 @@
   oneditcell={item=>fire(openNoteEditor(item.r,item.c))}
 />
 
-<CatalogAuditDialog
+{#if AuditDialog}
+<svelte:component this={AuditDialog}
   open={auditOpen}
   documentKey={auditDocumentKey({ spreadsheetId: info.spreadsheetId, fileName })}
   sheets={info.sheets}
@@ -1314,6 +1323,7 @@
   onhighlight={highlightAuditTargets}
   onclose={()=>{auditOpen=false;focusGrid();}}
 />
+{/if}
 
 {#if hoverNote}
   <div class="note-preview" role="tooltip" style:left={hoverNote.x+'px'} style:top={hoverNote.y+'px'}>

@@ -146,6 +146,17 @@ export function overlayCells(snapshot,pageInfo,settings){
     return {...target,point};
   });
 }
+// Per-page memo: recompute only when the snapshot/settings identity or page changes.
+export function makeOverlayMemo(){
+  let snap=null,set=null,cache=new Map();
+  return (snapshot,pageInfo,settings)=>{
+    if(snapshot!==snap||settings!==set){snap=snapshot;set=settings;cache=new Map();}
+    const key=pageInfo.page+'/'+pageInfo.total;
+    let v=cache.get(key);
+    if(!v){v=overlayCells(snapshot,pageInfo,settings);if(cache.size>64)cache.clear();cache.set(key,v);}
+    return v;
+  };
+}
 // Clamp the group as a unit, retaining its relative offsets.
 export function moveOverlayCells(cells,columns,dx,dy){
   const group=cells.filter(c=>columns.includes(c.col));

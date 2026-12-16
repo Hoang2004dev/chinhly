@@ -24,6 +24,8 @@
   let progressTimer=0;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
+  // Latest textarea text lives outside the reactive tree so each keystroke does not re-render App/PdfPane.
+  let draftLatest='';
   let paneMode='both', excelSlot, pdfSlot;
   let restoreNotice='';
   let parked={excel:{width:600,height:600},pdf:{width:600,height:600}};
@@ -76,16 +78,17 @@
   function openOverlayEdit(target){
     if(!pdfVisible||!overlayOn||!target?.editable||busy||overlayEditTarget||dialogOpen())return;
     try{assertOverlayEdit(target,overlaySnapshot);}catch(e){error(e);return;}
-    overlayEditTarget=target;overlayDraft=target.raw;overlayError='';
+    overlayEditTarget=target;overlayDraft=target.raw;draftLatest=target.raw;overlayError='';
   }
-  function cancelOverlayEdit(){if(!overlaySaving){overlayEditTarget=null;overlayError='';overlayDraft='';}}
+  function cancelOverlayEdit(){if(!overlaySaving){overlayEditTarget=null;overlayError='';overlayDraft='';draftLatest='';}}
   async function saveOverlayEdit(){
     if(overlaySaving||!overlayEditTarget)return false;
     overlaySaving=true;overlayError='';const target=overlayEditTarget;
-    try{await excel.editOverlayCell(target,overlayDraft);overlayEditTarget=null;tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+(excelFile?.liveSync?' (đã đồng bộ Google Sheet).':' (Ctrl+S để lưu Excel).'));return true;}
+    try{await excel.editOverlayCell(target,draftLatest);overlayEditTarget=null;tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+(excelFile?.liveSync?' (đã đồng bộ Google Sheet).':' (Ctrl+S để lưu Excel).'));return true;}
     catch(e){overlayError=String(e?.message||e);return false;}finally{overlaySaving=false;}
   }
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
+  $: excel?.setOverlayEditing?.(!!overlayEditTarget);
   let enterDown=true;
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
   $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
@@ -624,7 +627,7 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={state.sheets||[]} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>{draftLatest=v;}} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={state.sheets||[]} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>

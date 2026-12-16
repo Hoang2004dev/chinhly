@@ -5,7 +5,8 @@
   import {readRange} from './files.js';
   import {RenderCache,renderPlan,pageKey} from './pdf-cache.js';
   import {layoutPages, pageAt, wheelAmount, capturePageAnchor, restorePageAnchor} from './pdf-view.js';
-  import {overlaySurfaceHeight,defaultOverlay,overlayCells} from './text-overlay.js';
+  import {overlaySurfaceHeight,defaultOverlay,makeOverlayMemo} from './text-overlay.js';
+  const overlayCells=makeOverlayMemo();
   import PageOverlay from './PageOverlay.svelte';
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';

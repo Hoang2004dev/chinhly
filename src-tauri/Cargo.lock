@@ -913,6 +913,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
+ "tokio",
  "url",
  "uuid",
  "zip",

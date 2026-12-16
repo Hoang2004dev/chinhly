@@ -51,11 +51,18 @@ export class GoogleSheetClient {
     this.idleAfterMs = options.idleAfterMs ?? 60000;
     this.fullPollEvery = options.fullPollEvery ?? 8;
     this.tabPollEvery = options.tabPollEvery ?? 3;
+    this.fastFallbackEvery = options.fastFallbackEvery ?? 2;
     this.now = options.now || (() => Date.now());
     this.onSyncState = options.onSyncState || (() => {});
     this.onRemoteUpdate = options.onRemoteUpdate || (() => {});
     this.getEditingCell = options.getEditingCell || (() => null);
     this.isDocumentHidden = options.isDocumentHidden || (() => typeof document !== 'undefined' && document.hidden);
+    this.shouldDeferPoll = options.shouldDeferPoll || (() => false);
+    this._pollFailures = 0;
+    this._backoffUntil = 0;
+    this._retryAttempt = 0;
+    this._nextRetryAt = 0;
+    this._retrying = false;
 
     this.liveSync = true;
     this.url = '';
@@ -76,6 +83,7 @@ export class GoogleSheetClient {
     this.metadataUncertain = false;
     this.timer = null;
     this._pollTick = 0;
+    this._revisionSkipCount = 0;
     this._scheduledDelay = 0;
     this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
     this.lastRevision = null;
@@ -147,10 +155,49 @@ export class GoogleSheetClient {
     return { ...this.syncState };
   }
 
+  _isIdle() {
+    return this.now() - this.lastActivityAt >= this.idleAfterMs;
+  }
+
   _nextPollDelay() {
     if (this.pollMs <= 0) return 0;
-    const isIdle = this.now() - this.lastActivityAt >= this.idleAfterMs;
-    if (isIdle) return this.idlePollMs;
+    const base = this._baseDelay();
+    return this.now() < this._backoffUntil ? Math.max(base, 10000) : base;
+  }
+
+  // Transient poll failures stay silent until they repeat; rate limits slow polling down.
+  _notePollFailure(err) {
+    this._pollFailures += 1;
+    if (String(err?.message || err).startsWith('RATE_LIMIT')) this._backoffUntil = this.now() + 30000;
+    return this._pollFailures >= 3 || isPermissionOrValidationError(err);
+  }
+
+  _notePollSuccess() {
+    this._pollFailures = 0;
+    if (this.syncState.status === 'error' && !this.failedQueue.length && !this.syncState.metadataUncertain) {
+      this._emitSync({ status: 'synced', pending: this._pendingCount(), error: '', lastSyncedAt: Date.now() });
+    }
+  }
+
+  // Re-send queued writes automatically with exponential backoff (2s, 4s ... 30s).
+  async _autoRetryFailed() {
+    if (this._retrying || !this.failedQueue.length || this.closed || this.structureBusy || this.metadataUncertain) return;
+    if (this.now() < this._nextRetryAt) return;
+    this._retrying = true;
+    try {
+      await this.retryFailed();
+      this._retryAttempt = 0;
+    } catch (_) {
+      this._retryAttempt += 1;
+      this._nextRetryAt = this.now() + Math.min(30000, 2000 * 2 ** Math.min(this._retryAttempt, 4));
+    } finally {
+      this._retrying = false;
+    }
+  }
+
+  _baseDelay() {
+    if (this.pollMs <= 0) return 0;
+    if (this._isIdle()) return this.idlePollMs;
     if (!this._driveAvailable && typeof this.api.gsheetFastPoll === 'function') {
       return this.fastPollMs;
     }
@@ -170,7 +217,7 @@ export class GoogleSheetClient {
     this.lastActivityAt = this.now();
     if (this.closed || this.pollMs <= 0 || !this.meta || this.isDocumentHidden()) return Promise.resolve(false);
     this._stopPolling();
-    return this.pollSmart()
+    return this.pollSmart({ bypassRevision: true })
       .catch(() => false)
       .finally(() => {
         if (!this.closed) this._schedulePolling();
@@ -185,7 +232,7 @@ export class GoogleSheetClient {
       this.timer = setTimeout(() => {
         this.timer = null;
         if (this.closed) return;
-        const run = this.isDocumentHidden() ? Promise.resolve(false) : this.pollSmart().catch(() => false);
+        const run = this.isDocumentHidden() ? Promise.resolve(false) : this._autoRetryFailed().then(() => this.pollSmart()).catch(() => false);
         run.finally(() => {
           if (!this.closed && !this.timer) this._schedulePolling();
         });
@@ -216,6 +263,7 @@ export class GoogleSheetClient {
     this.redos = [];
     this.metadataUncertain = false;
     this._pollTick = 0;
+    this._revisionSkipCount = 0;
     this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
     this.lastRevision = null;
     this.lastActivityAt = this.now();
@@ -281,6 +329,7 @@ export class GoogleSheetClient {
       this.activeSheetId = targetId;
       this.metadataUncertain = false;
       this.lastRevision = null;
+      this._revisionSkipCount = 0;
       this.lastActivityAt = this.now();
       this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
       return { info: await this.info(), sheet: loaded };
@@ -480,7 +529,8 @@ export class GoogleSheetClient {
     return true;
   }
 
-  async pollSmart({ forceFull = false } = {}) {
+  async pollSmart({ forceFull = false, bypassRevision = false } = {}) {
+    if (this.shouldDeferPoll()) return false;
     if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
     const pollSheetId = this.activeSheetId;
     if (!this.sheets.get(pollSheetId)) return false;
@@ -492,7 +542,7 @@ export class GoogleSheetClient {
       try {
         revision = await this.api.gsheetCheckRevision(this.meta.spreadsheetId);
       } catch (err) {
-        if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId) {
+        if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId && this._notePollFailure(err)) {
           this._emitSync({
             status: 'error',
             pending: this._pendingCount(),
@@ -510,12 +560,23 @@ export class GoogleSheetClient {
 
       if (revision === null || revision === undefined) {
         this._driveAvailable = false;
+        this._revisionSkipCount = 0;
       } else if (this.lastRevision !== null && revision === this.lastRevision) {
+        this._notePollSuccess();
+        const canFastFallback = typeof this.api.gsheetFastPoll === 'function'
+          && (bypassRevision || (this.fastFallbackEvery > 0 && (this._isIdle() || this._revisionSkipCount + 1 >= this.fastFallbackEvery)));
+        if (canFastFallback) {
+          this._revisionSkipCount = 0;
+          const result = await this._pollSheet({ fast: true, forceTabCheck: false });
+          return result.changed;
+        }
+        this._revisionSkipCount += 1;
         if (!this._pendingCount()) {
           this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
         }
         return false;
       } else {
+        this._revisionSkipCount = 0;
         const result = await this._pollSheet({ fast: false, forceTabCheck: this.lastRevision !== null });
         if (!result.deferred && !result.failed) {
           this.lastRevision = revision;
@@ -701,9 +762,10 @@ export class GoogleSheetClient {
       if (!this._pendingCount()) {
         this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
       }
+      this._notePollSuccess();
       return { changed: sheetChanged || tabsChanged, deferred: false, failed: false };
     } catch (err) {
-      if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId) {
+      if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId && this._notePollFailure(err)) {
         this._emitSync({
           status: 'error',
           pending: this._pendingCount(),

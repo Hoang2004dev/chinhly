@@ -140,6 +140,20 @@ fn sheet_action_request(
     Ok(Some(request))
 }
 
+// Exponential backoff (0.6s, 1.2s, 2.4s) with a small jitter; honours Retry-After up to 8s.
+fn retry_delay(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
+    if let Some(secs) = retry_after_secs {
+        return Duration::from_secs(secs.min(8));
+    }
+    let base = 600u64.saturating_mul(1u64 << (attempt.saturating_sub(1)).min(4));
+    let jitter = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis() as u64)
+        .unwrap_or(0))
+        % 250;
+    Duration::from_millis(base + jitter)
+}
+
 pub struct GoogleSheetsApi {
     auth: Arc<GoogleAuthManager>,
     http: reqwest::Client,
@@ -167,16 +181,44 @@ impl GoogleSheetsApi {
     where
         F: Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
     {
+        const MAX_TRANSIENT_RETRIES: u32 = 3;
         let mut token = self.auth.valid_access_token(false).await?;
-        for attempt in 0..2 {
-            let resp = build_req(&self.http, &token)
-                .send()
-                .await
-                .map_err(|e| format!("NETWORK: Không kết nối được tới Google Sheets ({e})."))?;
+        let mut auth_retried = false;
+        let mut transient: u32 = 0;
+        loop {
+            let request = build_req(&self.http, &token)
+                .build()
+                .map_err(|e| format!("NETWORK: Không tạo được yêu cầu Google Sheets ({e})."))?;
+            // Only reads may be replayed after an unknown outcome (network error or 5xx).
+            let idempotent = request.method() == reqwest::Method::GET;
+            let resp = match self.http.execute(request).await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    if idempotent && transient < MAX_TRANSIENT_RETRIES {
+                        transient += 1;
+                        tokio::time::sleep(retry_delay(transient, None)).await;
+                        continue;
+                    }
+                    return Err(format!("NETWORK: Không kết nối được tới Google Sheets ({e})."));
+                }
+            };
 
             let status = resp.status();
-            if status.as_u16() == 401 && attempt == 0 {
+            if status.as_u16() == 401 && !auth_retried {
+                auth_retried = true;
                 token = self.auth.valid_access_token(true).await?;
+                continue;
+            }
+            // 429 means the request was not applied, so it is safe to replay for every method.
+            let retriable = status.as_u16() == 429 || (status.as_u16() >= 500 && idempotent);
+            if retriable && transient < MAX_TRANSIENT_RETRIES {
+                transient += 1;
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                tokio::time::sleep(retry_delay(transient, retry_after)).await;
                 continue;
             }
 
@@ -213,10 +255,6 @@ impl GoogleSheetsApi {
                 ),
             });
         }
-        Err(
-            "AUTH: Không xác thực được tài khoản dịch vụ Google. Hãy kiểm tra khóa và cấu hình."
-                .into(),
-        )
     }
 
     pub async fn open(&self, url: &str) -> Result<GSheetInfo, String> {

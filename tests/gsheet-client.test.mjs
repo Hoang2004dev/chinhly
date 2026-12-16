@@ -599,6 +599,10 @@ test('newer succeeded edit supersedes older failedQueue entry; poll error with 0
   // Read-only poll failure with 0 pending should NOT mark dirty
   api.gsheetReadSheet = async () => { throw Error('NETWORK: poll offline'); };
   await client.pollNow();
+  // Transient poll failures stay quiet until they repeat 3 times in a row.
+  assert.equal(client.getSyncState().status, 'synced');
+  await client.pollNow();
+  await client.pollNow();
   assert.equal(client.getSyncState().status, 'error');
   assert.equal((await client.info()).dirty, false);
 
@@ -998,5 +1002,100 @@ test('no-op polls keep syncState quiet without emitting redundant UI updates', a
   await client.pollSmart();
   assert.equal(emissions.length, 1);
   assert.ok(client.getSyncState().lastSyncedAt > 0);
+  client.close();
+});
+
+test('fast fallback and window focus sync web edits even when Drive revision lags', async () => {
+  let fakeNow = 10_000;
+  let fastCalls = 0;
+  const api = makeFakeApi({
+    async gsheetCheckRevision() {
+      return 'stuck-rev-1';
+    },
+    async gsheetFastPoll(_spreadsheetId, sheetId) {
+      fastCalls++;
+      return structuredClone(api.sheetData[sheetId]);
+    },
+  });
+  const updates = [];
+  const client = new GoogleSheetClient(api, {
+    pollMs: 1200,
+    idleAfterMs: 60_000,
+    fastFallbackEvery: 2,
+    now: () => fakeNow,
+    onRemoteUpdate: (_id, patch) => updates.push(patch),
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  // Baseline poll consumes initial null -> 'stuck-rev-1' via full read.
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(api.calls.read.length, 2);
+  assert.equal(fastCalls, 0);
+
+  // Web edit happens while Drive revision stays stuck at 'stuck-rev-1'.
+  api.sheetData['10'].cells.C4 = { raw: 'Web edit 1', text: 'Web edit 1', style: {} };
+
+  // First unchanged revision tick skips Sheets API; second tick falls back to fast poll and syncs.
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(fastCalls, 0);
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(fastCalls, 1);
+  assert.equal((await client.sheet('10')).cells.C4.text, 'Web edit 1');
+  assert.equal(updates.length, 1);
+
+  // Focusing the window bypasses the revision gate immediately without waiting for another tick.
+  api.sheetData['10'].cells.C5 = { raw: 'Web edit 2', text: 'Web edit 2', style: {} };
+  assert.equal(await client.onWindowFocus(), true);
+  assert.equal(fastCalls, 2);
+  assert.equal((await client.sheet('10')).cells.C5.text, 'Web edit 2');
+
+  // When idle, every tick falls back to fast poll even if Drive revision stays stuck.
+  fakeNow += 65_000;
+  api.sheetData['10'].cells.C6 = { raw: 'Web edit 3', text: 'Web edit 3', style: {} };
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(fastCalls, 3);
+  assert.equal((await client.sheet('10')).cells.C6.text, 'Web edit 3');
+  client.close();
+});
+
+test('failed writes are re-sent automatically with backoff and rate limits slow polling', async () => {
+  let fakeNow = 100_000;
+  let mode = 'netfail';
+  let attempts = 0;
+  const api = makeFakeApi({
+    async gsheetUpdateCells(_sid, _title, changes) {
+      attempts++;
+      if (mode === 'netfail') throw Error('RATE_LIMIT: slow down');
+      const out = {};
+      for (const ch of changes) out[String.fromCharCode(64 + ch.c) + ch.r] = { raw: ch.value, text: ch.value, formula: false };
+      return out;
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 1200, now: () => fakeNow });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  client._stopPolling();
+
+  await client.edit('10', [{ r: 4, c: 2, value: 'Queued' }]);
+  assert.equal(client.getSyncState().pending, 1);
+
+  // First auto-retry fails and schedules the next attempt later.
+  await client._autoRetryFailed();
+  assert.equal(attempts, 2);
+  await client._autoRetryFailed(); // too early: backoff not elapsed
+  assert.equal(attempts, 2);
+
+  mode = 'ok';
+  fakeNow += 60_000;
+  await client._autoRetryFailed();
+  assert.equal(attempts, 3);
+  assert.equal(client.getSyncState().pending, 0);
+  assert.equal(client.getSyncState().status, 'synced');
+
+  // A rate-limited poll backs the cadence off.
+  api.gsheetReadSheet = async () => { throw Error('RATE_LIMIT: slow down'); };
+  await client.pollNow();
+  assert.ok(client._nextPollDelay() >= 10_000);
   client.close();
 });
