@@ -211,3 +211,178 @@ export function commentPlan(sheet, op = {}) {
   }
   throw Error('Thao tác bình luận không hợp lệ.');
 }
+
+function isEmptyCell(cell) {
+  return !cell.raw
+    && !cell.text
+    && !cell.note
+    && !cell.comments?.length
+    && !Object.keys(cell.style || {}).length
+    && !Object.keys(cell.enteredFormat || {}).length;
+}
+
+export function canApplyOptimisticGrid(operations) {
+  return Array.isArray(operations)
+    && operations.length > 0
+    && operations.every(op => op.kind === 'format' || op.kind === 'resize' || op.kind === 'note');
+}
+
+// Applies format, resize, and note operations directly to the local sheet snapshot so the UI
+// updates in <16ms without waiting for a full sheet reload. Returns a rollback function on error.
+export function applyOptimisticGrid(sheet, operations) {
+  const prevCells = new Map();
+  const patch = {};
+  const changedKeys = [];
+  let prevWidths = null, prevPixelWidths = null, prevHeights = null, prevPixelHeights = null;
+  let dimensionsChanged = false;
+
+  function saveCell(key) {
+    if (!prevCells.has(key)) {
+      prevCells.set(key, sheet.cells[key] ? structuredClone(sheet.cells[key]) : null);
+    }
+  }
+
+  for (const op of operations) {
+    if (op.kind === 'format') {
+      const { r1, r2, c1, c2 } = op.range;
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          const key = addr(r, c);
+          saveCell(key);
+          const prev = sheet.cells[key];
+          const nextStyle = { ...(prev?.style || {}) };
+          const nextEntered = { ...(prev?.enteredFormat || {}) };
+          for (const [rawField, val] of Object.entries(op.format || {})) {
+            if (rawField === 'wrap' || rawField === 'wrapMode') {
+              const mode = rawField === 'wrap'
+                ? (val === true ? 'wrap' : val === false ? 'clip' : null)
+                : (val || null);
+              if (!mode) {
+                delete nextEntered.wrapMode;
+                if (sheet.defaultStyle?.wrapMode !== undefined) {
+                  nextStyle.wrapMode = sheet.defaultStyle.wrapMode;
+                  nextStyle.wrap = sheet.defaultStyle.wrapMode === 'wrap';
+                } else {
+                  delete nextStyle.wrapMode;
+                  delete nextStyle.wrap;
+                }
+              } else {
+                nextEntered.wrapMode = mode;
+                nextStyle.wrapMode = mode;
+                nextStyle.wrap = mode === 'wrap';
+              }
+              continue;
+            }
+            if (val === null || val === undefined || val === '') {
+              delete nextEntered[rawField];
+              if (sheet.defaultStyle?.[rawField] !== undefined) {
+                nextStyle[rawField] = sheet.defaultStyle[rawField];
+              } else {
+                delete nextStyle[rawField];
+              }
+            } else {
+              nextEntered[rawField] = val;
+              nextStyle[rawField] = val;
+            }
+          }
+          const candidate = {
+            raw: '',
+            text: '',
+            formula: false,
+            ...prev,
+            style: nextStyle,
+            enteredFormat: nextEntered,
+          };
+          if (isEmptyCell(candidate)) {
+            delete sheet.cells[key];
+            patch[key] = null;
+          } else {
+            sheet.cells[key] = candidate;
+            patch[key] = candidate;
+          }
+          changedKeys.push(key);
+        }
+      }
+    } else if (op.kind === 'note') {
+      const { r1, r2, c1, c2 } = op.range;
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          const key = addr(r, c);
+          saveCell(key);
+          const prev = sheet.cells[key];
+          if (op.note) {
+            sheet.cells[key] = { raw: '', text: '', formula: false, style: {}, ...prev, note: op.note };
+            patch[key] = sheet.cells[key];
+          } else if (prev) {
+            const copy = { ...prev };
+            delete copy.note;
+            if (isEmptyCell(copy)) {
+              delete sheet.cells[key];
+              patch[key] = null;
+            } else {
+              sheet.cells[key] = copy;
+              patch[key] = copy;
+            }
+          }
+          changedKeys.push(key);
+        }
+      }
+    } else if (op.kind === 'resize') {
+      dimensionsChanged = true;
+      if (op.axis === 'cols') {
+        if (!prevWidths) {
+          prevWidths = { ...(sheet.widths || {}) };
+          prevPixelWidths = sheet.pixelWidths ? { ...sheet.pixelWidths } : null;
+          sheet.widths = { ...(sheet.widths || {}) };
+          sheet.pixelWidths = { ...(sheet.pixelWidths || sheet.widths) };
+        }
+        for (let i = op.start; i < op.start + op.count; i++) {
+          sheet.widths[i] = op.pixels;
+          sheet.pixelWidths[i] = op.pixels;
+        }
+      } else if (op.axis === 'rows') {
+        if (!prevHeights) {
+          prevHeights = { ...(sheet.heights || {}) };
+          prevPixelHeights = sheet.pixelHeights ? { ...sheet.pixelHeights } : null;
+          sheet.heights = { ...(sheet.heights || {}) };
+          sheet.pixelHeights = { ...(sheet.pixelHeights || sheet.heights) };
+        }
+        for (let i = op.start; i < op.start + op.count; i++) {
+          sheet.heights[i] = op.pixels;
+          sheet.pixelHeights[i] = op.pixels;
+        }
+      }
+    }
+  }
+
+  const nextSheet = dimensionsChanged ? { ...sheet } : sheet;
+
+  function rollback(currentSheet) {
+    const revertPatch = {};
+    for (const [key, prev] of prevCells.entries()) {
+      if (prev) {
+        currentSheet.cells[key] = prev;
+        revertPatch[key] = prev;
+      } else {
+        delete currentSheet.cells[key];
+        revertPatch[key] = null;
+      }
+    }
+    if (prevWidths) {
+      currentSheet.widths = prevWidths;
+      if (prevPixelWidths) currentSheet.pixelWidths = prevPixelWidths;
+      else delete currentSheet.pixelWidths;
+    }
+    if (prevHeights) {
+      currentSheet.heights = prevHeights;
+      if (prevPixelHeights) currentSheet.pixelHeights = prevPixelHeights;
+      else delete currentSheet.pixelHeights;
+    }
+    return {
+      patch: revertPatch,
+      sheet: dimensionsChanged ? { ...currentSheet } : null,
+    };
+  }
+
+  return { sheet: nextSheet, patch, changedKeys, dimensionsChanged, rollback };
+}

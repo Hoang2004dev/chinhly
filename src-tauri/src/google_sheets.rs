@@ -165,6 +165,9 @@ impl GoogleSheetsApi {
     pub fn new(auth: Arc<GoogleAuthManager>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .gzip(true)
             .build()
             .expect("Không khởi tạo được Google Sheets HTTP client");
         Self {
