@@ -5,6 +5,7 @@ import {
   stripPdfExt,
   formatPdfSize,
   matchPdfEntries,
+  indexPdfEntries,
   stepPdfEntry,
   formatPdfProgress,
   countDonePdfEntries,
@@ -108,6 +109,27 @@ test('findMatchingSheet pairs PDF filenames with Excel sheets by normalized name
   assert.equal(findMatchingSheet('Quyet_dinh-2026.pdf', sheets)?.id, 's4');
   assert.equal(findMatchingSheet('Tổng hợp.pdf', sheets), null);
   assert.equal(findMatchingSheet('Khong_khop_gi.pdf', sheets), null);
+});
+
+test('PDF counter, tab badges and search share a sheet lookup and rebuild on new progress and colors', () => {
+  let nameReads = 0;
+  const sheets = Array.from({length: 300}, (_, i) => ({
+    id: String(i), color: i % 2 ? '' : '#000000',
+    get name() { nameReads++; return 'HS-' + i; }
+  }));
+  const entries = sheets.map(({id}) => ({ id, name: 'hs-' + id + '.PDF' }));
+  const index = indexPdfEntries(entries, sheets);
+  assert.equal(index.doneCount, 150);
+  assert.equal(index.statuses.get(entries[220]).matchedSheet, sheets[220]);
+  assert.equal(index.filter('hs-220', 'done')[0], entries[220]);
+  assert.equal(index.filter('', 'pending').length, 150);
+  assert.equal(nameReads, sheets.length);
+  const reordered = [...sheets].reverse();
+  reordered[0].color = '#000000';
+  const next = indexPdfEntries([{ ...entries[1], progress: {done:true} }, entries[299]], reordered);
+  assert.equal(next.doneCount, 2);
+  assert.equal(next.statuses.get(entries[299]).sheetDone, true);
+  assert.equal(index.statuses.get(entries[299]).sheetDone, false);
 });
 
 test('formatPdfProgress, countDonePdfEntries and filterPdfEntries track review status cleanly', () => {

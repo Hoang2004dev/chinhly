@@ -92,6 +92,22 @@ export function cellCommentSummary(cell) {
   };
 }
 
+/** Toolbar counters don't need to build, sort or format the list of comments. */
+export function countSheetComments(model) {
+  const cells = model?.cells || {};
+  let total = 0, open = 0;
+  for (const key in cells) {
+    if (!Object.hasOwn(cells, key)) continue;
+    const cell = cells[key];
+    const note = typeof cell?.note === 'string' && cell.note.trim();
+    const threads = Array.isArray(cell?.comments) ? cell.comments : [];
+    if ((!note && !threads.length) || !position(key)) continue;
+    total++;
+    if (note || threads.some(t => t?.status !== 'RESOLVED')) open++;
+  }
+  return {total, open};
+}
+
 /** Collect and filter all cell comments/notes on a sheet, sorted top-to-bottom, left-to-right. */
 export function collectSheetComments(model, query = '', filter = 'all') {
   const cells = model?.cells;

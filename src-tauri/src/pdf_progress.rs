@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
@@ -47,7 +47,7 @@ impl PdfProgressStore {
 
     fn read_unlocked(&self) -> io::Result<FolderMap> {
         match File::open(&self.path) {
-            Ok(file) => serde_json::from_reader(file)
+            Ok(file) => serde_json::from_reader(BufReader::new(file))
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
             Err(e) => Err(e),
@@ -59,8 +59,8 @@ impl PdfProgressStore {
             .lock
             .lock()
             .map_err(|_| io::Error::other("Dữ liệu tiến độ PDF đang bận."))?;
-        let map = self.read_unlocked()?;
-        Ok(map.get(&folder_key(folder)).cloned().unwrap_or_default())
+        let mut map = self.read_unlocked()?;
+        Ok(map.remove(&folder_key(folder)).unwrap_or_default())
     }
 
     pub fn save(
@@ -83,10 +83,8 @@ impl PdfProgressStore {
         };
         let key = folder_key(folder);
         let folder_entries = map.entry(key).or_default();
-        let mut entry = folder_entries
-            .get(file_name)
-            .cloned()
-            .unwrap_or_default();
+        let previous = folder_entries.get(file_name);
+        let mut entry = previous.cloned().unwrap_or_default();
         if let Some(total) = total_pages {
             entry.total_pages = total;
         }
@@ -102,6 +100,10 @@ impl PdfProgressStore {
         if let Some(flag) = done {
             entry.done = flag;
         }
+        // Switching files can flush a page that the delayed save already wrote.
+        if previous == Some(&entry) {
+            return Ok(entry);
+        }
         entry.updated_at = now_epoch_secs();
         folder_entries.insert(file_name.to_owned(), entry.clone());
 
@@ -111,8 +113,11 @@ impl PdfProgressStore {
             .ok_or_else(|| io::Error::other("Thư mục cài đặt không hợp lệ."))?;
         fs::create_dir_all(parent)?;
         let mut staged = NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut staged, &map)?;
-        staged.flush()?;
+        {
+            let mut writer = BufWriter::new(&mut staged);
+            serde_json::to_writer(&mut writer, &map)?;
+            writer.flush()?;
+        }
         staged.as_file().sync_all()?;
         staged.persist(&self.path).map_err(|e| e.error)?;
         Ok(entry)
@@ -155,6 +160,41 @@ mod tests {
     }
 
     #[test]
+    fn repeated_flush_preserves_timestamp_and_changed_page_keeps_all_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pdf-progress.json");
+        let folder = dir.path().join("Hồ sơ");
+        let store = PdfProgressStore::new(path.clone());
+        let entry = PdfProgress {
+            last_page: 3,
+            total_pages: 10,
+            done: true,
+            updated_at: 42,
+        };
+        let files = (0..500)
+            .map(|i| (format!("HS_{i}.pdf"), entry.clone()))
+            .collect();
+        let initial = FolderMap::from([(folder_key(&folder), files)]);
+        let bytes = serde_json::to_vec_pretty(&initial).unwrap();
+        fs::write(&path, &bytes).unwrap();
+
+        let same = store
+            .save(&folder, "HS_2.pdf", Some(3), Some(10), None)
+            .unwrap();
+        assert_eq!(same, entry);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        store
+            .save(&folder, "HS_2.pdf", Some(4), None, None)
+            .unwrap();
+        let saved = store.folder_progress(&folder).unwrap();
+        assert_eq!(saved.len(), 500);
+        assert_eq!(saved["HS_2.pdf"].last_page, 4);
+        assert!(saved["HS_2.pdf"].done);
+        assert_eq!(saved["HS_499.pdf"], entry);
+    }
+
+    #[test]
     fn isolates_folders_with_same_basename_and_repairs_corrupt_json() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pdf-progress.json");
@@ -184,6 +224,9 @@ mod tests {
         store
             .save(&folder_a, "2.pdf", Some(4), Some(8), None)
             .unwrap();
-        assert_eq!(store.folder_progress(&folder_a).unwrap()["2.pdf"].last_page, 4);
+        assert_eq!(
+            store.folder_progress(&folder_a).unwrap()["2.pdf"].last_page,
+            4
+        );
     }
 }

@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import {
   isRedCellColor,
   collectSheetComments,
+  countSheetComments,
   cellCommentSummary,
   commentAuthorName,
   applyReviewerPrefix
@@ -13,6 +14,19 @@ import { WorkbookModel } from '../src/lib/workbook-model.js';
 
 const sample = await readFile(new URL('../MAU_THU/MUC_LUC_NHIEU_SHEET.xlsx', import.meta.url));
 const commentNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+test('toolbar counts match the list for mixed notes, resolved threads and blank cells', () => {
+  const model = { cells:{
+    A1:{ text:'no notes' }, B1:{ note:'   ' }, C2:{ note:'Ghi chú' },
+    A3:{ comments:[{status:'RESOLVED'}] },
+    B4:{ comments:[{status:'OPEN'}, {status:'RESOLVED'}] },
+    C5:{ note:'note',comments:[{status:'RESOLVED'}] },
+    invalid:{ note:'outside the grid' },
+  }};
+  const items = collectSheetComments(model);
+  assert.deepEqual(countSheetComments(model), {total:items.length,open:items.filter(item => item.hasOpen).length});
+  assert.deepEqual(countSheetComments(null), {total:0,open:0});
+});
 
 test('isRedCellColor detects red and light-red highlights without matching other hues', () => {
   assert.equal(isRedCellColor('#FF0000'), true);

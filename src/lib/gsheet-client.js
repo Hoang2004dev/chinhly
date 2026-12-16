@@ -62,7 +62,7 @@ export class GoogleSheetClient {
     this._backoffUntil = 0;
     this._retryAttempt = 0;
     this._nextRetryAt = 0;
-    this._retrying = false;
+    this._retryPromise = null;
 
     this.liveSync = true;
     this.url = '';
@@ -181,17 +181,13 @@ export class GoogleSheetClient {
 
   // Re-send queued writes automatically with exponential backoff (2s, 4s ... 30s).
   async _autoRetryFailed() {
-    if (this._retrying || !this.failedQueue.length || this.closed || this.structureBusy || this.metadataUncertain) return;
+    if (this._retryPromise || this.activeEdits || !this.failedQueue.length || this.closed || this.structureBusy || this.metadataUncertain) return;
     if (this.now() < this._nextRetryAt) return;
-    this._retrying = true;
     try {
       await this.retryFailed();
-      this._retryAttempt = 0;
     } catch (_) {
       this._retryAttempt += 1;
       this._nextRetryAt = this.now() + Math.min(30000, 2000 * 2 ** Math.min(this._retryAttempt, 4));
-    } finally {
-      this._retrying = false;
     }
   }
 
@@ -359,6 +355,9 @@ export class GoogleSheetClient {
     this.notifyActivity();
     this.activeEdits++;
     try {
+      // An older retry owns the queue and may still write the same cell on the server.
+      // Let it settle before applying the newer value, even if it fails again.
+      if (this._retryPromise) await this._retryPromise.catch(() => {});
       return await this._applyEditInner(id, changes, { recordUndo });
     } finally {
       this.activeEdits--;
@@ -460,13 +459,14 @@ export class GoogleSheetClient {
         }
         const pending = this._pendingCount();
         this._emitSync({
-          status: this.failedQueue.length ? 'error' : 'synced',
+          status: 'error',
           pending,
           error: String(err?.message || err),
         });
         throw err;
       }
       // Transient network / rate-limit error: keep optimistic edit and queue for retry.
+      this._supersedeFailed(id, after.map(item => item.key));
       this.failedQueue.push({ sheetId: id, sheetTitle: tab.name, changes: apiPayload });
       if (recordUndo) {
         this.undos.push({ sheetId: id, before, after });
@@ -483,12 +483,16 @@ export class GoogleSheetClient {
   }
 
   async retryFailed() {
+    if (this._retryPromise) return this._retryPromise;
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
-    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
-    if (!this.failedQueue.length) {
-      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
-      return true;
-    }
+    if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
+    if (!this.failedQueue.length) return true;
+    // Manual save and the timer must never both consume the head of failedQueue.
+    this._retryPromise = this._drainFailed().finally(() => { this._retryPromise = null; });
+    return this._retryPromise;
+  }
+
+  async _drainFailed() {
     this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
     while (this.failedQueue.length) {
       const job = this.failedQueue[0];
@@ -518,19 +522,21 @@ export class GoogleSheetClient {
           this.failedQueue.shift();
         }
         this._emitSync({
-          status: this.failedQueue.length ? 'error' : 'synced',
+          status: 'error',
           pending: this._pendingCount(),
           error: String(err?.message || err),
         });
         throw err;
       }
     }
+    this._retryAttempt = 0;
+    this._nextRetryAt = 0;
     this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
     return true;
   }
 
   async pollSmart({ forceFull = false, bypassRevision = false } = {}) {
-    if (this.shouldDeferPoll()) return false;
+    if (this.shouldDeferPoll() || this.activeEdits || this._retryPromise) return false;
     if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
     const pollSheetId = this.activeSheetId;
     if (!this.sheets.get(pollSheetId)) return false;
@@ -554,7 +560,8 @@ export class GoogleSheetClient {
         this.polling = false;
       }
 
-      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId) {
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId ||
+          this.shouldDeferPoll() || this.activeEdits || this._retryPromise) {
         return false;
       }
 
@@ -613,7 +620,8 @@ export class GoogleSheetClient {
       const remote = fast
         ? await this.api.gsheetFastPoll(this.meta.spreadsheetId, tab.id, tab.name)
         : await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
-      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || sheet !== this.sheets.get(pollSheetId)) {
+      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId ||
+          sheet !== this.sheets.get(pollSheetId) || this.shouldDeferPoll()) {
         return { changed: false, deferred: true, failed: false };
       }
       const inflightSet = this.inFlight.get(pollSheetId) || new Set();
@@ -639,8 +647,15 @@ export class GoogleSheetClient {
 
       const patch = {};
       const { cells, ...metadata } = remote;
-      const allKeys = new Set([...Object.keys(sheet.cells), ...Object.keys(cells)]);
-      for (const key of allKeys) {
+      // Compare the two maps without allocating a union of every cell on each poll.
+      for (const key in cells) {
+        if (!Object.hasOwn(cells, key) || Object.hasOwn(sheet.cells, key)) continue;
+        if (inflightSet.has(key) || failedKeys.has(key) || key === editingAddr) continue;
+        if (cellEpochs && (cellEpochs.get(key) || 0) > pollStartEpoch) continue;
+        sheet.cells[key] = patch[key] = cells[key];
+      }
+      for (const key in sheet.cells) {
+        if (!Object.hasOwn(sheet.cells, key)) continue;
         if (inflightSet.has(key) || failedKeys.has(key) || key === editingAddr) continue;
         if (cellEpochs && (cellEpochs.get(key) || 0) > pollStartEpoch) continue;
         const prev = sheet.cells[key];
@@ -653,19 +668,11 @@ export class GoogleSheetClient {
           continue;
         }
         if (nextRaw) {
-          const candidate = prev
-            ? {
-                ...prev,
-                raw: nextRaw.raw,
-                text: nextRaw.text,
-                formula: !!nextRaw.formula,
-                ...(nextRaw.note !== undefined ? { note: nextRaw.note } : {}),
-              }
-            : nextRaw;
-          if (prev && nextRaw.note === undefined && 'note' in candidate) {
-            delete candidate.note;
-          }
-          if (sameGridValue(prev, candidate)) continue;
+          if (prev.raw === nextRaw.raw && prev.text === nextRaw.text &&
+              !!prev.formula === !!nextRaw.formula && prev.note === nextRaw.note) continue;
+          const candidate = { ...prev, raw: nextRaw.raw, text: nextRaw.text, formula: !!nextRaw.formula };
+          if (nextRaw.note === undefined) delete candidate.note;
+          else candidate.note = nextRaw.note;
           sheet.cells[key] = candidate;
           patch[key] = candidate;
         } else if (prev) {

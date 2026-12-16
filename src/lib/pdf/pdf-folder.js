@@ -51,9 +51,11 @@ export function stepPdfEntry(entries, activeEntryId, delta) {
 
 /** Resolve completion status from local PDF progress and any matching black sheet tab. */
 export function resolvePdfEntryStatus(entry, sheets = []) {
+  return entryStatus(entry, findMatchingSheet(entry?.name, sheets));
+}
+
+function entryStatus(entry, matchedSheet) {
   const localDone = !!entry?.progress?.done;
-  const matchedSheet =
-    Array.isArray(sheets) && sheets.length && entry?.name ? findMatchingSheet(entry.name, sheets) : null;
   const sheetDone = isSheetDone(matchedSheet);
   return {
     done: localDone || sheetDone,
@@ -79,21 +81,35 @@ export function formatPdfProgress(progress, sheetDone = false) {
   return '';
 }
 
-/** Count entries marked as done (either locally on PDF or via black sheet tab). */
+/** The tab strip, counter and finder share one match per file, including ambiguous misses. */
+export function indexPdfEntries(entries, sheets) {
+  const list = Array.isArray(entries) ? entries : [];
+  const match = createSheetMatcher(sheets);
+  const statuses = new Map();
+  let doneCount = 0;
+  for (const entry of list) {
+    const status = entryStatus(entry, match(entry?.name));
+    statuses.set(entry, status);
+    if (status.done) doneCount++;
+  }
+  return {
+    statuses, doneCount,
+    filter(query, statusFilter) {
+      const byStatus = statusFilter === 'done' || statusFilter === 'pending'
+        ? list.filter(entry => statuses.get(entry).done === (statusFilter === 'done'))
+        : list;
+      return matchPdfEntries(byStatus, query);
+    }
+  };
+}
+
 export function countDonePdfEntries(entries, sheets = []) {
-  return Array.isArray(entries) ? entries.filter((e) => resolvePdfEntryStatus(e, sheets).done).length : 0;
+  return indexPdfEntries(entries, sheets).doneCount;
 }
 
 /** Filter entries by completion status ('all' | 'pending' | 'done') and search query. */
 export function filterPdfEntries(entries, query, statusFilter = 'all', sheets = []) {
-  const list = Array.isArray(entries) ? entries : [];
-  const byStatus =
-    statusFilter === 'done'
-      ? list.filter((e) => resolvePdfEntryStatus(e, sheets).done)
-      : statusFilter === 'pending'
-        ? list.filter((e) => !resolvePdfEntryStatus(e, sheets).done)
-        : list;
-  return matchPdfEntries(byStatus, query);
+  return indexPdfEntries(entries, sheets).filter(query, statusFilter);
 }
 
 function normalizeSpaced(text) {
@@ -116,10 +132,30 @@ function isBoundaryPart(longer, shorter) {
  * Returns null if no confident match exists.
  */
 export function findMatchingSheet(pdfName, sheets) {
+  return createSheetMatcher(sheets)(pdfName);
+}
+
+function createSheetMatcher(sheets) {
+  const exact = new Map();
+  const candidates = [];
+  for (const sheet of Array.isArray(sheets) ? sheets : []) {
+    const name = String(sheet?.name || '').trim();
+    if (!name) continue;
+    const lower = name.toLocaleLowerCase('vi');
+    if (!exact.has(lower)) exact.set(lower, sheet);
+    const spaced = normalizeSpaced(name);
+    candidates.push({ sheet, folded: foldSearch(name), spaced,
+      compact: spaced.replace(/\s+/g, ''), tail: stripLeadingOrder(spaced) });
+  }
+  return pdfName => matchPrepared(pdfName, exact, candidates);
+}
+
+function matchPrepared(pdfName, exact, candidates) {
   const base = stripPdfExt(pdfName).trim();
-  if (!base || !Array.isArray(sheets) || !sheets.length) return null;
+  if (!base || !candidates.length) return null;
 
   const baseLower = base.toLocaleLowerCase('vi');
+  if (exact.has(baseLower)) return exact.get(baseLower);
   const baseFold = foldSearch(base).trim();
   const baseSpaced = normalizeSpaced(base);
   const baseCompact = baseSpaced.replace(/\s+/g, '');
@@ -129,23 +165,13 @@ export function findMatchingSheet(pdfName, sheets) {
   let bestScore = 0;
   let tied = false;
 
-  for (const sheet of sheets) {
-    const rawName = String(sheet?.name || '').trim();
-    if (!rawName) continue;
-    const sheetLower = rawName.toLocaleLowerCase('vi');
-    const sheetFold = foldSearch(rawName).trim();
-    const sheetSpaced = normalizeSpaced(rawName);
-    const sheetCompact = sheetSpaced.replace(/\s+/g, '');
-    const sheetTail = stripLeadingOrder(sheetSpaced);
-
+  for (const {sheet, folded, spaced:sheetSpaced, compact, tail:sheetTail} of candidates) {
     let score = 0;
-    if (sheetLower === baseLower) {
-      score = 600;
-    } else if (sheetFold === baseFold) {
+    if (folded === baseFold) {
       score = 500;
     } else if (sheetSpaced && sheetSpaced === baseSpaced) {
       score = 400;
-    } else if (sheetCompact && sheetCompact === baseCompact) {
+    } else if (compact && compact === baseCompact) {
       score = 300;
     } else if (
       (baseTail.length >= 2 && baseTail === sheetSpaced) ||

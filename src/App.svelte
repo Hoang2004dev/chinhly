@@ -31,7 +31,14 @@
   let parked={excel:{width:600,height:600},pdf:{width:600,height:600}};
   $: excelVisible=paneVisible(paneMode,'excel');
   $: pdfVisible=paneVisible(paneMode,'pdf');
-  $: doneSheetCount=countDoneSheets(state.sheets);
+  let sheetTabs=[];
+  function updateExcelState(next){
+    // Editing/cursor updates must not invalidate the PDF folder's list of sheet matches.
+    if(sheetTabs!==next.sheets)sheetTabs=next.sheets;
+    if(next.status&&next.status!==state.status)tell(next.status);
+    state=next;
+  }
+  $: doneSheetCount=countDoneSheets(sheetTabs);
   function setPaneMode(next){
     next=normalizePaneMode(next);
     if(next===paneMode||overlayEditTarget)return;
@@ -84,14 +91,22 @@
   async function saveOverlayEdit(){
     if(overlaySaving||!overlayEditTarget)return false;
     overlaySaving=true;overlayError='';const target=overlayEditTarget;
-    try{await excel.editOverlayCell(target,draftLatest);overlayEditTarget=null;tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+(excelFile?.liveSync?' (đã đồng bộ Google Sheet).':' (Ctrl+S để lưu Excel).'));return true;}
+    try{
+      await excel.editOverlayCell(target,draftLatest);
+      overlayEditTarget=null;
+      const result=excelFile?.liveSync
+        ?(excel.hasPendingChanges()?' (chưa đồng bộ Google Sheet).':' (đã đồng bộ Google Sheet).')
+        :' (Ctrl+S để lưu Excel).';
+      tell('Đã sửa '+target.sheet+' · '+target.address+' ↔ trang '+target.page+result);
+      return true;
+    }
     catch(e){overlayError=String(e?.message||e);return false;}finally{overlaySaving=false;}
   }
-  async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy));}
+  async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await saveCurrent(copy);}
   $: excel?.setOverlayEditing?.(!!overlayEditTarget);
   let enterDown=true;
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
-  $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget):(!!state.dirty||!!overlayEditTarget);
+  $: unsaved=!!state.dirty||!!overlayEditTarget;
   let container, prefs, leave, help, about, gsheetDialog, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false;
   const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
@@ -123,14 +138,29 @@
   function chooseLeave(action){if(!unsaved&&!excel?.hasPendingChanges?.())return Promise.resolve('discard');
     return new Promise(resolve=>{dirtyChoice={action,resolve};show(leave)})}
   function decide(value){leave.close();const saved=dirtyChoice;dirtyChoice=null;saved?.resolve(value)}
-  async function save(copy=false){
+  // Ctrl+S on a live sheet waits for writes without disabling the editor.
+  // File replacement and close still use the blocking save guard below.
+  async function saveCurrent(copy=false,refresh=false){
+    if(busy)return;
+    if(!excelFile?.liveSync||copy){
+      const restoreFocus=excelSlot?.contains(document.activeElement);
+      await run(()=>save(copy));
+      await tick();
+      if(restoreFocus&&!state.editing&&excelVisible&&!dialogOpen()&&document.activeElement===document.body)excel.focusGrid();
+      return;
+    }
+    try{await save(false,refresh);}catch(e){error(e);}
+  }
+  async function save(copy=false,refresh=false){
     if(!excelFile)return false;
     if(excelFile.liveSync){
       if(copy){tell('Google Sheet tự đồng bộ trực tiếp, không lưu bản sao cục bộ.');return false;}
-      await excel.retryGoogleSync();
-      tell('Đã đồng bộ Google Sheet '+excelFile.name+'.');
+      const file=excelFile;
+      if(!await excel.retryGoogleSync(refresh)||file!==excelFile)return false;
+      if(liveSyncState.status!=='error')tell('Đã đồng bộ Google Sheet '+file.name+'.');
       return true;
     }
+    tell('Đang lưu '+excelFile.name+'…');
     const bytes=await excel.exportBytes();
     try {
       const result=await saveExcel(excelFile,bytes,copy);
@@ -449,8 +479,8 @@
       e.preventDefault();e.stopPropagation();excel.selectAll();excel.focusGrid();return;
     }
     const fn={
-      'Mod+O':()=>open('excel'),'Mod+Shift+O':()=>open('pdf'),'Mod+S':()=>run(()=>save(false)),
-      'Mod+Shift+S':()=>run(()=>save(true)),'Mod+F':()=>findExcel(false),'Mod+H':()=>findExcel(true),
+      'Mod+O':()=>open('excel'),'Mod+Shift+O':()=>open('pdf'),'Mod+S':()=>saveCurrent(),
+      'Mod+Shift+S':()=>saveCurrent(true),'Mod+F':()=>findExcel(false),'Mod+H':()=>findExcel(true),
       'Mod+G':()=>excel?.findSheet(),'F5':()=>open('excel',true),'Shift+F5':()=>open('pdf',true),
       'Mod+Shift+R':reset,'F11':fullscreen,'F1':()=>show(help)
     }[code];
@@ -539,17 +569,17 @@
         class:error={liveSyncState.status==='error'}
         disabled={busy}
         title={liveSyncState.error||'Google Sheet tự động đồng bộ hai chiều (bấm để thử đồng bộ ngay)'}
-        on:click={()=>run(()=>save(false))}
+        on:click={()=>saveCurrent(false,true)}
       >
-        {liveSyncState.status==='error'?'● Lỗi đồng bộ · Thử lại':liveSyncState.status==='syncing'?'● Đang đồng bộ…':'● Đã đồng bộ'}
+        {liveSyncState.status==='error'?'● Lỗi đồng bộ · Thử lại':liveSyncState.status==='syncing'?'● Đang đồng bộ…':unsaved?'● Chưa đồng bộ':'● Đã đồng bộ'}
       </button>
     {:else}
-      <button class="icon-tool" class:dirty-save={unsaved} on:click={()=>run(()=>save(false))} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
+      <button class="icon-tool" class:dirty-save={unsaved} on:click={()=>saveCurrent()} disabled={busy||!excelFile} title={'Lưu ('+mod+'+S)'} aria-label="Lưu">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 2.5H11.2L13.5 4.8V13A.5.5 0 0 1 13 13.5H3A.5.5 0 0 1 2.5 13V3A.5.5 0 0 1 3 2.5Z"/>
           <path d="M5 2.5V6H10.2V2.5"/><rect x="4.8" y="9" width="6.4" height="4.5"/>
         </svg>{#if unsaved}<span class="save-dot" aria-hidden="true"></span>{/if}
-      </button><button class="icon-tool" on:click={()=>run(()=>save(true))} disabled={busy||!excelFile} title={'Lưu bản sao ('+mod+'+Shift+S)'} aria-label="Lưu bản sao">
+      </button><button class="icon-tool" on:click={()=>saveCurrent(true)} disabled={busy||!excelFile} title={'Lưu bản sao ('+mod+'+Shift+S)'} aria-label="Lưu bản sao">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 2.5H10.5L12.5 4.5V8M3 2.5A.5.5 0 0 0 2.5 3V13A.5.5 0 0 0 3 13.5H7.5"/>
           <path d="M4.8 2.5V5.5H9.5V2.5"/><path d="M4.8 13.5V9H8"/>
@@ -620,14 +650,14 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>{draftLatest=v;}} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={state.sheets||[]} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>{draftLatest=v;}} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={sheetTabs} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>

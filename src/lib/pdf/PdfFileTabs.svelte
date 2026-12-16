@@ -4,10 +4,8 @@
     stripPdfExt,
     formatPdfSize,
     formatPdfProgress,
-    countDonePdfEntries,
-    filterPdfEntries,
-    stepPdfEntry,
-    resolvePdfEntryStatus
+    indexPdfEntries,
+    stepPdfEntry
   } from './pdf-folder.js';
 
   export let folderName = '';
@@ -35,9 +33,10 @@
 
   $: activeIndex = entries.findIndex((e) => e.id === activeId);
   $: activeEntry = activeIndex >= 0 ? entries[activeIndex] : null;
-  $: activeStatus = activeEntry ? (sheets, resolvePdfEntryStatus(activeEntry, sheets)) : null;
-  $: doneCount = countDonePdfEntries(entries, sheets);
-  $: filtered = filterPdfEntries(entries, query, statusFilter, sheets);
+  $: index = indexPdfEntries(entries, sheets);
+  $: activeStatus = index.statuses.get(activeEntry);
+  $: doneCount = index.doneCount;
+  $: filtered = index.filter(query, statusFilter);
   $: if (pickedIndex >= filtered.length) pickedIndex = Math.max(0, filtered.length - 1);
   $: reveal(activeId, entries);
 
@@ -203,7 +202,7 @@
         {#each entries as entry, idx (entry.id)}
           {@const active = entry.id === activeId}
           {@const loading = entry.id === loadingId}
-          {@const st = resolvePdfEntryStatus(entry, sheets)}
+          {@const st = index.statuses.get(entry)}
           {@const prog = formatPdfProgress(entry.progress, st.sheetDone)}
           <button
             type="button"
@@ -302,7 +301,7 @@
   />
   <div class="finder-list">
     {#each filtered as entry, i (entry.id)}
-      {@const st = resolvePdfEntryStatus(entry, sheets)}
+      {@const st = index.statuses.get(entry)}
       {@const prog = formatPdfProgress(entry.progress, st.sheetDone)}
       <div
         class="finder-row"

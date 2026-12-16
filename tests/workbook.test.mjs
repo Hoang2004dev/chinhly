@@ -18,6 +18,53 @@ test('reads sample dimensions, merged title, rendered 0007, formula and cache',a
   assert.deepEqual(a.merges[0],{r1:1,r2:1,c1:1,c2:7});assert.equal(b.cells.B2.text,'0007');
   assert.equal(b.cells.B3.raw,'=1+2');assert.equal(b.cells.B3.text,'3');
 });
+test('repeated saves preserve untouched row XML around edited and resized rows',async()=>{
+  const first="<x:row r='1'><x:c r='A1' t='inlineStr'><x:is><x:t>Hồ sơ 📁 &amp; &#49;</x:t></x:is></x:c></x:row>";
+  const middle="<x:row r='3'/><!-- between rows -->\r\n<x:row r='4'><x:c r='A4'><x:v>004</x:v></x:c></x:row>";
+  const last="<x:row r='6' hidden='1'/>";
+  const source=await zipModified(z=>z.file(sheet1,
+    '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:dimension ref="A1:B6"/><x:sheetData>\r\n'+
+    first+'\n<x:row r="2"/>\n'+middle+'\n<x:row r="5"/>\n'+last+'\n</x:sheetData></x:worksheet>'));
+  const [m,id]=await open(source);
+  await m.edit(id,[{r:2,c:2,value:'A < B',format:{bold:true}}]);
+  await m.layout(id,{rows:{5:60}});
+  const bytes=await m.exportBytes(),zip=await JSZip.loadAsync(bytes,{checkCRC32:true});
+  const xml=await zip.file(sheet1).async('string');
+  for(const fragment of [first,middle,last])assert.ok(xml.includes(fragment));
+  m.markSaved();
+  await m.edit(id,[{r:4,c:1,value:'Đã sửa'}]);
+  const [re,ri]=await open(await m.exportBytes()),a=await re.sheet(ri);
+  assert.equal(a.cells.A1.text,'Hồ sơ 📁 & 1');
+  assert.equal(a.cells.B2.text,'A < B');assert.equal(a.cells.B2.style.bold,true);
+  assert.equal(a.cells.A4.text,'Đã sửa');assert.equal(a.heights[5],60);assert.equal(a.heights[6],0);
+});
+test('bulk sparse writes merge new rows in order and share rows with layout changes',async()=>{
+  const bytes=await zipModified(z=>z.file(sheet1,
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:D1002"/><sheetData>'+
+    '<row r="2"><c r="B2"><v>42</v></c><extLst/></row>\n<!-- keep --><row r="800"/></sheetData></worksheet>'));
+  const [m,id]=await open(bytes);
+  await m.edit(id,Array.from({length:1001},(_,i)=>({r:1001-i,c:1,value:String(i)})));
+  await m.edit(id,[{r:2,c:4,value:'D'},{r:2,c:3,value:'C'}]);
+  await m.layout(id,{rows:{500:60,1002:48}});
+  const out=await m.exportBytes(),zip=await JSZip.loadAsync(out,{checkCRC32:true});
+  const xml=await zip.file(sheet1).async('string');
+  assert.match(xml,/<!-- keep -->/);
+  const rows=kids(one(parseXml(xml).root,'sheetData'),'row');
+  assert.deepEqual(rows.map(r=>+r.attrs.r),Array.from({length:1002},(_,i)=>i+1));
+  assert.deepEqual(rows[1].children.map(c=>c.attrs.r||c.name),['A2','B2','C2','D2','extLst']);
+  const [re,ri]=await open(out),a=await re.sheet(ri);
+  assert.equal(a.cells.A1.text,'1000');assert.equal(a.cells.A1001.text,'0');assert.equal(a.cells.B2.text,'42');
+  assert.equal(a.heights[500],60);assert.equal(a.heights[1002],48);
+});
+test('implicit row numbers still resolve after edits and save',async()=>{
+  const bytes=await zipModified(z=>z.file(sheet1,
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'+
+    '<row r="1"><c><v>1</v></c></row><row><c><v>2</v></c></row><row r="3"><c><v>3</v></c></row></sheetData></worksheet>'));
+  const [m,id]=await open(bytes);
+  await m.edit(id,[{r:2,c:1,value:'changed'}]);
+  const [re,ri]=await open(await m.exportBytes()),a=await re.sheet(ri);
+  assert.deepEqual([a.cells.A1.text,a.cells.A2.text,a.cells.A3.text],['1','changed','3']);
+});
 test('single operation preserves untouched parts, formatting and exact special text',async()=>{
   const [m,id]=await open();const t='  A&B<" > &amp;\n0042, _x000A_  ';
   const update=await m.edit(id,[{r:5,c:4,value:t,format:{bold:true,fill:'#ab9922',wrap:true}}]);

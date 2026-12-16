@@ -1,6 +1,6 @@
 import sax from 'sax';
 
-export function parseXml(xml) {
+export function parseXml(xml, {indexRows=false,literalRanges=[]}={}) {
   if (/<!DOCTYPE\b/i.test(xml)) throw Error('Tệp XML có DTD không được hỗ trợ.');
   const document = {name: '', children: []}, stack = [document];
   const parser = sax.parser(true, {strictEntities: true});
@@ -8,16 +8,30 @@ export function parseXml(xml) {
   parser.onopentag = tag => {
     if (stack.length > 192) throw Error('Cấu trúc XML quá sâu.');
     const node = {name:tag.name, attrs:{...tag.attributes}, children:[]};
+    if(indexRows && stack.length===3 && local(node)==='row' && local(stack.at(-1))==='sheetData')
+      node.span={start:parser.startTagPosition-1};
     push(node); stack.push(node);
   };
-  parser.onclosetag = () => stack.pop();
+  parser.onclosetag = () => {
+    const node=stack.pop();
+    if(node.span)node.span.end=parser.position;
+  };
   parser.ontext = text => push(text);
   parser.oncdata = text => push({literal:'<![CDATA[' + text + ']]>'});
   parser.oncomment = text => push({literal:'<!--' + text + '-->'});
   parser.onprocessinginstruction = pi => {
     if (pi.name.toLowerCase() !== 'xml') push({literal:'<?' + pi.name + ' ' + pi.body + '?>'});
   };
-  parser.write(xml).close();
+  // Ranges from a prior full parse of the same XML are complete sibling rows.
+  // Preserve them verbatim instead of rebuilding every cell tree on save.
+  let cursor=0;
+  for(const {start,end} of literalRanges){
+    parser.write(xml.slice(cursor,start));
+    parser.flush();
+    push({literal:xml.slice(start,end)});
+    cursor=end;
+  }
+  parser.write(xml.slice(cursor)).close();
   const roots = document.children.filter(n => n?.name);
   if (roots.length !== 1) throw Error('XML phải có đúng một phần tử gốc.');
   return {document, root:roots[0]};

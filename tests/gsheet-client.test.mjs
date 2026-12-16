@@ -192,6 +192,96 @@ test('network failure queues retryable edit; permission 403 reverts local cell i
   client.close();
 });
 
+test('manual save joins an automatic retry and a newer edit cannot evict another queued cell', async () => {
+  const sent = [];
+  let release;
+  const api = makeFakeApi({
+    async gsheetUpdateCells(_id, _title, [change]) {
+      sent.push(change.value);
+      if (sent.length <= 2) throw Error('NETWORK: offline');
+      if (sent.length === 3) await new Promise(resolve => { release = resolve; });
+      const key = change.c === 1 ? 'A1' : 'B1';
+      return { [key]: { raw: change.value, text: change.value } };
+    },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  const sheet = await client.sheet('10');
+  const edit = (c, value) => client.edit('10', [{ r: 1, c, value }]);
+  await edit(1, 'A');
+  await edit(2, 'B');
+  const auto = client._autoRetryFailed();
+  const save = client.retryFailed();
+  const newer = edit(1, 'A2');
+  await Promise.resolve();
+  assert.deepEqual(sent, ['A', 'B', 'A']);
+  assert.ok(client.getSyncState().pending > 0);
+  release();
+  await Promise.all([auto, save, newer]);
+  assert.deepEqual(sent, ['A', 'B', 'A', 'B', 'A2']);
+  assert.equal(sheet.cells.A1.raw, 'A2');
+  assert.equal(sheet.cells.B1.raw, 'B');
+  assert.equal(client.getSyncState().pending, 0);
+  client.close();
+});
+
+test('a write in progress stays dirty even if a retry is requested before the server replies', async () => {
+  let finish;
+  const api = makeFakeApi({
+    gsheetUpdateCells() { return new Promise(resolve => { finish = resolve; }); },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await client.sheet('10');
+  const write = client.edit('10', [{ r: 1, c: 1, value: 'queued' }]);
+  await assert.rejects(client.retryFailed(), /đang được cập nhật/);
+  assert.equal(client.getSyncState().pending, 1);
+  assert.equal(client.getSyncState().status, 'syncing');
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(api.calls.read.length, 1);
+  finish({});
+  await write;
+  assert.equal(client.getSyncState().pending, 0);
+  client.close();
+});
+
+test('offline changes to the same cell send only the newest value on retry', async () => {
+  const api = makeFakeApi();
+  const send = api.gsheetUpdateCells;
+  api.gsheetUpdateCells = async () => { throw Error('NETWORK: offline'); };
+  const client = new GoogleSheetClient(api, { pollMs: 0 });
+  await client.open('book');
+  await client.edit('10', [{r:1, c:1, value:'a'}, {r:2, c:2, value:'b'}]);
+  await client.edit('10', [{r:1, c:1, value:'new'}]);
+  assert.equal(client.getSyncState().pending, 2);
+  api.gsheetUpdateCells = send;
+  await client.retryFailed();
+  assert.deepEqual(api.calls.update.flatMap(x => x.changes.map(ch => ch.value)), ['b', 'new']);
+  client.close();
+});
+
+test('starting an edit during a background read defers that revision until the next poll', async () => {
+  let editing = false, finish;
+  const api = makeFakeApi({ async gsheetCheckRevision() { return 'rev1'; } });
+  const client = new GoogleSheetClient(api, { pollMs: 0, shouldDeferPoll: () => editing });
+  await client.open('book');
+  const sheet = await client.sheet('10');
+  const read = api.gsheetReadSheet;
+  api.sheetData['10'].cells.A1.text = 'from server';
+  api.gsheetReadSheet = () => new Promise(resolve => { finish = resolve; });
+  const poll = client.pollSmart();
+  await Promise.resolve();
+  editing = true;
+  finish(structuredClone(api.sheetData['10']));
+  assert.equal(await poll, false);
+  assert.equal(sheet.cells.A1.text, 'Mã');
+  api.gsheetReadSheet = read;
+  editing = false;
+  assert.equal(await client.pollSmart(), true);
+  assert.equal(sheet.cells.A1.text, 'from server');
+  client.close();
+});
+
 test('poll reads formatting, blank styled cells and dimensions even when no values changed', async () => {
   const api = makeFakeApi();
   const events = [];

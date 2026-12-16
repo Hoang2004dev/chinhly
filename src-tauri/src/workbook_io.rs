@@ -340,9 +340,12 @@ fn verify_note_vml(original: &str, updated: Option<&str>) -> bool {
 }
 
 fn verify_package(source: &Path, stage: &Path) -> Res<()> {
-    let mut before = ZipArchive::new(File::open(source).map_err(err)?).map_err(err)?;
-    let mut after = ZipArchive::new(File::open(stage).map_err(err)?).map_err(err)?;
+    let mut before =
+        ZipArchive::new(BufReader::new(File::open(source).map_err(err)?)).map_err(err)?;
+    let mut after =
+        ZipArchive::new(BufReader::new(File::open(stage).map_err(err)?)).map_err(err)?;
     let mut members = HashSet::new();
+    let mut embedded_hashes = HashMap::new();
     let mut expanded = 0u64;
     let (mut book, mut rels) = (String::new(), String::new());
     for i in 0..after.len() {
@@ -366,7 +369,8 @@ fn verify_package(source: &Path, stage: &Path) -> Res<()> {
                 verify_xml(&mut entry).map_err(|e| format!("{name}: {e}"))?;
             }
             _ => {
-                io::copy(&mut entry, &mut io::sink()).map_err(err)?;
+                // Check the ZIP checksum and retain the digest in one pass.
+                embedded_hashes.insert(name, hash_reader(entry)?);
             }
         }
     }
@@ -389,8 +393,8 @@ fn verify_package(source: &Path, stage: &Path) -> Res<()> {
         }
         // Retain VBA, embedded OLE, drawings' images and other opaque contents verbatim.
         if !entry.is_dir() && !name.ends_with(".xml") && !name.ends_with(".rels") {
-            let same = if members.contains(&name) {
-                hash_reader(entry)? == hash_reader(after.by_name(&name).map_err(err)?)?
+            let same = if let Some(expected) = embedded_hashes.get(&name) {
+                hash_reader(entry)? == *expected
             } else {
                 drop(entry);
                 false
@@ -516,7 +520,11 @@ pub(crate) fn save(
         .map_err(|e| format!("Kiểm tra Excel trước khi lưu: {e}"))?;
 
     let prepare = || -> Res<Option<PathBuf>> {
-        unchanged(source, Some(expected_source))?;
+        // In-place saves have the same source and target. Check once here and
+        // again immediately before replacement, after the verified backup.
+        if source != target {
+            unchanged(source, Some(expected_source))?;
+        }
         unchanged(&target, previous)?;
         excel_owner(&target)?;
         let backup_path = previous.map(|h| backup(&target, h)).transpose()?;

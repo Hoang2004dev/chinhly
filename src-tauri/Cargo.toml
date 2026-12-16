@@ -36,6 +36,16 @@ roxmltree = "0.20"
 fs2 = "0.4"
 same-file = "1"
 
+# Keep workbook integrity checks responsive in desktop:dev, including large
+# embedded files and the XML of every sheet in the ZIP archive.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.quick-xml]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

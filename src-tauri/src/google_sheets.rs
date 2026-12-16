@@ -19,6 +19,7 @@ use std::{
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
 const COMMENT_POST_FIELDS: &str = "postId,content,createTime,updateTime,deleted,commentAction,author(displayName,me,anonymous)";
 
@@ -163,7 +164,7 @@ pub struct GoogleSheetsApi {
 impl GoogleSheetsApi {
     pub fn new(auth: Arc<GoogleAuthManager>) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("Không khởi tạo được Google Sheets HTTP client");
         Self {
@@ -175,6 +176,18 @@ impl GoogleSheetsApi {
 
     pub fn reset_drive_probe(&self) {
         self.drive_unavailable.store(false, Ordering::Relaxed);
+    }
+
+    // One deadline covers a read and its retries. A stalled read used to hold
+    // the editor queue for up to four full request timeouts plus backoff.
+    // Never cancel a mutation this way, as the server may already have applied it.
+    async fn get_authed(&self, url: &str) -> Result<Value, String> {
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.send_authed(|client, token| client.get(url).bearer_auth(token)),
+        )
+        .await
+        .map_err(|_| "NETWORK: Hết thời gian chờ đọc dữ liệu từ Google.".to_string())?
     }
 
     async fn send_authed<F>(&self, build_req: F) -> Result<Value, String>
@@ -266,9 +279,7 @@ impl GoogleSheetsApi {
             "spreadsheetId,properties(title,spreadsheetTheme(themeColors(colorType,color))),sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor,gridProperties))",
         );
         let endpoint_str = endpoint.to_string();
-        let body = self
-            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
-            .await?;
+        let body = self.get_authed(&endpoint_str).await?;
         map_spreadsheet_info(&body, parsed.gid)
     }
 
@@ -304,9 +315,7 @@ impl GoogleSheetsApi {
             .query_pairs_mut()
             .append_pair("fields", "sheets(properties(sheetId,index,hidden))");
         let metadata_url = metadata_url.to_string();
-        let metadata = self
-            .send_authed(|client, token| client.get(&metadata_url).bearer_auth(token))
-            .await?;
+        let metadata = self.get_authed(&metadata_url).await?;
         let Some(request) =
             sheet_action_request(sheet_id, action, value, &metadata, expected_target_id)?
         else {
@@ -375,9 +384,7 @@ impl GoogleSheetsApi {
             pairs.append_pair("fields", fields);
         }
         let endpoint_str = endpoint.to_string();
-        let body = self
-            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
-            .await?;
+        let body = self.get_authed(&endpoint_str).await?;
         map_grid_sheet(&body, sheet_id)
     }
 
@@ -427,10 +434,7 @@ impl GoogleSheetsApi {
             .append_pair("fields", "version,modifiedTime,headRevisionId")
             .append_pair("supportsAllDrives", "true");
         let endpoint_str = endpoint.to_string();
-        match self
-            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
-            .await
-        {
+        match self.get_authed(&endpoint_str).await {
             Ok(body) => {
                 let version = body
                     .get("version")
@@ -492,12 +496,8 @@ impl GoogleSheetsApi {
             .append_pair("valueRenderOption", "FORMATTED_VALUE");
         let formatted_str = formatted_url.to_string();
 
-        let formula_body = self
-            .send_authed(|client, token| client.get(&formula_str).bearer_auth(token))
-            .await?;
-        let formatted_body = self
-            .send_authed(|client, token| client.get(&formatted_str).bearer_auth(token))
-            .await?;
+        let formula_body = self.get_authed(&formula_str).await?;
+        let formatted_body = self.get_authed(&formatted_str).await?;
 
         let extract_rows = |body: &Value| -> Vec<Vec<Value>> {
             body.pointer("/valueRanges/0/values")

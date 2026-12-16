@@ -11,7 +11,7 @@
   async function loadAuditDialog(){if(!AuditDialog)AuditDialog=(await import('./excel/CatalogAuditDialog.svelte')).default;}
   let overlayEditing=false;
   export function setOverlayEditing(v){overlayEditing=!!v;}
-  import { collectSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
+  import { countSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
   import { editorMove, dragSize } from './interaction.js';
@@ -64,13 +64,20 @@
   $: editDisabled=!model||frozen||!!editReason;
   $: canEditNote=!!model&&!frozen&&!editReason&&!!info.liveSync;
   $: noteReadOnlyReason=!info.liveSync?'Hiện chỉ hỗ trợ thêm/trả lời/Resolve cmt trực tiếp trên Google Sheet (Excel cục bộ chỉ xem cmt có sẵn).':editReason;
-  $: sheetComments=model?collectSheetComments(model,'','all'):[];
-  $: openNoteCount=sheetComments.filter(item=>item.hasOpen).length;
+  // Value and formatting patches preserve notes. Only a new sheet snapshot
+  // (also supplied on remote note changes) needs a fresh count.
+  let countedModel, noteCounts={total:0,open:0};
+  $: if(countedModel!==model){
+    countedModel=model;
+    noteCounts=countSheetComments(model);
+  }
   $: activeAnchor=model?canonical(cell.r,cell.c):{r:1,c:1};
   $: selectedHasNote=!!(model&&cellCommentSummary(cellOf(activeAnchor.r,activeAnchor.c)).hasAny);
   $: rowReason=editReason||(selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'');
   $: colReason=editReason||(selectionMode==='rows'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các cột liền nhau bằng tên cột ở mép trên để chèn hoặc xóa.':'');
-  const cellOf=(r,c)=>model?.cells[addr(r,c)]||{};
+  // Keep edits waiting their turn visible without mutating the provider's undo baseline.
+  let queuedCells=new Map();
+  const cellOf=(r,c)=>queuedCells.get(sheetId+':'+addr(r,c))||model?.cells[addr(r,c)]||{};
   const empty={cells:[],rows:[],cols:[]};
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 
@@ -79,7 +86,7 @@
     : selectionMode==='columns' ? {r1:1,c1:Math.min(anchor.c,cell.c),r2:nr,c2:Math.max(anchor.c,cell.c)}
     : (cell.r===anchor.r&&cell.c===anchor.c ? box(anchor,cell) : expandMergedRange(box(anchor,cell),mergeTable,nr,nc));
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
-  $: selected=model?.cells[addr(cell.r,cell.c)]||{};
+  $: selected=queuedCells.get(sheetId+':'+addr(cell.r,cell.c))||model?.cells[addr(cell.r,cell.c)]||{};
   $: if(!editMode) draft=String(selected.raw??'');
   $: selectedStyle={...defaultStyle,...selected.style};
   $: fontChoice=selectedStyle.font||'Times New Roman';
@@ -106,7 +113,8 @@
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: doneSheetCount=countDoneSheets(info.sheets);
   $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
-  $: onstate({dirty:dirty||pending>0||!!editMode&&draft!==String(selected.raw??''),sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
+  $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==String(selected.raw??'');
+  $: onstate({dirty:hasChanges,sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
@@ -226,12 +234,13 @@
   function serial(fn){const op=tail.then(fn);tail=op.catch(brief);return op;}
   function state(s){if(!s)return;dirty=!!s.dirty;canUndo=!!s.canUndo;canRedo=!!s.canRedo;}
   function ready(){if(!model||frozen) return false;if(info.liveSync&&syncState.metadataUncertain){status='Hãy tải lại Google Sheet trước khi sửa nội dung.';return false;}if(info.readOnly||model.protected){status='Workbook hoặc sheet đang ở chế độ chỉ đọc.';return false;}return true;}
-  function syncDraft(){if(!editMode)return Promise.resolve();return commitEdit();}
+  let committing=null, navigationId=0;
+  function syncDraft(){return editMode?commitEdit():committing||Promise.resolve();}
   function remember(){if(model)views.set(sheetId,{cell,anchor,extras,selectionMode,sx:port?.scrollLeft||0,top:topAnchor(ys,port?.scrollTop||0)});}
   async function setSheet(id,loaded,restore=true){
     const switchingSheet=id!==sheetId || !restore;
-    book?.setActiveSheet?.(id);
     const next=loaded||await book.sheet(id);
+    book?.setActiveSheet?.(id);
     model=next;sheetId=id;editMode='';editingAt=null;
     if(next.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:next.color}:s)};
     const v=(restore&&views.get(id))||{};
@@ -261,8 +270,14 @@
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
       pollMs:1200,
-      shouldDeferPoll:()=>overlayEditing,
-      onSyncState:s=>{syncState=s;onSyncState?.(s);},
+      shouldDeferPoll:()=>overlayEditing||!!editMode||pending>0||frozen,
+      onSyncState:s=>{
+        if(candidate!==book)return;
+        syncState=s;onSyncState?.(s);
+        // The client mutates its shared cells before waiting on the network.
+        // Show optimistic values and any permission rollback immediately.
+        if(candidate.activeEdits && model){modelGen++;model=model;}
+      },
       getEditingCell:()=>editMode&&editingAt?{sheetId,address:addr(editingAt.r,editingAt.c)}:null,
       onRemoteUpdate:(id,patch,updatedSheet,historyState,remoteSheets)=>{
         if(candidate!==book||!model)return;
@@ -310,12 +325,21 @@
       return {spreadsheetId:data.spreadsheetId,name:fileName,url,liveSync:true};
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
   }
-  export async function retryGoogleSync(){
-    if(!book?.liveSync)return false;
-    await syncDraft();
-    const retried=await book.retryFailed();
-    await book.pollSmart?.({bypassRevision:true});
-    return retried;
+  export async function retryGoogleSync(refresh=false){
+    const target=book;
+    if(!target?.liveSync)return false;
+    // A blur or Enter may already have queued the last draft before Ctrl+S.
+    const wasEditing=editMode&&(document.activeElement===input||document.activeElement===bar);
+    const commit=syncDraft();
+    if(wasEditing)focusGrid();
+    await commit;
+    await tail;
+    if(target!==book||editMode||pending)return false;
+    await target.retryFailed();
+    if(target!==book||hasPendingChanges())return false;
+    // Only the explicit sync button requests a refresh. Reads never hold up saving.
+    if(refresh)fire(target.pollSmart({bypassRevision:true}));
+    return true;
   }
   export async function reloadGoogleSheet(){
     if(!book?.liveSync||frozen)return false;
@@ -368,7 +392,7 @@
   }
   export async function markSaved(keepHistory=false,name=fileName){state(await book.markSaved(keepHistory));fileName=name;status='Đã lưu '+fileName;}
   export function finishExport(){frozen=false;}
-  export function hasPendingChanges(){return dirty||!!pending||!!editMode&&draft!==String(selected.raw??'');}
+  export function hasPendingChanges(){return (info.liveSync?syncState.pending>0:dirty)||!!pending||!!editMode&&draft!==String(selected.raw??'');}
   export async function editOverlayCell(target,value){
     // Never retarget an overlay edit to the current selection or a different sheet.
     await tail;
@@ -421,20 +445,27 @@
     if(tabReason){status=tabReason;return false;}
     return mutateSheet(id,'move',index,{keepSelection:true,focus:false});
   }
-  function changeSheet(id,focus=true){if(frozen||!book||!id||id===sheetId||!info.sheets.some(s=>s.id===id))return;
-    fire((async()=>{await syncDraft();await serial(async()=>{remember();await setSheet(id);});
-      if(focus)focusGrid();})());
-  }
-  export async function stepSheet(delta){
-    if(frozen||!book)return false;
+  async function navigateSheet(id,focus){
+    if(frozen||!book||!id||!info.sheets.some(s=>s.id===id))return false;
+    const request=++navigationId,source=book;
+    if(id===sheetId)return false;
     await syncDraft();
-    if(frozen)return false;
-    frozen=true;
-    try{return await serial(async()=>{
-      const i=info.sheets.findIndex(s=>s.id===sheetId), next=i+Math.sign(delta);
-      if(i<0||next<0||next>=info.sheets.length)return false;
-      remember();await setSheet(info.sheets[next].id);return true;
-    });}finally{frozen=false;}
+    // A different click or a new draft wins over a slow, earlier tab load.
+    const current=()=>request===navigationId&&source===book&&!editMode;
+    return serial(async()=>{
+      if(!current())return false;
+      status='Đang mở tab '+info.sheets.find(s=>s.id===id).name+'…';
+      const next=await source.sheet(id);
+      if(!current())return false;
+      remember();await setSheet(id,next);
+      if(focus)focusGrid();
+      return true;
+    });
+  }
+  function changeSheet(id,focus=true){fire(navigateSheet(id,focus));}
+  export async function stepSheet(delta){
+    const i=info.sheets.findIndex(s=>s.id===sheetId);
+    return i<0?false:navigateSheet(info.sheets[i+Math.sign(delta)]?.id,false);
   }
   function queueEdit(id,changes,resolveFormat=null){
     if(!changes.length)return Promise.resolve();
@@ -458,15 +489,28 @@
   }
   export function commitEdit(){
     if(!editMode||!editingAt)return Promise.resolve();
-    const id=sheetId,p=editingAt,v=draft,old=String(cellOf(p.r,p.c).raw??'');
+    const id=sheetId,p=editingAt,v=draft,old=cellOf(p.r,p.c);
     editMode='';editingAt=null;
-    if(old===v)return Promise.resolve();
-    return queueEdit(id,[{...p,value:v}]).catch(e=>{if(sheetId===id&&!editMode){
-      select(p);editingAt=p;editMode='cell';draft=v;tick().then(()=>input?.focus());
-    }throw e;});
+    if(String(old.raw??'')===v)return committing||Promise.resolve();
+    const key=id+':'+addr(p.r,p.c),raw=v.startsWith("'")?v.slice(1):v;
+    const preview={...old,raw,text:raw,formula:v.startsWith('=')&&v.length>1};
+    queuedCells.set(key,preview);queuedCells=queuedCells;
+    const op=queueEdit(id,[{...p,value:v}]).catch(e=>{
+      if(sheetId===id&&!editMode&&queuedCells.get(key)===preview){
+        select(p);editingAt=p;editMode='cell';draft=v;tick().then(()=>input?.focus());
+      }
+      throw e;
+    }).finally(()=>{
+      if(queuedCells.get(key)===preview){queuedCells.delete(key);queuedCells=queuedCells;}
+      if(committing===op)committing=null;
+    });
+    committing=op;
+    return op;
   }
   function startEdit(value,where='cell'){
     if(!ready())return;
+    navigationId++;
+    if(status.startsWith('Đang mở tab '))status=model.name;
     editingAt={...cell};draft=value??String(cellOf(cell.r,cell.c).raw??'');editMode=where;
     if(where==='cell')tick().then(()=>{if(input){input.focus();input.selectionStart=input.selectionEnd=input.value.length;}});
   }
@@ -513,7 +557,9 @@
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=String(selected.raw??'');focusGrid();}
     else if(e.key==='Enter'&&e.altKey&&editMode==='cell'){e.preventDefault();const t=e.currentTarget;t.setRangeText('\n',t.selectionStart,t.selectionEnd,'end');draft=t.value;}
     else if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();e.stopPropagation();const [dr,dc]=editorMove(e.key,e.shiftKey,enterDown);
-      fire(commitEdit().then(()=>{if(dr||dc)move(dr,dc);focusGrid();}));}
+      fire(commitEdit());
+      if(dr||dc)move(dr,dc);
+      focusGrid();}
     else if(e.key==='ArrowRight'&&!(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey)&&e.currentTarget.selectionStart===draft.length){e.preventDefault();e.currentTarget.setSelectionRange(0,0);}
   }
   function points(){
@@ -1177,8 +1223,8 @@
       {canUndo}
       {canRedo}
       {selectedHasNote}
-      noteCount={sheetComments.length}
-      {openNoteCount}
+      noteCount={noteCounts.total}
+      openNoteCount={noteCounts.open}
       canOpenNotes={!!model&&!frozen}
       canCheckCatalog={!!model&&!frozen}
       axisMenuKind={axisMenu?.kind||''}
@@ -1225,7 +1271,7 @@
         <div class="space" class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
             {@const key=addr(p.r,p.c)}
-            {@const value=model.cells[key]}
+            {@const value=queuedCells.get(sheetId+':'+key)||model.cells[key]}
             {@const cmt=value&&(value.comments?.length||value.note)?cellCommentSummary(value):null}
             {@const active=cell.r===p.r&&cell.c===p.c}
             {@const extra=extraKeys.has(key)}

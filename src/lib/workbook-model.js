@@ -24,6 +24,39 @@ function validValue(input) {
   return {value:v.startsWith("'")?v.slice(1):v,formula};
 }
 function namedRel(node) {return Object.keys(node.attrs).find(k=>k.endsWith(':id'));}
+function untouchedRows(s){
+  const spans=s.base?.rowSpans;
+  if(s.rowXml||!spans)return [];
+  const touched=new Set();
+  for(const a of s.edits.keys())touched.add(pos(a)[0]);
+  for(const key of s.sizes.keys())if(key[0]==='r')touched.add(Number(key.slice(1)));
+  // A new row needs the complete list to determine its insertion point.
+  for(const n of touched)if(!spans.has(n))return [];
+  const ranges=[];let current;
+  for(const [n,span] of spans){
+    if(touched.has(n))current=null;
+    else if(current)current.end=span.end;
+    else {current={...span};ranges.push(current);}
+  }
+  return ranges;
+}
+// Merge sorted additions in one pass. Scanning all prior siblings per insertion
+// makes both tall and wide pastes progressively slower to save.
+function mergeGridChildren(parent,tag,pending){
+  pending.sort(([a],[b])=>a-b);
+  const children=[];let i=0,n=0;
+  for(const child of parent.children){
+    const name=local(child);
+    if(name===tag){
+      const address=child.attrs.r;
+      n=address?(tag==='row'?Number(address):pos(address)[1]):n+1;
+    }else if(name==='extLst')n=Infinity;
+    while(i<pending.length && pending[i][0]<n)children.push(pending[i++][1]);
+    children.push(child);
+  }
+  while(i<pending.length)children.push(pending[i++][1]);
+  parent.children=children;
+}
 function valuesInArchive(zip) {
   const files=Object.values(zip.files);
   if (files.length>50000 || files.some(f=>f.unsafeOriginalName && f.name!==f.unsafeOriginalName))
@@ -104,7 +137,7 @@ export class WorkbookModel {
   get(id) {const sheet=this.sheets.find(s=>s.id===id && s.worksheet && s.visible); if (!sheet) throw Error('Không tìm thấy sheet đã chọn.');return sheet;}
   async load(s) {
     if (s.base)return s.base;
-    const {root}=s.rowXml?parseXml(s.rowXml):await this.xml(s.source);
+    const {root}=s.rowXml?parseXml(s.rowXml):parseXml(await this.xmlText(s.source),{indexRows:true});
     const base=this.readBase(root);
     await this.loadNotes(s,base);
     s.base=base;return base;
@@ -165,13 +198,17 @@ export class WorkbookModel {
     for(const m of kids(one(root,'mergeCells'),'mergeCell')) {
       const a=rect(m.attrs.ref); if(a.r1<=MAX_ROWS && a.c1<=MAX_COLS){base.merges.push(a);extend(a.r2,a.c2);}
     }
-    let rowNum=0;let count=0;
+    let rowNum=0,count=0,rowSpans=new Map();
     for (const row of kids(one(root,'sheetData'),'row')) {
-      rowNum=Number(row.attrs.r)||rowNum+1;let colNum=0;
+      const n=Number(row.attrs.r);
+      if(!row.span || !Number.isInteger(n) || n<=rowNum)rowSpans=null;
+      else rowSpans?.set(n,row.span);
+      rowNum=n||rowNum+1;let colNum=0;
       if (rowNum>MAX_ROWS)continue;
       if (row.attrs.ht || isTrue(row.attrs.hidden))base.heights[rowNum]=isTrue(row.attrs.hidden)?0:Math.round(+row.attrs.ht*4/3);
       for(const c of kids(row,'c')) {
         const address=c.attrs.r || ref(rowNum,colNum+1),[r,k]=pos(address);colNum=k;
+        if(r!==rowNum)rowSpans=null;
         if(k>MAX_COLS || r>MAX_ROWS)continue;
         if (++count>1000000)throw Error('Sheet vượt giới hạn hiển thị một triệu ô có dữ liệu/định dạng.');
         const st=+val(c,'s',val(row,'s',0)),type=val(c,'t','n'),v=text(one(c,'v')),f=one(c,'f');
@@ -188,6 +225,7 @@ export class WorkbookModel {
         extend(r,k);
       }
     }
+    if(rowSpans?.size)base.rowSpans=rowSpans;
     return base;
   }
   cell(s,a) {
@@ -372,26 +410,26 @@ export class WorkbookModel {
     return this.status();
   }
   async patchSheet(s,styles) {
-    const xml=s.rowXml?parseXml(s.rowXml):await this.xml(s.source),root=xml.root,data=one(root,'sheetData');
+    const source=s.rowXml||await this.xmlText(s.source);
+    const xml=parseXml(source,{literalRanges:untouchedRows(s)}),root=xml.root,data=one(root,'sheetData');
     if(!data)throw Error('Thiếu sheetData trong '+s.name+'.');
-    const rows=new Map(),cells=new Map();let rn=0;
+    const rows=new Map(),cells=new Map(),addedRows=new Map(),addedCells=new Map();let rn=0;
     for(const r of kids(data,'row')){
       rn=Number(r.attrs.r)||rn+1;rows.set(rn,r);let cn=0;
       for(const c of kids(r,'c')){const a=c.attrs.r||ref(rn,cn+1);cn=pos(a)[1];cells.set(a,c);}
     }
     function row(n) {
       if(rows.has(n))return rows.get(n);
-      const newRow=element(data,'row',{r:String(n)});
-      const idx=data.children.findIndex(q=>local(q)==='row' && Number(q.attrs.r)>n);
-      data.children.splice(idx<0?data.children.length:idx,0,newRow);rows.set(n,newRow);return newRow;
+      if(!addedRows.has(n))addedRows.set(n,element(data,'row',{r:String(n)}));
+      return addedRows.get(n);
     }
     for(const [a,p] of s.edits){
       const [r,c]=pos(a);
       let cell=cells.get(a);
       if(!cell){
         const parent=row(r);cell=element(parent,'c',{r:a});
-        const i=parent.children.findIndex(n=>local(n)==='extLst'||local(n)==='c' && n.attrs.r && pos(n.attrs.r)[1]>c);
-        parent.children.splice(i<0?parent.children.length:i,0,cell);cells.set(a,cell);
+        if(!addedCells.has(parent))addedCells.set(parent,[]);
+        addedCells.get(parent).push([c,cell]);
       }
       if(p.format)cell.attrs.s=String(styles.modify(s.base.cells[a]?.styleIndex??0,p.format));
       if(p.value){
@@ -426,6 +464,8 @@ export class WorkbookModel {
         cols.children.splice(i<0?cols.children.length:i,0,element(cols,'col',attrs));
       }
     }
+    for(const [parent,pending] of addedCells)mergeGridChildren(parent,'c',pending);
+    if(addedRows.size)mergeGridChildren(data,'row',[...addedRows]);
     if(s.color!==null){
       let p=one(root,'sheetPr');
       if(!p){p=element(root,'sheetPr');root.children.unshift(p);}
