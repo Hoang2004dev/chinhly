@@ -83,6 +83,20 @@ test('sheet pairing respects saved file keys and requires a unique title match',
   assert.equal(matchSheetPdf(entries, 'Văn bản'), null);
 });
 
+test('sheet pairing matches relative names while respecting digit boundaries', () => {
+  const entries = [
+    { id: '1', key: 'hop', name: 'hộp 104-294.pdf' },
+    { id: '2', key: 'noise', name: 'asdsa500-600dsf.pdf' },
+    { id: '3', key: 'longer', name: '104-2940.pdf' },
+    { id: '4', key: 'ten', name: 'hộp 10.pdf' },
+  ];
+  assert.equal(matchSheetPdf(entries, '104-294')?.id, '1');
+  assert.equal(matchSheetPdf(entries, '500-600')?.id, '2');
+  assert.equal(matchSheetPdf([{ id: 'x', key: 'x', name: '104-294.pdf' }], 'hộp 104-294')?.id, 'x');
+  assert.equal(matchSheetPdf(entries, '1'), null);
+  assert.equal(matchSheetPdf(entries, '10')?.id, '4');
+});
+
 test('PDF folder IPC keeps paths isolated in Rust and lazy-opens individual entries', () => {
   const filesJs = read('src/lib/files.js');
   const rustDesktop = read('src-tauri/src/desktop.rs');

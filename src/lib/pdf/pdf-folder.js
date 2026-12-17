@@ -35,6 +35,22 @@ export function matchPdfEntries(entries, query) {
   });
 }
 
+function containsWithDigitBoundary(haystack, needle) {
+  if (!haystack || !needle) return false;
+  const startsDigit = /^\d/.test(needle);
+  const endsDigit = /\d$/.test(needle);
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    const before = pos > 0 ? haystack[pos - 1] : '';
+    const after = pos + needle.length < haystack.length ? haystack[pos + needle.length] : '';
+    if ((!startsDigit || !/\d/.test(before)) && (!endsDigit || !/\d/.test(after))) {
+      return true;
+    }
+    pos++;
+  }
+  return false;
+}
+
 export function matchSheetPdf(entries, sheetName, preferredFile) {
   const unique = matches => matches.length && matches.every(entry => (entry.key||entry.id)===(matches[0].key||matches[0].id)) ? matches[0] : null;
   if (preferredFile) return entries.find(entry => entry.key === preferredFile) ?? unique(entries.filter(entry => entry.name === preferredFile));
@@ -44,7 +60,12 @@ export function matchSheetPdf(entries, sheetName, preferredFile) {
   const exact = entries.filter(entry => nameKey(entry.name) === key);
   if (exact.length) return unique(exact);
   const folded = foldSearch(key);
-  return unique(entries.filter(entry => foldSearch(nameKey(entry.name)) === folded));
+  const foldedExact = entries.filter(entry => foldSearch(nameKey(entry.name)) === folded);
+  if (foldedExact.length) return unique(foldedExact);
+  const containsSheet = entries.filter(entry => containsWithDigitBoundary(foldSearch(nameKey(entry.name)), folded));
+  if (containsSheet.length) return unique(containsSheet);
+  const sheetContains = entries.filter(entry => containsWithDigitBoundary(folded, foldSearch(nameKey(entry.name))));
+  return unique(sheetContains);
 }
 
 /** Pick previous/next entry relative to the currently active entry. */

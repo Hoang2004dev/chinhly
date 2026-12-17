@@ -30,6 +30,8 @@ mod service_account {
 
     const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
     const SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
+    pub const DRIVE_READONLY_SCOPE: &str =
+        "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly";
 
     #[derive(Deserialize)]
     struct Credentials {
@@ -78,9 +80,9 @@ mod service_account {
                 .map_err(|_| "AUTH: private_key trong JSON không hợp lệ.".into())
         }
 
-        fn assertion(&self, now: u64) -> Result<String, String> {
+        fn assertion_for_scope(&self, scope: &str, now: u64) -> Result<String, String> {
             let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-            let claims = serde_json::json!({"iss": self.client_email, "scope": SCOPE, "aud": TOKEN_URL, "iat": now, "exp": now + 3600});
+            let claims = serde_json::json!({"iss": self.client_email, "scope": scope, "aud": TOKEN_URL, "iat": now, "exp": now + 3600});
             let payload = URL_SAFE_NO_PAD.encode(
                 serde_json::to_vec(&claims).map_err(|_| "AUTH: Không tạo được yêu cầu token.")?,
             );
@@ -96,6 +98,11 @@ mod service_account {
             .map_err(|_| "AUTH: Không ký được yêu cầu token service account.".to_string())?;
             Ok(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
         }
+
+        #[cfg(test)]
+        fn assertion(&self, now: u64) -> Result<String, String> {
+            self.assertion_for_scope(SCOPE, now)
+        }
     }
 
     fn now_unix() -> u64 {
@@ -109,6 +116,7 @@ mod service_account {
         access_token: String,
         expires_at: u64,
         credential_hash: [u8; 32],
+        scope: String,
     }
     pub struct GoogleAuthManager {
         credentials_path: PathBuf,
@@ -185,6 +193,14 @@ mod service_account {
         }
 
         pub async fn valid_access_token(&self, force_refresh: bool) -> Result<String, String> {
+            self.valid_access_token_for_scope(SCOPE, force_refresh).await
+        }
+
+        pub async fn valid_access_token_for_scope(
+            &self,
+            scope: &str,
+            force_refresh: bool,
+        ) -> Result<String, String> {
             // Re-read credentials on every request so replacing the key takes effect without a restart.
             let credentials = self.credentials()?.ok_or_else(|| {
                 "AUTH: Chưa cấu hình tài khoản dịch vụ Google Sheets.".to_string()
@@ -201,13 +217,14 @@ mod service_account {
                     .map_err(|_| "AUTH: Phiên xác thực đang bận.")?;
                 if let Some(token) = guard.as_ref() {
                     if token.credential_hash == credential_hash
+                        && token.scope == scope
                         && now_unix().saturating_add(60) < token.expires_at
                     {
                         return Ok(token.access_token.clone());
                     }
                 }
             }
-            let assertion = credentials.assertion(now_unix())?;
+            let assertion = credentials.assertion_for_scope(scope, now_unix())?;
             let body = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
                 .append_pair("assertion", &assertion)
@@ -252,6 +269,7 @@ mod service_account {
                 access_token: access_token.clone(),
                 expires_at: now_unix().saturating_add(expires_in),
                 credential_hash,
+                scope: scope.to_string(),
             });
             Ok(access_token)
         }
@@ -361,4 +379,4 @@ EmnCbwfu+hP+0JLokD0frkEoVgOVCp8CxsnOfMo8A+YKutyWV2gzn3TdlXCCmn4D
 }
 
 #[cfg(feature = "desktop")]
-pub use service_account::GoogleAuthManager;
+pub use service_account::{GoogleAuthManager, DRIVE_READONLY_SCOPE};

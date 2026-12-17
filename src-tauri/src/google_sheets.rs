@@ -1,5 +1,5 @@
 use crate::{
-    google_auth::GoogleAuthManager,
+    google_auth::{GoogleAuthManager, DRIVE_READONLY_SCOPE},
     gsheet_grid::GridOperation,
     gsheet_model::{
         a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_spreadsheet_info,
@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, io::Cursor, sync::Arc, time::Duration};
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
@@ -132,7 +132,7 @@ pub struct GoogleSheetsApi {
 impl GoogleSheetsApi {
     pub fn new(auth: Arc<GoogleAuthManager>) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(60))
             .build()
             .expect("Không khởi tạo được Google Sheets HTTP client");
         Self { auth, http }
@@ -428,6 +428,207 @@ impl GoogleSheetsApi {
             );
         }
         Ok(updated)
+    }
+
+    fn check_spreadsheet_id(spreadsheet_id: &str) -> Result<(), String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        Ok(())
+    }
+
+    async fn check_drive_can_edit(&self, spreadsheet_id: &str) -> Option<bool> {
+        let token = self
+            .auth
+            .valid_access_token_for_scope(DRIVE_READONLY_SCOPE, false)
+            .await
+            .ok()?;
+        let mut endpoint =
+            url::Url::parse(&format!("https://www.googleapis.com/drive/v3/files/{spreadsheet_id}"))
+                .ok()?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("fields", "capabilities(canEdit)");
+        let resp = self
+            .http
+            .get(endpoint.as_str())
+            .bearer_auth(token)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: Value = resp.json().await.ok()?;
+        body.pointer("/capabilities/canEdit").and_then(Value::as_bool)
+    }
+
+    pub async fn manager_metadata(&self, spreadsheet_id: &str) -> Result<Value, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint.query_pairs_mut().append_pair(
+            "fields",
+            "spreadsheetId,properties(title,locale),sheets(properties(sheetId,title,index,sheetType,hidden,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges)",
+        );
+        let endpoint_str = endpoint.to_string();
+        let mut body = self
+            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .await?;
+        let can_edit = self.check_drive_can_edit(spreadsheet_id).await.unwrap_or(true);
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("canEdit".to_string(), Value::Bool(can_edit));
+        }
+        Ok(body)
+    }
+
+    pub async fn manager_values_get(
+        &self,
+        spreadsheet_id: &str,
+        ranges: &[String],
+        render: &str,
+    ) -> Result<Value, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        if ranges.is_empty() {
+            return Ok(json!({ "valueRanges": [] }));
+        }
+        let mut endpoint =
+            url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}/values:batchGet"))
+                .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        {
+            let mut pairs = endpoint.query_pairs_mut();
+            for r in ranges {
+                pairs.append_pair("ranges", r);
+            }
+            pairs.append_pair("valueRenderOption", render);
+        }
+        let endpoint_str = endpoint.to_string();
+        self.send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .await
+    }
+
+    pub async fn manager_values_filter(
+        &self,
+        spreadsheet_id: &str,
+        filters: &[Value],
+        major_dimension: &str,
+        render: &str,
+    ) -> Result<Value, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        if filters.is_empty() {
+            return Ok(json!({ "valueRanges": [] }));
+        }
+        let mut endpoint = url::Url::parse(&format!(
+            "{SHEETS_API_BASE}/{spreadsheet_id}/values:batchGetByDataFilter"
+        ))
+        .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("fields", "valueRanges(dataFilters(gridRange),valueRange(values))");
+        let endpoint_str = endpoint.to_string();
+        let payload = json!({
+            "dataFilters": filters,
+            "majorDimension": major_dimension,
+            "valueRenderOption": render,
+        });
+        self.send_authed(|client, token| client.post(&endpoint_str).bearer_auth(token).json(&payload))
+            .await
+    }
+
+    pub async fn manager_grid_get(
+        &self,
+        spreadsheet_id: &str,
+        ranges: &[String],
+        fields: &str,
+    ) -> Result<Value, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        if ranges.is_empty() {
+            return Ok(json!({ "sheets": [] }));
+        }
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        {
+            let mut pairs = endpoint.query_pairs_mut();
+            for r in ranges {
+                pairs.append_pair("ranges", r);
+            }
+            pairs.append_pair("includeGridData", "true");
+            pairs.append_pair("fields", fields);
+        }
+        let endpoint_str = endpoint.to_string();
+        self.send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .await
+    }
+
+    pub async fn manager_batch_update(
+        &self,
+        spreadsheet_id: &str,
+        requests: &[Value],
+    ) -> Result<Value, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        if requests.is_empty() {
+            return Ok(json!({ "replies": [] }));
+        }
+        let endpoint_str = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+        let payload = json!({
+            "requests": requests,
+            "includeSpreadsheetInResponse": false,
+        });
+        self.send_authed(|client, token| {
+            client
+                .post(&endpoint_str)
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(120))
+                .json(&payload)
+        })
+        .await
+        .map_err(|e| {
+            if e.starts_with("NETWORK:") {
+                format!("OUTCOME_UNKNOWN: Không xác nhận được ghi API; kiểm tra Google Sheets trước khi chạy lại. ({e})")
+            } else {
+                e
+            }
+        })
+    }
+
+    pub async fn manager_export_xlsx(&self, spreadsheet_id: &str) -> Result<Vec<u8>, String> {
+        Self::check_spreadsheet_id(spreadsheet_id)?;
+        let token = self
+            .auth
+            .valid_access_token_for_scope(DRIVE_READONLY_SCOPE, false)
+            .await?;
+        let drive_url = format!(
+            "https://www.googleapis.com/drive/v3/files/{spreadsheet_id}/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        let docs_url = format!("https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?format=xlsx");
+        let mut last_err = String::new();
+        for url in [drive_url, docs_url] {
+            let resp = self
+                .http
+                .get(&url)
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(120))
+                .send()
+                .await
+                .map_err(|e| format!("NETWORK: Không tải được bản sao XLSX ({e})."))?;
+            if resp.status().is_success() {
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("NETWORK: Lỗi đọc dữ liệu XLSX ({e})."))?
+                    .to_vec();
+                let mut archive = zip::ZipArchive::new(Cursor::new(&bytes))
+                    .map_err(|_| "Tệp sao lưu XLSX tải về không hợp lệ.".to_string())?;
+                if archive.by_name("xl/workbook.xml").is_err() {
+                    return Err("Tệp sao lưu XLSX thiếu xl/workbook.xml.".into());
+                }
+                return Ok(bytes);
+            }
+            let status = resp.status().as_u16();
+            let msg = resp.text().await.unwrap_or_default();
+            last_err = format!("Không tải được bản sao XLSX (HTTP {status}): {msg}");
+        }
+        Err(last_err)
     }
 }
 

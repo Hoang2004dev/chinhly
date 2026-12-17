@@ -4,6 +4,7 @@
   import { loadSheetLinks, removeSheetLink, saveSheetLink } from './gsheet-url.js';
 
   export let onopen = async () => {};
+  export let onchanged = () => {};
 
   let dialog, urlInput, configInput;
   let links = [], editingLink = null, removingUrl = '';
@@ -58,6 +59,7 @@
       links = saved.links;
       editingLink = null;
       notice = updating ? 'Đã cập nhật liên kết.' : 'Đã thêm liên kết.';
+      onchanged();
       if (openAfterSaving) await openLink(saved.link);
     } catch (e) {
       error = String(e?.message || e);
@@ -71,6 +73,7 @@
       if (editingLink?.originalUrl === url) editingLink = null;
       removingUrl = '';
       notice = 'Đã xóa liên kết khỏi danh sách.';
+      onchanged();
     } catch (e) {
       error = String(e?.message || e);
     }
@@ -90,6 +93,7 @@
       auth = await googleSaveServiceAccountConfig(configText);
       clearConfigInput();
       notice = 'Đã lưu cấu hình tài khoản dịch vụ.';
+      onchanged();
     } catch (e) {
       authError = String(e?.message || e);
     } finally {

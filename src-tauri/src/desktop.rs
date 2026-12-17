@@ -6,14 +6,16 @@ use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::pdf_folder::{adjacent_pdf, scan_pdf_folder};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    process::Command,
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -660,6 +662,167 @@ async fn gsheet_update_cells(
         .await
 }
 
+#[tauri::command]
+async fn gsheet_manager_metadata(
+    spreadsheet_id: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<serde_json::Value> {
+    api.manager_metadata(&spreadsheet_id).await
+}
+
+#[tauri::command]
+async fn gsheet_manager_values_get(
+    spreadsheet_id: String,
+    ranges: Vec<String>,
+    render: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<serde_json::Value> {
+    api.manager_values_get(&spreadsheet_id, &ranges, &render).await
+}
+
+#[tauri::command]
+async fn gsheet_manager_values_filter(
+    spreadsheet_id: String,
+    filters: Vec<serde_json::Value>,
+    major_dimension: String,
+    render: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<serde_json::Value> {
+    api.manager_values_filter(&spreadsheet_id, &filters, &major_dimension, &render)
+        .await
+}
+
+#[tauri::command]
+async fn gsheet_manager_grid_get(
+    spreadsheet_id: String,
+    ranges: Vec<String>,
+    fields: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<serde_json::Value> {
+    api.manager_grid_get(&spreadsheet_id, &ranges, &fields).await
+}
+
+#[tauri::command]
+async fn gsheet_manager_batch_update(
+    spreadsheet_id: String,
+    requests: Vec<serde_json::Value>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<serde_json::Value> {
+    api.manager_batch_update(&spreadsheet_id, &requests).await
+}
+
+fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Res<()> {
+    let parent = dest
+        .parent()
+        .ok_or("Đường dẫn lưu tệp không hợp lệ.")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Không tạo được thư mục lưu tệp: {e}"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Không tạo được tệp tạm: {e}"))?;
+    temp.write_all(bytes)
+        .and_then(|_| temp.flush())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| format!("Không ghi được tệp: {e}"))?;
+    temp.persist(dest)
+        .map_err(|e| format!("Không lưu được tệp: {}", e.error))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn gsheet_manager_export_xlsx(
+    window: WebviewWindow,
+    spreadsheet_id: String,
+    default_name: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Option<String>> {
+    let chosen = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Lưu bản sao Google Sheets (.xlsx)")
+        .set_file_name(default_name)
+        .add_filter("Excel", &["xlsx"])
+        .save_file()
+        .await;
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let bytes = api.manager_export_xlsx(&spreadsheet_id).await?;
+    let path = chosen.path().to_path_buf();
+    let display = path.to_string_lossy().into_owned();
+    blocking(move || {
+        write_atomic_bytes(&path, &bytes)?;
+        Ok(Some(display))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_manager_file(
+    window: WebviewWindow,
+    default_name: String,
+    filter_name: String,
+    extensions: Vec<String>,
+    content_base64: String,
+) -> Res<Option<String>> {
+    let bytes = BASE64_STANDARD
+        .decode(content_base64.as_bytes())
+        .map_err(|_| "Dữ liệu tệp xuất ra không hợp lệ.".to_string())?;
+    let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+    let mut dialog = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Lưu tệp")
+        .set_file_name(default_name);
+    if !ext_refs.is_empty() {
+        dialog = dialog.add_filter(&filter_name, &ext_refs);
+    }
+    let Some(chosen) = dialog.save_file().await else {
+        return Ok(None);
+    };
+    let path = chosen.path().to_path_buf();
+    let display = path.to_string_lossy().into_owned();
+    blocking(move || {
+        write_atomic_bytes(&path, &bytes)?;
+        Ok(Some(display))
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_gsheet_in_browser(url: String) -> Res<()> {
+    let parsed = crate::gsheet_model::parse_sheet_url(&url)?;
+    let safe_url = match parsed.gid {
+        Some(gid) => format!(
+            "https://docs.google.com/spreadsheets/d/{}/edit#gid={gid}",
+            parsed.spreadsheet_id
+        ),
+        None => format!(
+            "https://docs.google.com/spreadsheets/d/{}/edit",
+            parsed.spreadsheet_id
+        ),
+    };
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
+            .spawn()
+            .map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
+    }
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
@@ -722,6 +885,14 @@ pub fn run() {
             gsheet_sheet_action,
             gsheet_grid_update,
             gsheet_update_cells,
+            gsheet_manager_metadata,
+            gsheet_manager_values_get,
+            gsheet_manager_values_filter,
+            gsheet_manager_grid_get,
+            gsheet_manager_batch_update,
+            gsheet_manager_export_xlsx,
+            save_manager_file,
+            open_gsheet_in_browser,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");

@@ -90,9 +90,7 @@ test('fast PDF mode is enabled by default without a PDF toolbar button and suppo
  const pdf=readFileSync(new URL('../src/lib/PdfPane.svelte',import.meta.url),'utf8');
  const focus=readFileSync(new URL('../src/lib/pdf/FocusBoxSettings.svelte',import.meta.url),'utf8');
  const doc=readFileSync(new URL('../src/lib/pdf/pdf-document.js',import.meta.url),'utf8');
- assert.match(app,/let pdfPagePosition=null, pdfPageDirection=null, pdfDark=false, pdfFast=true;/);
- assert.match(app,/JSON\.stringify\(\{[^}]*\bpdfFastMode:pdfFast\b[^}]*\}\)/);
- assert.match(app,/pdfFast=s\.pdfFastMode!==false/);
+ assert.doesNotMatch(app,/togglePdfFast|pdfFastMode|Tải trang PDF nhanh/);
  assert.match(pdf,/export let pdfFast=true;/);
  assert.doesNotMatch(pdf,/pdf-fast-toggle|ontogglefast|>Tải nhanh</);
  assert.match(focus,/export let pdfFast = true;/);

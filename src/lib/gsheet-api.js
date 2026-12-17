@@ -32,3 +32,46 @@ export function gsheetGridUpdate(spreadsheetId, sheetId, operations) {
 export async function gsheetSheetAction(spreadsheetId, sheetId, action, value, targetSheetId = null) {
   return invoke('gsheet_sheet_action', { spreadsheetId, sheetId, action, value, targetSheetId });
 }
+
+export async function gsheetManagerMetadata(spreadsheetId) {
+  return invoke('gsheet_manager_metadata', { spreadsheetId });
+}
+
+export async function gsheetManagerValuesGet(spreadsheetId, ranges, render = 'FORMULA') {
+  return invoke('gsheet_manager_values_get', { spreadsheetId, ranges, render });
+}
+
+export async function gsheetManagerValuesFilter(spreadsheetId, filters, majorDimension = 'COLUMNS', render = 'FORMATTED_VALUE') {
+  return invoke('gsheet_manager_values_filter', { spreadsheetId, filters, majorDimension, render });
+}
+
+export async function gsheetManagerGridGet(spreadsheetId, ranges, fields) {
+  return invoke('gsheet_manager_grid_get', { spreadsheetId, ranges, fields });
+}
+
+export async function gsheetManagerBatchUpdate(spreadsheetId, requests) {
+  return invoke('gsheet_manager_batch_update', { spreadsheetId, requests });
+}
+
+export async function gsheetManagerExportXlsx(spreadsheetId, defaultName) {
+  return invoke('gsheet_manager_export_xlsx', { spreadsheetId, defaultName });
+}
+
+export async function saveManagerFile(defaultName, filterName, extensions, bytesOrUint8) {
+  const arr = bytesOrUint8 instanceof Uint8Array ? bytesOrUint8 : new Uint8Array(bytesOrUint8);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < arr.length; i += chunk) {
+    binary += String.fromCharCode(...arr.subarray(i, i + chunk));
+  }
+  return invoke('save_manager_file', {
+    defaultName,
+    filterName,
+    extensions,
+    contentBase64: btoa(binary),
+  });
+}
+
+export async function openGsheetInBrowser(url) {
+  return invoke('open_gsheet_in_browser', { url });
+}

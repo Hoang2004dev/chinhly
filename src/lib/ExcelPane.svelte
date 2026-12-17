@@ -15,6 +15,7 @@
   import { rememberWorkbookSheet, workbookStartSheet } from './restore-files.js';
   import { GoogleSheetClient } from './gsheet-client.js';
   import { googleSheetDraftStore } from './gsheet-drafts.js';
+  import { parseInternalHyperlink } from './manager/report-sheet.js';
   import * as gsheetApi from './gsheet-api.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
@@ -64,6 +65,7 @@
     : (cell.r===anchor.r&&cell.c===anchor.c ? box(anchor,cell) : expandMergedRange(box(anchor,cell),mergeTable,nr,nc));
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
   $: selected=model?.cells[addr(cell.r,cell.c)]||{};
+  $: selectedLink=selected?.formula?parseInternalHyperlink(selected.raw):null;
   $: if(!editMode) draft=String(selected.raw??'');
   $: selectedStyle={...defaultStyle,...selected.style};
   $: fontChoice=selectedStyle.font||'Times New Roman';
@@ -978,6 +980,9 @@
         disabled={editDisabled}
         on:focus={()=>startEdit(undefined,'bar')} on:input={e=>draft=e.currentTarget.value}
         on:keydown={editorKey} on:blur={()=>{if(editMode==='bar')fire(commitEdit());}}>
+      {#if selectedLink && info.sheets.some(s=>s.id===selectedLink.sheetId)}
+        <button type="button" class="link-jump" title={'Đi tới ô '+selectedLink.cell} on:click={()=>fire(goToLocation(selectedLink))}>Đi tới {selectedLink.cell} ↗</button>
+      {/if}
     </div>
   {/if}
   <div class="body">
@@ -993,7 +998,7 @@
       on:copy={e=>copy(e)} on:cut={e=>copy(e,true)} on:paste={paste}
       on:contextmenu={gridContext} on:pointerdown={down} on:pointermove={dragging} on:pointerup={up}
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
-      on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
+      on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){const pt=hit(e);select(pt);const cv=model?.cells?.[addr(pt.r,pt.c)];const link=cv?.formula?parseInternalHyperlink(cv.raw):null;if(link&&info.sheets.some(s=>s.id===link.sheetId)){fire(goToLocation(link));return;}startEdit();}}}>
       {#if model}
         <div class="space" class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
@@ -1092,6 +1097,7 @@
   button:hover:not(:disabled){background:var(--bg-hover-strong);border-color:var(--border-hover-strong)}
   button:disabled{opacity:.5;cursor:default}
   .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--text-heading)}.formula input{flex:1}
+  .link-jump{flex:none;color:var(--blue-soft-text);background:var(--blue-soft-bg);border-color:var(--blue-soft-border);font-weight:600}
   .body{position:relative;flex:1;min-height:0;background:var(--bg-excel-well)}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
   .space{position:relative;user-select:none;touch-action:none;background:var(--sheet-canvas-bg)}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
   .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid var(--sheet-gridline);border-bottom:1px solid var(--sheet-gridline);padding:2px 4px;line-height:1.22}
