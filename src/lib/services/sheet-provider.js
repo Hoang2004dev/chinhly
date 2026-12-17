@@ -58,6 +58,10 @@ export class LocalWorkbookProvider {
   sheet(id) { return this.client.sheet(id); }
   edit(id, changes) { return this.client.edit(id, changes); }
   editMany(batches) { return this.client.editMany(batches); }
+  readSerials(tabs) { return this.client.readSerials(tabs); }
+  writeSerials(batches, restore = false) { return this.client.writeSerials(batches, restore); }
+  readHighlights(tabs) { return this.client.readHighlights(tabs); }
+  writeHighlights(batches) { return this.client.writeHighlights(batches); }
   rows(id, options) { return this.client.rows(id, options); }
   cols(id, options) { return this.client.cols(id, options); }
   merge(id, range, mode = 'merge') { return this.client.merge(id, range, mode); }

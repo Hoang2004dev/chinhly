@@ -972,6 +972,74 @@ export class GoogleSheetClient {
     return this._statusPayload();
   }
 
+  // Catalog tools read live ranges independently of the full-grid
+  // cache. Exclude polling, transient retries and normal edits during each pass.
+  async withCatalogBatch(run) {
+    if (this.closed || !this.meta || this.metadataUncertain)
+      throw Error('Hãy tải lại Google Sheet trước khi xử lý hồ sơ.');
+    if (this.structureBusy || this.activeEdits || this._retryPromise || this._pendingCount())
+      throw Error('Hãy đồng bộ xong các ô đang chờ trước khi xử lý hồ sơ.');
+    const id = this.meta.spreadsheetId, touched = new Set();
+    this.structureBusy = true;
+    this.structureVersion++;
+    let result, live;
+    try {
+      live = await this.api.gsheetOpen(this.url);
+      if (this.closed || live.spreadsheetId !== id || !live.sheets.some(t => t.id === this.activeSheetId))
+        throw Error('Danh sách tab đã thay đổi. Hãy tải lại Google Sheet.');
+      if (live.readOnly || this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+      const submit = (batches, send) => {
+        if (this.closed) throw Error('Đã đóng bảng tính.');
+        for (const batch of batches) touched.add(batch.id);
+        this._emitSync({status:'syncing', pending:1, error:''});
+        return send();
+      };
+      result = await run({
+        liveSync: true,
+        tabs: live.sheets,
+        readSerials: tabs => this.api.gsheetReadSerials(id, tabs),
+        writeSerials: (batches, restore) => submit(batches, () => this.api.gsheetWriteSerials(id, batches, restore)),
+        readHighlights: tabs => this.api.gsheetReadHighlights(id, tabs),
+        writeHighlights: batches => submit(batches, () => this.api.gsheetWriteHighlights(id, batches))
+      });
+      return result;
+    } finally {
+      try {
+        if (touched.size && !this.closed) {
+          // Even when the write response was lost, never reuse a stale grid or
+          // allow an older Ctrl+Z to overwrite the newly updated cells.
+          this.undos = this.undos.filter(item => !touched.has(item.sheetId));
+          this.redos = [];
+          this.lastRevision = null;
+          const names = new Map(live.sheets.map(t => [t.id, t.name]));
+          for (const tab of this.meta.sheets) {
+            if (names.get(tab.id) !== tab.name && tab.id !== this.activeSheetId) this.sheets.delete(tab.id);
+          }
+          this.meta = live;
+          for (const tabId of touched) this.sheets.delete(tabId);
+          const active = this.activeSheetId;
+          if (touched.has(active) || this.sheets.get(active)?.name !== names.get(active)) {
+            try {
+              const tab = this._sheetMeta(active);
+              this.sheets.set(active, await this.api.gsheetReadSheet(id, active, tab.name));
+            } catch (e) {
+              this.metadataUncertain = true;
+              if (result) result.message = [result.message, 'Hãy tải lại Google Sheet (F5) để cập nhật tab đang mở.'].filter(Boolean).join(' ');
+            }
+          }
+          const problem = result?.rows.find(r => touched.has(r.id) && r.status !== 'applied');
+          const error = this.metadataUncertain ? 'Hãy tải lại Google Sheet (F5).' :
+            !result ? 'Hãy kiểm tra kết quả xử lý hồ sơ.' : problem?.reason || '';
+          this._emitSync({status:error ? 'error' : 'synced', pending:0, error,
+            metadataUncertain:this.metadataUncertain, lastSyncedAt:Date.now()});
+        }
+      } finally {
+        this.structureVersion++;
+        this.structureBusy = false;
+      }
+    }
+  }
+
   async exportBytes() {
     throw Error('Chế độ Google Sheet tự động đồng bộ trực tiếp, không xuất file cục bộ.');
   }

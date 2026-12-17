@@ -1,5 +1,8 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
-use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
+use crate::google_sheets::{
+    CatalogTab, GoogleSheetsApi, HighlightBatch, HighlightSheet, SerialBatch, SerialSheet,
+    SheetActionResult,
+};
 use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
 use crate::pdf_folder::scan_pdf_folder;
@@ -8,6 +11,7 @@ use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use rfd::AsyncFileDialog;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
@@ -54,6 +58,7 @@ struct Selected {
     id: String,
     name: String,
     size: u64,
+    serial_key: String,
 }
 #[derive(Serialize)]
 struct PdfFolderEntry {
@@ -122,6 +127,7 @@ impl Registry {
             name: label(&document.path),
             size: document.size,
             id: id.clone(),
+            serial_key: format!("{:x}", Sha256::digest(document.path.as_os_str().as_encoded_bytes())),
         };
         sessions.insert(id, Arc::new(document));
         Ok(selected)
@@ -577,6 +583,43 @@ async fn gsheet_open(url: String, api: State<'_, Arc<GoogleSheetsApi>>) -> Res<G
 }
 
 #[tauri::command]
+async fn gsheet_read_serials(
+    spreadsheet_id: String,
+    tabs: Vec<CatalogTab>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Vec<SerialSheet>> {
+    api.read_serials(&spreadsheet_id, &tabs).await
+}
+
+#[tauri::command]
+async fn gsheet_write_serials(
+    spreadsheet_id: String,
+    batches: Vec<SerialBatch>,
+    restore: bool,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<()> {
+    api.write_serials(&spreadsheet_id, batches, restore).await
+}
+
+#[tauri::command]
+async fn gsheet_read_highlights(
+    spreadsheet_id: String,
+    tabs: Vec<CatalogTab>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Vec<HighlightSheet>> {
+    api.read_highlights(&spreadsheet_id, &tabs).await
+}
+
+#[tauri::command]
+async fn gsheet_write_highlights(
+    spreadsheet_id: String,
+    batches: Vec<HighlightBatch>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<()> {
+    api.write_highlights(&spreadsheet_id, batches).await
+}
+
+#[tauri::command]
 async fn gsheet_read_sheet(
     spreadsheet_id: String,
     sheet_id: String,
@@ -693,6 +736,10 @@ pub fn run() {
             google_auth_status,
             google_save_service_account_config,
             gsheet_open,
+            gsheet_read_serials,
+            gsheet_write_serials,
+            gsheet_read_highlights,
+            gsheet_write_highlights,
             gsheet_read_sheet,
             gsheet_poll_sheet,
             gsheet_fast_poll,

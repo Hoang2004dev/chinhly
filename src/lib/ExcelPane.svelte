@@ -6,9 +6,7 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
-  import { auditDocumentKey } from './catalog-audit-ignore.js';
-  let AuditDialog=null;
-  async function loadAuditDialog(){if(!AuditDialog)AuditDialog=(await import('./excel/CatalogAuditDialog.svelte')).default;}
+  let ToolDialog=null, catalogTask=null;
   let overlayEditing=false;
   export function setOverlayEditing(v){overlayEditing=!!v;}
   import { countSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
@@ -31,6 +29,7 @@
   export let overlayCols = [];
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
+  export let oncheckcatalog = () => {}, onshowexcel = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
@@ -54,7 +53,6 @@
   $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
   let commentModal='', noteTarget=null, noteDraft='', noteError='', hoverNote=null;
-  let auditOpen=false;
   let reviewerName=(()=>{try{return localStorage.getItem('doi-chieu.reviewerName')||'';}catch{return '';}})();
   function setReviewerName(val){reviewerName=String(val||'');try{localStorage.setItem('doi-chieu.reviewerName',reviewerName);}catch{}}
   $: if(!model||frozen)axisMenu=null;
@@ -1119,49 +1117,64 @@
     await tick();reveal(cell);focusGrid();
     status='Ô '+item.address+(item.preview?' · '+item.preview:'');
   }
-  export async function openCatalogAudit(){
-    if(!book||frozen)return;
-    axisMenu=null;hoverNote=null;
-    await syncDraft();
-    await loadAuditDialog();
-    auditOpen=true;
+  export async function openCatalogTool(kind,fileKey){
+    if(!book||working||frozen)return;
+    const source=book;
+    const key=info.liveSync?info.spreadsheetId:fileKey;
+    if(!key)throw Error('Không xác định được bảng. Hãy mở lại tệp.');
+    // Opening the preview must never submit a draft or retry a failed write.
+    await committing;
+    await tail;
+    if(book!==source||working||frozen)return;
+    if(pending||editMode||overlayEditing)throw Error('Hãy hoàn tất ô đang sửa trước khi xử lý hồ sơ.');
+    working=true;frozen=true;axisMenu=null;hoverNote=null;
+    try{
+      const docKey=(info.liveSync?'google:':'excel:')+key;
+      const [{default:Dialog},tool]=kind==='highlights'
+        ? await Promise.all([import('./excel/HighlightIssuesDialog.svelte'),import('./catalog-highlights.js')])
+        : await Promise.all([import('./excel/SerialNumberDialog.svelte'),import('./serial-numbers.js')]);
+      if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+      catalogTask=kind==='highlights'
+        ? tool.createHighlightTask(source,docKey,sheetId)
+        : tool.createSerialTask(source,docKey);
+      ToolDialog=Dialog;
+    }catch(e){working=false;frozen=false;throw e;}
   }
-  async function readAuditSheet(id){
-    if(!book)return null;
-    return id===sheetId&&model?model:await book.sheet(id);
+  async function applyCatalogTool(report,options){
+    return serial(async()=>{
+      try{
+        const result=await catalogTask.apply(report,options);
+        const applied=result.rows.filter(t=>t.status==='applied');
+        const count=applied.reduce((sum,t)=>sum+t.changes.length,0);
+        const summary=catalogTask.restorePreview
+          ? (report.restore?'Đã khôi phục ':'Đã đánh lại ')+count+' ô STT'
+          : 'Đã bôi đỏ '+count+' ô';
+        status=summary+' trên '+applied.length+' tab.'+
+          (!info.liveSync&&count?' Nhấn Ctrl+S để lưu Excel.':'');
+        return result;
+      }finally{
+        info=await book.info();
+        state(info);hits=[];queryVersion++;
+        if(!syncState.metadataUncertain){
+          model=await book.sheet(sheetId);
+          modelGen++;
+        }
+      }
+    });
+  }
+  function closeCatalogTool(){
+    ToolDialog=null;catalogTask=null;working=false;frozen=false;
+    tick().then(focusGrid);
   }
   async function jumpToAuditIssue(target){
     if(!book||!target)return;
-    auditOpen=false;
-    await syncDraft();
-    await serial(async()=>{
-      if(target.sheetId&&target.sheetId!==sheetId){remember();await setSheet(target.sheetId);}
-      if(!model)return;
-      const r=clamp(target.r,1,model.maxRow), c=clamp(target.c,1,model.maxCol);
-      select(canonical(r,c));
-      await tick();reveal(cell);focusGrid();
-      status=target.sheetName+' · '+target.address+': '+target.message;
-    });
-  }
-  async function highlightAuditTargets(targets,markTabRed){
-    if(!ready()||!targets?.length)return;
-    working=true;pending++;frozen=true;
-    try{
-      await syncDraft();
-      await serial(async()=>{
-        let touchedActive=false;
-        for(const t of targets){
-          if(!t.changes?.length)continue;
-          state(await book.edit(t.sheetId,t.changes));
-          if(markTabRed&&!tabReason){
-            state(await book.sheetAction(t.sheetId,'color','#EA3323'));
-          }
-          if(t.sheetId===sheetId)touchedActive=true;
-        }
-        if(markTabRed&&!tabReason)info=await book.info();
-        if(touchedActive)model=await book.sheet(sheetId);
-      });
-    }finally{working=false;pending--;frozen=false;}
+    closeCatalogTool();
+    onshowexcel();
+    await tick();
+    if(!info.sheets.some(t=>t.id===target.sheetId&&t.name===target.sheetName))
+      throw Error('Tab đã đổi tên hoặc không còn trong danh sách. Hãy tải lại bảng.');
+    await goToLocation({sheetId:target.sheetId,cell:target.address});
+    status=target.sheetName+' · '+target.address+' · '+target.message;
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -1241,7 +1254,7 @@
       onaxismenu={(kind,e)=>fire(showAxisMenu(kind,e))}
       oncomment={()=>fire(openNoteEditor(cell.r,cell.c))}
       oncommentlist={()=>fire(openNoteList())}
-      oncheckcatalog={()=>fire(openCatalogAudit())}
+      {oncheckcatalog}
       onzoompercent={pct=>setZoomPercent(pct)}
       onfocusgrid={focusGrid}
     />
@@ -1355,19 +1368,12 @@
   oneditcell={item=>fire(openNoteEditor(item.r,item.c))}
 />
 
-{#if AuditDialog}
-<svelte:component this={AuditDialog}
-  open={auditOpen}
-  documentKey={auditDocumentKey({ spreadsheetId: info.spreadsheetId, fileName })}
-  sheets={info.sheets}
-  activeSheetId={sheetId}
-  activeSheetName={model?.name||''}
-  {editDisabled}
-  isLiveSync={!!info.liveSync}
-  onreadsheet={readAuditSheet}
-  onjump={target=>fire(jumpToAuditIssue(target))}
-  onhighlight={highlightAuditTargets}
-  onclose={()=>{auditOpen=false;focusGrid();}}
+{#if ToolDialog && catalogTask}
+<svelte:component this={ToolDialog}
+  {fileName} liveSync={!!info.liveSync}
+  {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
+    : {activeSheetName:model?.name||'',onjump:target=>fire(jumpToAuditIssue(target))})}
+  onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
 />
 {/if}
 

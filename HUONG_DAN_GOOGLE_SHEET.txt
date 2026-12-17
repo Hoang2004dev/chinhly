@@ -54,3 +54,44 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
   định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
   hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
   lại ngay cả dữ liệu và danh sách tab.
+
+ĐÁNH LẠI STT HÀNG LOẠT
+- Đợi các ô đang sửa đồng bộ xong. Vào Công cụ hồ sơ → Đánh lại STT hàng loạt.
+  Mở từng tab trong bản xem trước để kiểm tra các ô thay đổi. Chỉ tab hiển thị
+  có tên bắt đầu bằng số được xét. STT bắt đầu từ 1 ở A5 trên mỗi tab và dừng
+  ở dòng cuối có dữ liệu hiển thị trong B–H. Dòng trống xen giữa vẫn tính
+  trừ khi bạn chọn bỏ qua. Các dòng và cột khác giữ nguyên vị trí.
+- Bấm Đánh lại STT để xác nhận ghi trực tiếp lên tất cả tab cần sửa. Bộ lọc
+  chỉ thay đổi danh sách đang xem. Ứng dụng kiểm tra lại trước khi ghi từng
+  nhóm và đọc lại kết quả. Tránh để người khác sửa hoặc sắp xếp trong lúc này
+  vì ứng dụng không khóa bảng trên máy của họ.
+- Dừng sẽ ngăn các nhóm tiếp theo. Nhóm đã gửi có thể đã được áp dụng.
+  Xem mục Cần kiểm tra nếu có tab đổi dữ liệu hoặc chưa xác minh được.
+  Tab vượt 100.000 dòng hoặc cần sửa trên 50.000 ô một lượt sẽ được bỏ qua.
+- Để hoàn tác, vào lại công cụ và bấm Khôi phục STT. Bản sao lưu gần nhất
+  lưu trên máy cho từng bảng, gồm STT cũ và thông tin kiểm tra thay đổi.
+  Kiểm tra bản xem trước rồi xác nhận khôi phục. Nếu nội dung hồ sơ hoặc
+  STT đã thay đổi, ứng dụng bỏ qua tab đó để tránh ghi đè.
+
+KIỂM TRA LỖI HỒ SƠ VÀ BÔI ĐỎ
+- Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
+  Chọn tab hiện tại hoặc tất cả tab hiển thị có tên bắt đầu bằng số.
+  Chọn cột rồi bấm Quét lỗi để xem trước từ dòng 5. Bước này chỉ đọc dữ liệu.
+   - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.
+   - B · Số, ký hiệu bắt buộc có số ở đầu. Chấp nhận 123 hoặc 123/QĐ.
+     Được phép nhảy số. Trong dãy 1, 3, 5, 7, 6 chỉ số 6 bị báo giảm.
+     Các số trùng trong cùng tab đều được báo, kể cả 123 và 00123/QĐ.
+   - C · Ngày tháng bắt buộc đúng dd/mm/yyyy và có thật trên lịch.
+     Ví dụ 01/02/2024 hợp lệ, 1/2/2024 và 31/04/2024 có lỗi.
+     Các ngày có thể khác năm.
+- Bấm tên tab để xem danh sách lỗi, bấm từng lỗi để đi đến ô tương ứng.
+  Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
+- Tích ô vuông bên cạnh từng lỗi hoặc dùng Chọn tất cả cho mọi tab và
+  mọi trang đã quét. Mỗi lần quét mới sẽ bỏ toàn bộ lựa chọn trước đó.
+  Chỉ tô ô trống chọn các ô trống có thể tô và bỏ chọn các ô có nội dung.
+  Có thể bỏ chọn từng ô trống. Tắt tùy chọn này sẽ giữ các ô đã chọn.
+- Bôi đỏ ghi màu nền của những ô đã chọn trực tiếp lên Google Sheets,
+  tối đa 50.000 ô mỗi tab trong một lượt. Nội dung, thứ tự dòng, công thức
+  và màu chữ được giữ nguyên. Khôi phục STT chỉ áp dụng cho STT.
+- Ứng dụng đọc lại trước và sau khi tô. Tránh chỉnh sửa hoặc sắp xếp đồng thời.
+  Kiểm tra kết quả của từng tab nếu bạn bấm Dừng hoặc thấy cảnh báo.

@@ -1,0 +1,276 @@
+const MAX_TABS = 20;
+export const MAX_WRITE = 50000;
+const errorMessage = e => String(e?.message || e);
+export const tabRef = ({id, name}) => ({id, name});
+export const outcome = (tab, status, reason) => ({
+  ...tabRef(tab), status, reason, changes: [], lastRow: 0, blankCount: 0
+});
+
+export async function fingerprint(sheet, values) {
+  // Include the editable fields separately to verify the expected post-write state.
+  const data = JSON.stringify([sheet.id, sheet.name, sheet.signature, values]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function* groups(rows, limit = Infinity) {
+  let batch = [], count = 0;
+  for (const row of rows) {
+    const size = row.changes?.length || 0;
+    if (batch.length && (batch.length === MAX_TABS || count + size > limit)) {
+      yield batch;
+      batch = [];
+      count = 0;
+    }
+    batch.push(row);
+    count += size;
+  }
+  if (batch.length) yield batch;
+}
+
+// A bad tab should not prevent independent tabs from being checked. Never
+// split/replay a write, nor fan out authentication, network or quota errors.
+async function readGroup(source, tabs, stopped) {
+  try {
+    const data = await source.read(tabs.map(tabRef));
+    if (data.length !== tabs.length) throw Error('Số tab trả về không khớp yêu cầu.');
+    const byId = new Map(data.map(s => [s.id, s]));
+    return tabs.map(tab => {
+      const model = byId.get(tab.id);
+      return model?.name === tab.name ? model : {...tabRef(tab), error:'Tab đã đổi tên hoặc bị xóa.'};
+    });
+  } catch (e) {
+    const error = errorMessage(e);
+    if (tabs.length === 1 || stopped() || /^(AUTH|NETWORK|RATE_LIMIT|PERMISSION):/.test(error)) {
+      return tabs.map(tab => ({...tabRef(tab), error}));
+    }
+    const mid = Math.floor(tabs.length / 2);
+    const left = await readGroup(source, tabs.slice(0, mid), stopped);
+    if (stopped()) return left;
+    return left.concat(await readGroup(source, tabs.slice(mid), stopped));
+  }
+}
+
+async function previewGroup(source, tabs, originals, stopped) {
+  const snapshots = await readGroup(source, tabs, stopped);
+  return Promise.all(snapshots.map(async sheet => {
+    if (sheet.error) return outcome(sheet, 'error', sheet.error);
+    try {
+      const plan = await source.plan(sheet, originals?.get(sheet.id));
+      // For tools with checkboxes the limit applies to the selected cells only.
+      if (source.liveSync && !source.select && plan.changes.length > MAX_WRITE)
+        return outcome(sheet, 'skipped', 'Tab có hơn 50.000 ô cần sửa trong một lượt.');
+      return plan;
+    } catch (e) {
+      return outcome(sheet, 'error', errorMessage(e));
+    }
+  }));
+}
+
+const yieldUI = () => new Promise(resolve => setTimeout(resolve, 0));
+const never = () => false;
+const connectionFailure = row => row.status === 'error' && /^(NETWORK|RATE_LIMIT|AUTH):/.test(row.reason);
+function progress(options, current, total, name) {
+  options.onProgress?.({current, total, name});
+}
+
+async function preview(source, options, backup) {
+  const stopped = options.isCancelled || never;
+  const originals = backup ? new Map(backup.rows.map(row => [row.id, row])) : null;
+  const tabs = backup ? backup.rows : source.settings.scope === 'current'
+    ? source.tabs.filter(t => t.id === source.activeSheetId) : source.tabs;
+  if (!tabs.length) throw Error('Không tìm thấy tab để quét. Hãy mở lại bảng.');
+  const available = new Map(source.tabs.map(t => [t.id, t.name]));
+  const rows = [];
+  for (const group of groups(tabs)) {
+    if (stopped()) break;
+    progress(options, rows.length, tabs.length, group[0].name);
+    const eligible = group.filter(t => /^\d/.test(t.name) && available.get(t.id) === t.name);
+    const plans = eligible.length ? await previewGroup(source, eligible, originals, stopped) : [];
+    const failed = plans.find(connectionFailure);
+    if (failed && !stopped()) throw Error(failed.reason);
+    const results = new Map(plans.map(p => [p.id,p]));
+    for (const tab of group) {
+      rows.push(results.get(tab.id) || outcome(tab, 'skipped', backup ? 'Tab đã đổi tên, bị ẩn hoặc bị xóa.' : 'Tên tab không bắt đầu bằng số.'));
+    }
+    progress(options, rows.length, tabs.length, group.at(-1).name);
+    await yieldUI();
+  }
+  return {rows, ...source.settings, restore:!!backup, createdAt:backup?.createdAt, cancelled:stopped()};
+}
+
+async function applyPlans(source, report, prior, key, storage, options) {
+  const stopped = options.isCancelled || never;
+  const originals = prior && new Map(prior.rows.map(row => [row.id,row]));
+  // Restrict both the preview and the fresh read to the same user choices.
+  // Only the fresh read ever supplies coordinates for the write.
+  const select = source.select?.(options);
+  if (select) {
+    const rows = [];
+    for (const row of report.rows) {
+      const selected = await select(row);
+      if (source.liveSync && selected.changes.length > MAX_WRITE)
+        throw Error('Tab ' + row.name + ' vượt giới hạn 50.000 ô. Hãy chọn ít ô hơn.');
+      rows.push(selected);
+    }
+    report = {...report, rows};
+  }
+  const targets = report.rows.filter(t => t.status === 'ready');
+  const available = new Map(source.tabs.map(t => [t.id,t.name]));
+  const results = new Map();
+  const backup = {key, createdAt:new Date().toISOString(), skipBlanks:report.skipBlanks, rows:[]};
+  const finish = (row, status, reason) => results.set(row.id, {...row, status, reason});
+  let halt = false, message = '', previous = null;
+  async function discardUnsent(batch) {
+    if (!storage || report.restore) return;
+    backup.rows.length -= batch.length;
+    try {
+      await storage.save(key, backup.rows.length ? backup : previous);
+    } catch (e) {
+      halt = true;
+      message = 'Không thể cập nhật bản sao lưu sau khi ngừng ghi. ' + errorMessage(e);
+    }
+  }
+  async function writeAndCheck(batch) {
+    if (!batch.length || stopped()) return;
+    if (storage && !report.restore) {
+      // Persist only work about to be sent, including an in-flight batch whose
+      // response might be lost. Restore requires an exact post-write fingerprint.
+      try {
+        if (!backup.rows.length) previous = await storage.load(key);
+        if (stopped()) return;
+        backup.rows.push(...batch);
+        await storage.save(key, backup);
+      } catch (e) {
+        message = 'Không thể sao lưu STT. Đã dừng trước khi ghi lô này. ' + errorMessage(e);
+        for (const row of batch) finish(row, 'error', message);
+        halt = true;
+        return;
+      }
+      if (stopped()) return discardUnsent(batch);
+    }
+    const payload = batch.map(({id,changes}) => ({id, changes:changes.map(source.serialize)}));
+    let writeError = '';
+    try {
+      await source.write(payload, report.restore);
+    } catch (e) {
+      writeError = errorMessage(e);
+      if (!source.liveSync || /^(PERMISSION|AUTH|RATE_LIMIT):/.test(writeError)) {
+        await discardUnsent(batch);
+        for (const row of batch) finish(row, 'error', writeError);
+        if (/^(AUTH|RATE_LIMIT):/.test(writeError)) halt = true;
+        return;
+      }
+      // A lost response does not prove the write failed. Read once, never resend.
+    }
+    for (const group of groups(batch)) {
+      const checked = await previewGroup(source, group, null, never);
+      for (const [i, row] of group.entries()) {
+        const actual = checked[i];
+        if (actual?.beforeHash === row.afterHash) {
+          finish(row, 'applied', ['Đã đọc lại và xác nhận.',row.reason].filter(Boolean).join(' '));
+        } else {
+          const reason = actual?.status === 'error' ? actual.reason : 'Dữ liệu đọc lại không khớp.';
+          finish(row, 'unknown', [writeError,reason,'Hãy kiểm tra tab này.'].filter(Boolean).join(' '));
+          halt = true;
+        }
+      }
+    }
+  }
+
+  // Online writes have independent checkpoints. Local changes go into one
+  // worker transaction so Ctrl+Z undoes the whole run.
+  const local = [];
+  for (const batch of groups(targets, source.liveSync ? MAX_WRITE : Infinity)) {
+    if (halt || stopped()) break;
+    progress(options, results.size + local.length, targets.length, batch[0].name);
+    const candidates = batch.filter(t => available.get(t.id) === t.name);
+    const fresh = candidates.length ? await previewGroup(source, candidates, originals, stopped) : [];
+    if (stopped()) break;
+    if (fresh.some(connectionFailure)) halt = true;
+    const plans = new Map(fresh.map(p => [p.id,p]));
+    const accepted = [];
+    for (const row of batch) {
+      const plan = plans.get(row.id);
+      const current = plan && select ? await select(plan) : plan;
+      if (current?.status === 'error') finish(row, 'error', current.reason);
+      else if (current?.status !== 'ready' || current.beforeHash !== row.beforeHash ||
+          current.afterHash !== row.afterHash) finish(row, 'changed', 'Tab đã thay đổi sau khi xem trước.');
+      else accepted.push(current);
+    }
+    if (halt) break;
+    if (source.liveSync) await writeAndCheck(accepted);
+    else local.push(...accepted);
+    progress(options, results.size + local.length, targets.length, batch.at(-1).name);
+    await yieldUI();
+  }
+  if (!source.liveSync && local.length && !halt && !stopped()) {
+    progress(options, results.size, targets.length, 'Ghi và kiểm tra kết quả');
+    await writeAndCheck(local);
+  }
+  if (halt && !message) message = 'Đã dừng các lô tiếp theo. Hãy kiểm tra những tab được báo lỗi.';
+  for (const row of targets) if (!results.has(row.id)) finish(row, 'cancelled', 'Chưa ghi.');
+  progress(options, targets.length, targets.length, '');
+  return {...report, rows:report.rows.map(t => results.get(t.id) || t), message, cancelled:stopped()};
+}
+
+// Both catalog tools use the same preview, exclusion, cancellation and
+// readback checks. Only the serial tool persists a reversible value backup.
+export function createCatalogTask(book, key, tool) {
+  const {storage, label} = tool;
+  let last = null, prior = null, busy = false, settings;
+  async function run(fn) {
+    if (busy) throw Error('Đang xử lý ' + label + '.');
+    if (!key) throw Error('Không xác định được bảng. Hãy mở lại tệp.');
+    busy = true;
+    const execute = (provider, tabs) => fn({
+      tabs, liveSync:!!book.liveSync, activeSheetId:tool.activeSheetId,
+      get settings() { return settings; },
+      read:group => tool.read(provider, group),
+      write:(batch, restore) => tool.write(provider, batch, restore),
+      plan:(sheet, original) => tool.plan(sheet, settings, original),
+      select:tool.select,
+      serialize:tool.serialize
+    });
+    try {
+      if (book.liveSync) return await book.withCatalogBatch(source => execute(source, source.tabs));
+      const info = await book.info();
+      if (info.readOnly) throw Error('Tệp Excel đang ở chế độ chỉ đọc.');
+      return await execute(book, info.sheets);
+    } finally { busy = false; }
+  }
+  function scan(options = {}, restore = false) {
+    return run(async source => {
+      last = null;
+      prior = restore ? await storage.load(key) : null;
+      if (restore && (prior?.key !== key || !prior.rows?.length))
+        throw Error('Chưa có bản sao lưu STT cho bảng này trên máy.');
+      settings = tool.settings(options, prior);
+      const report = await preview(source, options, prior);
+      if (!report.cancelled) last = report;
+      return report;
+    });
+  }
+  return {
+    scan: options => scan(options),
+    ...(storage ? {restorePreview: options => scan(options, true)} : {}),
+    apply(report, options = {}) {
+      return run(async source => {
+        if (!last || report !== last || report.cancelled || report.restore !== !!prior)
+          throw Error('Hãy quét lại trước khi ghi.');
+        last = null;
+        const execute = async () => {
+          if (prior && (await storage.load(key))?.createdAt !== prior.createdAt)
+            throw Error('Bản sao lưu đã thay đổi. Hãy xem lại trước khi khôi phục.');
+          return applyPlans(source, report, prior, key, storage, options);
+        };
+        const locks = globalThis.navigator?.locks;
+        if (!locks) return execute();
+        return locks.request('doi-chieu.catalog.' + key, {ifAvailable:true}, lock => {
+          if (!lock) throw Error('Một cửa sổ khác đang xử lý bảng này.');
+          return execute();
+        });
+      });
+    }
+  };
+}

@@ -32,6 +32,7 @@
   $: excelVisible=paneVisible(paneMode,'excel');
   $: pdfVisible=paneVisible(paneMode,'pdf');
   let sheetTabs=[];
+  let toolsMenu=false;
   function updateExcelState(next){
     // Editing/cursor updates must not invalidate the PDF folder's list of sheet matches.
     if(sheetTabs!==next.sheets)sheetTabs=next.sheets;
@@ -428,7 +429,12 @@
   }
   function endSplit(){if(dragging){dragging=false;remember()}}
   function toggleTools(){editTools=!editTools;excel?.setEditTools(editTools);remember();menu=false}
-  function menuAction(fn){menu=false;viewMenu=false;settingsMenu=false;fn()}
+  function menuAction(fn){toolsMenu=false;menu=false;viewMenu=false;settingsMenu=false;fn()}
+  async function openCatalogTool(kind){
+    if(!excelFile||busy||overlayEditTarget)return;
+    try{await excel.openCatalogTool(kind,excelFile.serial_key);}
+    catch(e){error(e);}
+  }
   function toggleSettingsMenu(e){
     if(settingsMenu){settingsMenu=false;return;}
     menu=false;viewMenu=false;
@@ -474,7 +480,7 @@
       return;
     }
     if(nativeFullscreen&&!input&&e.key==='Escape'){e.preventDefault();fullscreen();return}
-    if((menu||viewMenu||settingsMenu)&&e.key==='Escape'){menu=false;viewMenu=false;settingsMenu=false;e.preventDefault();return}
+    if((menu||viewMenu||settingsMenu||toolsMenu)&&e.key==='Escape'){toolsMenu=false;menu=false;viewMenu=false;settingsMenu=false;e.preventDefault();return}
     if(code==='Mod+A'&&!input&&!busy&&excelFile&&e.target?.closest?.('.excel-slot')){
       e.preventDefault();e.stopPropagation();excel.selectAll();excel.focusGrid();return;
     }
@@ -535,7 +541,7 @@
   $: document.title=(unsaved?'● ':'')+(excelFile?.name||'Đối chiếu Excel')+' · '+(pdfFile?.name||'PDF');
 </script>
 
-<svelte:window on:blur={endSplit} on:pointerdown={e=>{if(menu&&!e.target.closest('.options'))menu=false;if(viewMenu&&!e.target.closest('.view-menu-wrap'))viewMenu=false;if(settingsMenu&&!e.target.closest('.settings-menu-wrap'))settingsMenu=false;}}/>
+<svelte:window on:blur={endSplit} on:pointerdown={e=>{if(toolsMenu&&!e.target.closest('.tools-menu-wrap'))toolsMenu=false;if(menu&&!e.target.closest('.options'))menu=false;if(viewMenu&&!e.target.closest('.view-menu-wrap'))viewMenu=false;if(settingsMenu&&!e.target.closest('.settings-menu-wrap'))settingsMenu=false;}}/>
 <main>
   <nav class="global" aria-label="Thanh công cụ chính" inert={!!overlayEditTarget}>
     {#each ['excel','pdf'] as kind}
@@ -588,12 +594,21 @@
       </button>
     {/if}
     <datalist id="px-presets">{#each [20,40,80,100,160,250,400,800] as v}<option value={v}></option>{/each}</datalist>
+    <div class="tools-menu-wrap">
+      <button class:view-active={toolsMenu} aria-expanded={toolsMenu} aria-haspopup="menu"
+        on:click={()=>{toolsMenu=!toolsMenu;menu=false;viewMenu=false;settingsMenu=false;}}>Công cụ hồ sơ ▾</button>
+      {#if toolsMenu}
+        <div class="menulist" role="group" aria-label="Công cụ hồ sơ">
+          <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('serials'))}>Đánh lại STT hàng loạt…</button>
+          <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('highlights'))}>Kiểm tra lỗi hồ sơ…</button>
+        </div>
+      {/if}
+    </div>
     <div class="options"><button aria-haspopup="menu" aria-expanded={menu} on:click={()=>{menu=!menu;viewMenu=false;settingsMenu=false;}}>Tùy chọn ▾</button>
       {#if menu}<div class="menulist" role="group" aria-label="Tùy chọn">
         <button disabled={busy} on:click={()=>menuAction(openPdfFolder)}>Mở thư mục PDF…</button>
         {#if pdfFolder?.entries?.length}<button disabled={busy} on:click={()=>menuAction(()=>pdf?.findPdfFile())}>Tìm file PDF ({pdfFolder.entries.length})</button>{/if}
         <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>excel.findSheet())}>Tìm sheet <kbd>{mod}+G</kbd></button>
-        <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>excel.openCatalogAudit())}>Kiểm tra mục lục…</button>
         <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(false))}>Tìm trong Excel <kbd>{mod}+F</kbd></button>
         <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(true))}>Thay thế <kbd>{mod}+H</kbd></button>
         <button disabled={!excelFile||!pdfFile||busy} on:click={addMark}>Ghim ô và trang hiện tại</button>
@@ -650,7 +665,8 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}
+        oncheckcatalog={()=>openCatalogTool('highlights')} onshowexcel={()=>revealPane('excel')}/></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
@@ -683,6 +699,8 @@
   <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Cuộn PDF để đổi nội dung chữ; nhấp đúp chữ để sửa ô tương ứng.</p>
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Nhấp tên tab để chuyển sheet. Nhấp đúp để đổi màu tab thành đen. Nhấp phải để mở các thao tác khác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
+  <p>Vào Công cụ hồ sơ → Đánh lại STT hàng loạt để xem trước các ô cột A cần sửa, từ A5 trên từng tab có tên bắt đầu bằng số. Nhấp vào tên tab để xem từng ô. Nút Khôi phục STT mở bản sao lưu gần nhất trên máy.</p>
+  <p>Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ. Chọn cột A (STT), B (số, ký hiệu) hoặc C (ngày tháng) rồi bấm Quét lỗi. Tích từng lỗi, Chọn tất cả hoặc Chỉ tô ô trống. Bấm Bôi đỏ để đổi màu nền các ô đã chọn.</p>
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc trong Tùy chọn) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
   <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Tăng/giảm “Từ hàng” chữ nổi: {readable(keymap.overlayRowDec)} / {readable(keymap.overlayRowInc)}. Đổi tổ hợp trong “Phím tắt”.</p>
   <p>Khi ghi đè, ứng dụng kiểm tra tệp nguồn và tạo bản sao lưu.</p>
@@ -709,7 +727,7 @@
   .panes{position:relative;overflow:hidden}
   .icon-tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:27px;padding:0}
   .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:#ca8b27}
-  .view-menu-wrap,.settings-menu-wrap{position:relative}
+  .view-menu-wrap,.settings-menu-wrap,.tools-menu-wrap{position:relative}
   .view-menulist{left:0;right:auto;width:185px}
   .settings-menulist{left:0;right:auto;width:210px;padding:6px}
   .settings-menulist.align-right{left:auto;right:0}

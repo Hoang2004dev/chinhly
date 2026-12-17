@@ -438,8 +438,8 @@
   <button
     type="button"
     class="audit-btn"
-    title="Kiểm tra lỗi mục lục"
-    aria-label="Kiểm tra lỗi mục lục"
+    title="Kiểm tra lỗi hồ sơ"
+    aria-label="Kiểm tra lỗi hồ sơ"
     disabled={!canCheckCatalog}
     on:click={oncheckcatalog}
   >

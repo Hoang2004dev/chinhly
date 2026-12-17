@@ -1,3 +1,10 @@
+mod catalog;
+mod highlights;
+mod serials;
+pub(crate) use catalog::CatalogTab;
+pub(crate) use highlights::{HighlightBatch, HighlightSheet};
+pub(crate) use serials::{SerialBatch, SerialSheet};
+
 use crate::{
     google_auth::GoogleAuthManager,
     gsheet_grid::GridOperation,

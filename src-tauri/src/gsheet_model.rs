@@ -395,7 +395,7 @@ pub fn map_spreadsheet_info(json: &Value, requested_gid: Option<i64>) -> Result<
     })
 }
 
-fn extended_value_to_raw(ev: &Value) -> Option<String> {
+pub(crate) fn extended_value_to_raw(ev: &Value) -> Option<String> {
     if let Some(f) = ev.get("formulaValue").and_then(Value::as_str) {
         return Some(f.to_string());
     }
