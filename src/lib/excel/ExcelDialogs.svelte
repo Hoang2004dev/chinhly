@@ -245,11 +245,16 @@
   select,
   .search {
     min-width: 0;
-    background: #fff;
-    border: 1px solid #cbd5de;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     padding: 3px 7px;
     height: 27px;
+  }
+
+  select,
+  .search {
+    background: var(--bg-input);
   }
 
   button {
@@ -259,8 +264,8 @@
 
   button:hover:not(:disabled),
   .picked {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--bg-hover-strong);
+    border-color: var(--border-hover-strong);
   }
 
   button:disabled {
@@ -269,7 +274,7 @@
   }
 
   .row-error {
-    color: #91291a;
+    color: var(--danger-text);
     max-width: 42ch;
     white-space: normal;
   }
@@ -309,16 +314,16 @@
     width: min(430px, 90vw);
     box-sizing: border-box;
     padding: 18px;
-    border: 1px solid #bbcbd8;
+    border: 1px solid var(--border-menu);
     border-radius: 9px;
-    color: #23364a;
-    background: #fff;
-    box-shadow: 0 12px 55px #23364a33;
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-dialog);
     font: 13px system-ui, sans-serif;
   }
 
   dialog::backdrop {
-    background: #1c283e33;
+    background: var(--backdrop);
   }
 
   dialog.tab-color-dialog {
@@ -396,12 +401,12 @@
   .find-heading h3 {
     font-size: 19px;
     margin: 0 0 4px;
-    color: #233e52;
+    color: var(--text-strong);
   }
 
   .find-heading p {
     margin: 0;
-    color: #647585;
+    color: var(--text-muted);
     font-size: 12px;
   }
 
@@ -418,7 +423,7 @@
     gap: 5px;
     min-width: 0;
     font-weight: 600;
-    color: #344c5e;
+    color: var(--text-secondary);
   }
 
   .find-field input,
@@ -429,7 +434,8 @@
     padding: 7px 10px;
     border-radius: 6px;
     font-weight: 400;
-    background: #fff;
+    background: var(--bg-input);
+    border: 1px solid var(--border-control);
   }
 
   .find-options {
@@ -437,8 +443,8 @@
     flex-wrap: wrap;
     gap: 8px 20px;
     padding: 10px 12px;
-    background: #f5f8fa;
-    border: 1px solid #e1e8ed;
+    background: var(--bg-find-options);
+    border: 1px solid var(--border-subtle);
     border-radius: 7px;
   }
 
@@ -452,7 +458,7 @@
 
   .find-options input {
     margin: 0;
-    accent-color: #286d57;
+    accent-color: var(--green-solid);
   }
 
   .find-actions {
@@ -469,31 +475,31 @@
   }
 
   .find-actions .find-primary {
-    background: #286d57;
-    color: #fff;
-    border-color: #286d57;
+    background: var(--green-solid);
+    color: var(--primary-text);
+    border-color: var(--green-solid);
     font-weight: 600;
   }
 
   .find-actions .find-primary:hover:enabled {
-    background: #215a49;
-    border-color: #215a49;
+    background: var(--green-solid-hover);
+    border-color: var(--green-solid-hover);
   }
 
   .find-status {
     min-height: 38px;
     margin: 14px 0 0;
     padding: 10px 12px;
-    background: #f0f5f6;
+    background: var(--bg-muted-box);
     border-radius: 6px;
-    color: #455f70;
+    color: var(--text-secondary);
     overflow-wrap: anywhere;
     font-size: 12px;
   }
 
   .find-dialog footer {
     padding: 12px 0 0;
-    border-top: 1px solid #e2e8ed;
+    border-top: 1px solid var(--border-divider);
     margin-top: 15px;
   }
 

@@ -122,11 +122,11 @@
   .save-preset label{font-weight:600}
   .save-preset>div,.preset-actions{display:flex;gap:6px}
   .save-preset input{flex:1;min-width:0}
-  .preset-list{border-top:1px solid #dce5e9}
-  article{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:9px 0;border-bottom:1px solid #dce5e9}
+  .preset-list{border-top:1px solid var(--border-divider)}
+  article{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:9px 0;border-bottom:1px solid var(--border-divider)}
   .preset-info{flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
   .preset-info small{display:block;margin-top:2px}
-  small,.empty{color:#5c6e7d}
-  .error{color:#9d3229}
-  .notice{color:#236349}
+  small,.empty{color:var(--text-muted)}
+  .error{color:var(--danger-text)}
+  .notice{color:var(--green-pill-text)}
 </style>

@@ -74,22 +74,23 @@
     overscroll-behavior: contain;
     margin: 0;
     padding: 10px;
-    border: 1px solid #a8bfce;
+    border: 1px solid var(--border-editor);
     border-radius: 8px;
-    color: #213444;
-    background: #f8fbfd;
-    box-shadow: 0 4px 14px #23394d22;
+    color: var(--text-primary);
+    background: var(--bg-bar);
+    box-shadow: var(--shadow-menu);
   }
   .editor-caption, .editor-actions { display: flex; align-items: center; gap: 7px; flex: none; }
-  .editor-caption strong { padding: 2px 7px; border-radius: 4px; background: #e2eef7; color: #1d547c; }
+  .editor-caption strong { padding: 2px 7px; border-radius: 4px; background: var(--blue-badge-bg); color: var(--blue-soft-text); }
   .editor-caption span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  small { color: #526a7b; white-space: nowrap; }
+  small { color: var(--text-muted); white-space: nowrap; }
   textarea {
     display: block;
     width: 100%;
     min-height: 52px;
     padding: 7px 8px;
-    border-color: #b4c9d7;
+    background: var(--bg-input);
+    border-color: var(--border-editor);
     border-radius: 5px;
     font: inherit;
     font-size: 15px;
@@ -97,9 +98,9 @@
     resize: vertical;
     overscroll-behavior: contain;
   }
-  textarea:focus { outline: 2px solid #498ab8; outline-offset: -1px; }
+  textarea:focus { outline: 2px solid var(--focus-ring); outline-offset: -1px; }
   .editor-actions { flex-wrap: wrap; justify-content: flex-end; }
   .editor-actions small { margin-right: auto; }
   .editor-actions button { padding: 4px 10px; }
-  .error { flex: none; max-height: 38px; overflow: auto; overflow-wrap: anywhere; color: #9e261c; }
+  .error { flex: none; max-height: 38px; overflow: auto; overflow-wrap: anywhere; color: var(--danger-text); }
 </style>

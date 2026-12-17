@@ -10,12 +10,13 @@
   import {normalizeFocusBoxes} from './lib/pdf/focus-boxes.js';
   import {createFocusTracker,excelLocationFromState,findProgressSheet,formatFocusProgress,normalizeFocusProgress,sameExcelLocation,sameWorkbook,stepFocusProgress} from './lib/pdf/focus-progress.js';
   import {matchSheetPdf} from './lib/pdf/pdf-folder.js';
-  import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,stepPdfFile} from './lib/files.js';
+  import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,stepPdfFile,openPairedDocument} from './lib/files.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
   import {defaultOverlay,normalizeOverlay,overlayTarget,assertOverlayEdit} from './lib/text-overlay.js';
   import {chord,defaultKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
   import {normalizePaneMode,paneVisible,showPaneMode,hidePaneMode,paneColumn,paneSize} from './lib/pane-layout.js';
   import {normalizePagePosition} from './lib/pdf-view.js';
+  import {applyDocumentTheme,normalizeTheme} from './lib/theme.js';
   import {shouldAlignRight} from './lib/ui/popover.js';
   import {createIntegrationHub} from './lib/services/connector-registry.js';
   import {registerWorkspaceTools} from './lib/services/register-workspace-tools.js';
@@ -24,7 +25,8 @@
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true, excelZoom=1;
   let pdfPagePosition=null, pdfPageDirection=null, pdfDark=false, pdfFast=true;
-  let continuousPdf=false, pairingSheet=false, sheetPdfPicker;
+  let theme='light';
+  let continuousPdf=false, pairingSheet=false, sheetPdfPicker, autoPairFiles=false;
   const sheetPdfChoices=new Map();
   let focusBoxes=[], focusSettingsOpen=false, focusSamplePage=1;
   let focusProgress=null, focusActive=false, focusProgressTracker=createFocusTracker(), viewPrefsReady=false;
@@ -181,7 +183,18 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,pdfDark,pdfFastMode:pdfFast,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,pdfDark,pdfFastMode:pdfFast,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave,autoPairFiles,theme}));return true;}catch{return false;}}
+  function setTheme(next){
+    const normalized=normalizeTheme(next);
+    if(normalized===theme)return;
+    theme=normalized;
+    applyDocumentTheme(theme);
+    windowApi?.setTheme?.(theme).catch(()=>{});
+    const saved=remember();
+    const message=theme==='dark'?'Đã chuyển sang giao diện tối.':'Đã chuyển sang giao diện sáng.';
+    tell(saved?message:message+' Chưa lưu được cài đặt cho lần mở sau.');
+  }
+  function toggleTheme(){setTheme(theme==='dark'?'light':'dark');}
   function togglePdfDark(){pdfDark=!pdfDark;remember();}
   function togglePdfFast(){
     pdfFast=!pdfFast;
@@ -251,6 +264,11 @@
         :liveSyncState.drafts>0?'Nhấn '+mod+'+S để gửi bản nháp rồi tiếp tục đồng bộ tự động.':'Đã bật đồng bộ Google Sheet tự động.');
     });
   }
+  function toggleAutoPairFiles(){
+    autoPairFiles=!autoPairFiles;
+    const message=(autoPairFiles?'Đã bật':'Đã tắt')+' tự mở cặp Excel / PDF.';
+    tell(remember()?message:message+' Chỉ áp dụng cho phiên này.');
+  }
   function discardGoogleDrafts(){
     discardGoogleDialog.close();
     void run(async()=>{
@@ -299,7 +317,7 @@
     await run(async()=>{
       loadingPdfEntryId=entry.id;
       try{
-        await replaceFile('pdf',await openPdfEntry(entry.id),entry.id);
+        await changeFile('pdf',await openPdfEntry(entry.id),entry.id);
       }finally{
         loadingPdfEntryId='';
       }
@@ -309,7 +327,7 @@
     if(!pdfFile)return;
     await run(async()=>{
       const file=await stepPdfFile(pdfFile,forward);
-      if(file)await replaceFile('pdf',file);
+      if(file)await changeFile('pdf',file);
       else tell(forward?'Đã ở tệp PDF cuối thư mục.':'Đã ở tệp PDF đầu thư mục.');
     });
   }
@@ -436,6 +454,36 @@
     try{await rememberDocument(file);}
     catch(e){restoreNotice='Đã mở tệp nhưng chưa nhớ được cho lần sau: '+String(e?.message||e);}
   }
+  async function changeFile(kind,file,entryId){
+    await replaceFile(kind,file,entryId);
+    if(!autoPairFiles)return;
+    const target=kind==='excel'?'pdf':'excel';
+    const label=target==='pdf'?'PDF':'Excel';
+    const current=target==='pdf'?pdfFile:excelFile;
+    const message='Đã mở '+file.name+' · ';
+    try{
+      const pair=await openPairedDocument(file,current);
+      if(pair.status==='current')return;
+      if(pair.status==='missing'){
+        tell(message+'Không tìm thấy '+label+' cùng tên.');
+        return;
+      }
+      if(pair.status==='ambiguous'){
+        tell(message+'Có nhiều tệp '+label+' cùng tên. Hãy chọn tệp thủ công.');
+        return;
+      }
+      if(target==='excel'){
+        let approved=false;
+        try{approved=await guard('mở Excel tương ứng');}
+        finally{if(!approved)await closeFile(pair.file).catch(()=>{});}
+        if(!approved){tell(message+'Giữ bảng tính đang mở.');return;}
+      }
+      await replaceFile(target,pair.file);
+      tell('Đã mở cặp '+excelFile.name+' · '+pdfFile.name+'.');
+    }catch(e){
+      tell(message+'Không mở được '+label+' tương ứng: '+String(e?.message||e));
+    }
+  }
   async function openGoogleSheet(url){
     if(busy||overlayEditTarget)return false;
     menu=false;viewMenu=false;settingsMenu=false;
@@ -476,7 +524,8 @@
       if(kind==='excel'&&!(await guard(reload?'tải lại Excel':'đổi Excel')))return;
       const file=reload?await reopen(old):await choose(kind);
       if(!file)return;
-      await replaceFile(kind,file,reload&&kind==='pdf'?activePdfEntryId:undefined);
+      if(reload)await replaceFile(kind,file,kind==='pdf'?activePdfEntryId:undefined);
+      else await changeFile(kind,file);
       focusExcel=kind==='excel';
     });
     if(focusExcel){await tick();excel.focusGrid();}
@@ -594,8 +643,10 @@
       pdfPagePosition=normalizePagePosition(s.pdfPagePosition);
       pdfPageDirection=['up','down'].includes(s.pdfPageDirection)?s.pdfPageDirection:null;
       pdfDark=s.pdfDark===true;
+      theme=normalizeTheme(s.theme);
       pdfFast=s.pdfFastMode!==false;
       continuousPdf=s.continuousPdf===true;
+      autoPairFiles=s.autoPairFiles===true;
       focusBoxes=normalizeFocusBoxes(s.focusBoxes);
       focusProgress=normalizeFocusProgress(s.focusProgress);
       manualGoogleSave=s.manualGoogleSave===true;
@@ -604,6 +655,7 @@
       setPaneMode(normalizePaneMode(s.paneMode));
       excel.setZoomPercent(excelZoom*100);
     }catch{}
+    applyDocumentTheme(theme);
     viewPrefsReady=true;
     const disposeTools=registerWorkspaceTools(integrationHub.bridge,{
       getContext:()=>({
@@ -629,6 +681,7 @@
       try {
         const {getCurrentWindow}=await import('@tauri-apps/api/window');if(!alive)return;
         windowApi=getCurrentWindow();
+        await windowApi.setTheme?.(theme).catch(()=>{});
         const unlisten=await windowApi.onCloseRequested(async e=>{
           e.preventDefault();if(closing||busy||dialogOpen())return;if(overlayEditTarget){tell('Nhận sửa hoặc hủy ô chữ nổi trước khi đóng.');return;}
           closing=true;busy=true;try{if(await guard('đóng ứng dụng'))await windowApi.destroy()}catch(err){error(err)}finally{closing=false;busy=false}
@@ -721,6 +774,21 @@
         <button on:click={()=>show(help)}>Hướng dẫn <kbd>F1</kbd></button><button on:click={()=>show(about)}>Thông tin phiên bản</button>
       </div>{/if}
     </div>
+    <div class="theme-switch" role="group" aria-label="Chế độ giao diện">
+      <button type="button" aria-pressed={theme==='light'} title="Giao diện sáng" on:click={()=>setTheme('light')}>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="3"/>
+          <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6"/>
+        </svg>
+        <span>Sáng</span>
+      </button>
+      <button type="button" aria-pressed={theme==='dark'} title="Giao diện tối" on:click={()=>setTheme('dark')}>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.2 10.2A5.5 5.5 0 0 1 5.8 2.8A5.7 5.7 0 1 0 13.2 10.2Z"/>
+        </svg>
+        <span>Tối</span>
+      </button>
+    </div>
     <div class="settings-menu-wrap">
       <button class="icon-tool" class:view-active={settingsMenu} title="Cài đặt" aria-label="Cài đặt" aria-haspopup="menu" aria-expanded={settingsMenu} on:click={toggleSettingsMenu}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -732,9 +800,17 @@
         <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
           <button on:click={showKeys}><span>Phím tắt</span></button>
           <button disabled={busy||!!state.editing} on:click={showFocusSettings}>Thiết lập Focus Box</button>
+          <button aria-pressed={theme==='dark'} on:click={()=>{settingsMenu=false;toggleTheme();}}
+            title="Chuyển toàn bộ giao diện ứng dụng giữa chế độ sáng và tối">
+            <span>Giao diện tối</span><span>{theme==='dark'?'✓':''}</span>
+          </button>
           <button aria-pressed={pdfFast} on:click={()=>{settingsMenu=false;togglePdfFast();}}
             title="Giảm độ phân giải vừa đủ và tải trước nhiều trang để mở, cuộn, chuyển trang PDF nhanh hơn">
             <span>Tải trang PDF nhanh</span><span>{pdfFast?'✓':''}</span>
+          </button>
+          <button aria-pressed={autoPairFiles} disabled={busy} on:click={toggleAutoPairFiles}
+            title="Khi mở hoặc đổi tệp, tự tìm tệp Excel hoặc PDF cùng tên.">
+            <span>Tự mở cặp Excel / PDF</span><span>{autoPairFiles?'✓':''}</span>
           </button>
           <button aria-pressed={manualGoogleSave} disabled={busy} on:click={toggleManualGoogleSave}
             title={'Giữ nội dung ô trên máy đến khi nhấn '+mod+'+S'}>
@@ -759,13 +835,13 @@
   {#if restoreNotice}<div class="restore-notice" role="status"><span>{restoreNotice}</span><button aria-label="Đóng thông báo mở lại tệp" on:click={()=>restoreNotice=''}>Đóng</button></div>{/if}
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
     <button aria-label="Tab trước" title="Tab Excel trước" disabled={!excelFile||state.sheetIndex<=0} on:click={()=>run(()=>excel.stepSheet(-1))}>‹ Trước</button>
-    <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)} onmarkblack={state.canReorderSheets?id=>excel.markSheetBlack(id):null}/>
+    <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} dark={theme==='dark'} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)} onmarkblack={state.canReorderSheets?id=>excel.markSheetBlack(id):null}/>
     <button title="Tìm sheet (Ctrl+G)" disabled={!excelFile||state.frozen} on:click={()=>excel.findSheet()}>{state.sheetCount?state.sheetIndex+1:0}/{state.sheetCount||0} ▾</button>
     <button aria-label="Tab sau" title="Tab Excel sau" disabled={!excelFile||state.sheetIndex>=state.sheetCount-1} on:click={()=>run(()=>excel.stepSheet(1))}>Sau ›</button>
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} dark={theme==='dark'} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
@@ -841,34 +917,40 @@
 <GoogleSheetDialog bind:this={gsheetDialog} onopen={openGoogleSheet}/>
 
 <style>
-  .pdf-direction{display:inline-flex;align-items:center;gap:5px;flex:none;margin-left:auto;padding:1px 6px;border-radius:4px;background:#e0edf6;color:#225b83;font-weight:600;white-space:nowrap}
+  .pdf-direction{display:inline-flex;align-items:center;gap:5px;flex:none;margin-left:auto;padding:1px 6px;border-radius:4px;background:var(--blue-badge-bg);color:var(--blue-soft-text);font-weight:600;white-space:nowrap}
   .direction-arrow{font-size:14px;line-height:1}
   .pdf-direction+b{margin-left:0}
-  .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:#fff3df;color:#85561c;border-bottom:1px solid #e6cd9d;font-size:12px}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
+  .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:var(--warn-bg);color:var(--warn-text);border-bottom:1px solid var(--warn-border);font-size:12px}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
   .panes{position:relative;overflow:hidden}
   .icon-tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:27px;padding:0}
-  .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:#ca8b27}
+  .theme-switch{display:inline-flex;align-items:center;border:1px solid var(--border-default);border-radius:5px;background:var(--bg-elevated);overflow:hidden}
+  .theme-switch button{display:inline-flex;align-items:center;gap:4px;height:25px;padding:0 7px;border:0;border-radius:0;background:transparent;color:var(--text-secondary);font-size:12px}
+  .theme-switch button+button{border-left:1px solid var(--border-subtle)}
+  .theme-switch button:hover:enabled{background:var(--bg-hover);color:var(--text-primary)}
+  .theme-switch button[aria-pressed="true"]{background:var(--blue-soft-bg);color:var(--blue-soft-text);font-weight:600}
+  @media (max-width:720px){.theme-switch span{display:none}.theme-switch button{padding:0 6px}}
+  .save-dot{position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--warn-dot)}
   .view-menu-wrap,.settings-menu-wrap{position:relative}
   .view-menulist{left:0;right:auto;width:185px}
   .settings-menulist{left:0;right:auto;width:210px;padding:6px}
   .settings-menulist.align-right{left:auto;right:0}
-  .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}
+  .setting-section{font-size:11px;font-weight:600;color:var(--text-muted);padding:3px 6px}
   .setting-row{justify-content:space-between;padding:4px 6px;font-size:12.5px}
   .setting-row input{width:76px;height:26px;text-align:right}
-  .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:600}
+  .view-active{color:var(--green-soft-text);background:var(--green-soft-bg);border-color:var(--green-soft-border);font-weight:600}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */
   .panes>.parked{position:absolute;inset:0 auto auto 0;width:var(--park-width);height:var(--park-height);visibility:hidden;pointer-events:none;overflow:hidden}
   /* A modal sheet picker may be opened from the visible PDF navigation. */
   .panes>.parked :global(dialog[open]){visibility:visible;pointer-events:auto}
-  .gsheet-btn{font-size:12px;color:#1e6b46;border-color:#9fc7b3;background:#f0f8f4}
-  .sync-pill{font-size:12px;color:#1e6b46;background:#e6f4ec;border-color:#98c4ad;font-weight:600}
-  .sync-pill.manual{padding:3px 8px;border:1px solid #b5c9db;border-radius:4px;background:#e7f0f8;color:#285674;white-space:nowrap}
-  .sync-pill.syncing{color:#8a5a14;background:#fff4df;border-color:#e5c588}
-  .sync-pill.error{color:#a82424;background:#fdecec;border-color:#e2a2a2}
-  .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:#eef4f1;border-bottom:1px solid #cddad3;min-width:0}.sheet-switch>button{flex:none}
-  .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:#4a6070}.preference-hint{color:#718491;font-size:12px;margin:12px 0 0}
+  .gsheet-btn{font-size:12px;color:var(--green-pill-text);border-color:var(--green-btn-border);background:var(--green-btn-bg)}
+  .sync-pill{font-size:12px;color:var(--green-pill-text);background:var(--green-pill-bg);border-color:var(--green-pill-border);font-weight:600}
+  .sync-pill.manual{padding:3px 8px;border:1px solid var(--blue-manual-border);border-radius:4px;background:var(--blue-manual-bg);color:var(--blue-manual-text);white-space:nowrap}
+  .sync-pill.syncing{color:var(--warn-text);background:var(--warn-bg);border-color:var(--warn-border)}
+  .sync-pill.error{color:var(--danger-text);background:var(--danger-bg);border-color:var(--danger-border)}
+  .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:var(--sheet-tabline-switch-bg);border-bottom:1px solid var(--sheet-tabline-switch-border);min-width:0}.sheet-switch>button{flex:none}
+  .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:var(--text-secondary)}.preference-hint{color:var(--text-muted);font-size:12px;margin:12px 0 0}
   .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}
-  .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600}
-  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e1e8ed;margin-top:12px;padding:12px 0 4px;font-size:12px}.page-key-note button{flex:none;color:#35654d}
+  .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:var(--alert-bg);border:1px solid var(--alert-border);color:var(--alert-text);font-size:12px;font-weight:600}
+  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--border-divider);margin-top:12px;padding:12px 0 4px;font-size:12px}.page-key-note button{flex:none;color:var(--green-soft-text)}
 </style>

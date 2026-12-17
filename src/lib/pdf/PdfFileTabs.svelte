@@ -291,15 +291,15 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    background: #fff;
-    border: 1px solid #cbd5de;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     padding: 0 7px;
   }
   .icon-btn {
     width: 26px;
     padding: 0;
-    color: #36566f;
+    color: var(--text-heading);
   }
   .nav-btn {
     width: 22px;
@@ -309,19 +309,19 @@
   .counter-btn {
     font-size: 11px;
     font-weight: 600;
-    color: #24577c;
+    color: var(--text-heading);
     font-variant-numeric: tabular-nums;
   }
   .folder-btn.pick-empty {
-    color: #24577c;
+    color: var(--text-heading);
     padding: 0 9px;
   }
   .folder-btn:hover:enabled,
   .icon-btn:hover:enabled,
   .counter-btn:hover:enabled,
   .nav-btn:hover:enabled {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--bg-hover-strong);
+    border-color: var(--border-hover-strong);
   }
   button:disabled {
     opacity: 0.45;
@@ -355,25 +355,25 @@
     border-bottom: 2px solid transparent;
     border-radius: 4px 4px 0 0;
     background: transparent;
-    color: #3c4043;
+    color: var(--text-tab);
     user-select: none;
   }
   .pdf-tab:not(.current):hover:enabled {
-    background: #e8edf1;
+    background: var(--bg-pdf-tab-hover);
   }
   .pdf-tab.current {
-    background: #e2effa;
-    color: #165685;
-    border-bottom-color: #1f74b0;
+    background: var(--blue-tab-bg);
+    color: var(--blue-tab-text);
+    border-bottom-color: var(--blue-tab-border);
     font-weight: 600;
   }
   .pdf-tab.loading {
-    background: #fff6dc;
-    color: #85561c;
-    border-bottom-color: #c88d25;
+    background: var(--warn-bg);
+    color: var(--warn-text);
+    border-bottom-color: var(--warn-dot);
   }
   .pdf-tab:focus-visible {
-    outline: 2px solid #2177a6;
+    outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
   }
   .tab-name {
@@ -392,16 +392,16 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12px;
-    color: #6b7d8c;
+    color: var(--text-muted);
     padding: 0 4px;
   }
   .pdf-finder {
     width: min(460px, 92vw);
     max-height: 78dvh;
     padding: 14px;
-    border: 1px solid #c3d0db;
+    border: 1px solid var(--border-menu);
     border-radius: 8px;
-    box-shadow: 0 12px 32px #1c283e2b;
+    box-shadow: var(--shadow-dialog);
   }
   .finder-head {
     display: flex;
@@ -413,7 +413,7 @@
   .finder-head h3 {
     margin: 0;
     font-size: 15px;
-    color: #1f4766;
+    color: var(--text-heading);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -421,7 +421,7 @@
   .finder-head span {
     flex: none;
     font-size: 12px;
-    color: #5e7282;
+    color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
   .finder-search {
@@ -437,10 +437,10 @@
     gap: 2px;
     max-height: 48dvh;
     overflow: auto;
-    border: 1px solid #dfe6ec;
+    border: 1px solid var(--border-subtle);
     border-radius: 5px;
     padding: 4px;
-    background: #fbfcfd;
+    background: var(--bg-pane);
   }
   .finder-row {
     display: flex;
@@ -455,8 +455,8 @@
     background: transparent;
   }
   .finder-row.picked {
-    background: #e2effa;
-    color: #165685;
+    background: var(--blue-tab-bg);
+    color: var(--blue-tab-text);
   }
   .finder-row.active .finder-name {
     font-weight: 650;
@@ -472,21 +472,21 @@
     align-items: center;
     gap: 6px;
     font-size: 11px;
-    color: #5d7080;
+    color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
   .finder-meta em {
     font-style: normal;
     padding: 1px 6px;
     border-radius: 10px;
-    background: #d7ebf9;
-    color: #165685;
+    background: var(--blue-tag-bg);
+    color: var(--blue-tab-text);
     font-weight: 600;
   }
   .finder-empty {
     margin: 12px;
     text-align: center;
-    color: #6b7d8c;
+    color: var(--text-muted);
     font-size: 12.5px;
   }
   .finder-actions {

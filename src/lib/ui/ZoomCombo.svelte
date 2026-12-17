@@ -145,14 +145,14 @@
     display: inline-flex;
     align-items: center;
     height: 27px;
-    background: #fff;
-    border: 1px solid #cbd5de;
+    background: var(--bg-input);
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     overflow: hidden;
   }
 
   .zoom-combo:focus-within {
-    outline: 2px solid #2177a6;
+    outline: 2px solid var(--focus-ring);
     outline-offset: -1px;
   }
 
@@ -166,6 +166,7 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     background: transparent;
+    color: var(--text-primary);
     outline: none;
   }
 
@@ -175,14 +176,15 @@
     height: 25px;
     padding: 0;
     border: 0;
-    border-left: 1px solid #e1e8ed;
+    border-left: 1px solid var(--border-subtle);
     border-radius: 0;
     font-size: 10px;
-    background: #fff;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
   }
 
   .zoom-arrow:hover:enabled {
-    background: #e6f0f7;
+    background: var(--bg-hover-strong);
   }
 
   .zoom-menu {
@@ -193,10 +195,11 @@
     display: grid;
     min-width: 82px;
     padding: 4px;
-    background: #fff;
-    border: 1px solid #bbcbd8;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-menu);
     border-radius: 6px;
-    box-shadow: 0 8px 24px #1c283e26;
+    box-shadow: var(--shadow-menu);
   }
 
   .zoom-menu.align-right {
@@ -216,11 +219,11 @@
   }
 
   .zoom-menu button:hover:enabled {
-    background: #edf5fa;
+    background: var(--bg-hover);
   }
 
   .zoom-menu button[aria-selected='true'] {
-    background: #e6f0f7;
+    background: var(--bg-hover-strong);
     font-weight: 600;
   }
 </style>

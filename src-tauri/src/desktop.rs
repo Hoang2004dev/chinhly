@@ -1,3 +1,4 @@
+use crate::document_pair::{find_document_pair, PairMatch};
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
 use crate::gsheet_grid::GridOperation;
@@ -26,6 +27,8 @@ type Res<T> = Result<T, String>;
 type Sessions<'a> = State<'a, Registry>;
 type FolderSessions<'a> = State<'a, PdfFolderRegistry>;
 const MAX_RANGE: u64 = 8 * 1024 * 1024;
+const EXCEL_EXTENSIONS: &[&str] = &["xlsx", "xlsm"];
+const PDF_EXTENSIONS: &[&str] = &["pdf"];
 
 struct Pdf {
     file: File,
@@ -39,6 +42,14 @@ struct Document {
     path: PathBuf,
     size: u64,
     source: Source,
+}
+impl Document {
+    fn kind(&self) -> Kind {
+        match &self.source {
+            Source::Excel(_) => Kind::Excel,
+            Source::Pdf(_) => Kind::Pdf,
+        }
+    }
 }
 #[derive(Default)]
 struct Registry(Mutex<HashMap<String, Arc<Document>>>);
@@ -57,6 +68,14 @@ struct Selected {
     size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     workbook_key: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum PairedDocument {
+    Opened { file: Selected },
+    Current,
+    Missing,
+    Ambiguous,
 }
 #[derive(Serialize)]
 struct PdfFolderEntry {
@@ -144,14 +163,15 @@ fn open(path: PathBuf, kind: Kind) -> Res<Document> {
         return Err("Hãy chọn một tệp thông thường.".into());
     }
     let size = meta.len();
+    let ext = extension(&path);
     let source = match kind {
-        Kind::Excel if matches!(extension(&path).as_str(), "xlsx" | "xlsm") => {
+        Kind::Excel if EXCEL_EXTENSIONS.contains(&ext.as_str()) => {
             if size > MAX_BOOK {
                 return Err("Workbook vượt giới hạn mở 256 MiB.".into());
             }
             Source::Excel(Mutex::new(None))
         }
-        Kind::Pdf if extension(&path) == "pdf" => Source::Pdf(Mutex::new(Pdf {
+        Kind::Pdf if PDF_EXTENSIONS.contains(&ext.as_str()) => Source::Pdf(Mutex::new(Pdf {
             file,
             modified: meta.modified().ok(),
         })),
@@ -169,14 +189,14 @@ async fn select(
         Kind::Excel => {
             dialog
                 .set_title("Mở bảng Excel")
-                .add_filter("Excel", &["xlsx", "xlsm"])
+                .add_filter("Excel", EXCEL_EXTENSIONS)
                 .pick_file()
                 .await
         }
         Kind::Pdf => {
             dialog
                 .set_title("Mở PDF đối chiếu")
-                .add_filter("PDF", &["pdf"])
+                .add_filter("PDF", PDF_EXTENSIONS)
                 .pick_file()
                 .await
         }
@@ -200,10 +220,7 @@ async fn select_pdf(window: WebviewWindow, sessions: Sessions<'_>) -> Res<Option
 #[tauri::command]
 async fn reopen_document(id: String, sessions: Sessions<'_>) -> Res<Selected> {
     let current = sessions.get(&id)?;
-    let kind = match &current.source {
-        Source::Excel(_) => Kind::Excel,
-        Source::Pdf(_) => Kind::Pdf,
-    };
+    let kind = current.kind();
     let path = current.path.clone();
     sessions.add(blocking(move || open(path, kind)).await?)
 }
@@ -216,12 +233,8 @@ async fn remember_document(
     let doc = sessions.get(&id)?;
     let store = recent.inner().clone();
     blocking(move || {
-        let kind = match &doc.source {
-            Source::Excel(_) => Kind::Excel,
-            Source::Pdf(_) => Kind::Pdf,
-        };
         store
-            .remember(kind, &doc.path)
+            .remember(doc.kind(), &doc.path)
             .map_err(|e| format!("Không nhớ được tệp cho lần mở sau: {e}"))
     })
     .await
@@ -361,6 +374,48 @@ async fn step_pdf_file(id: String, forward: bool, sessions: Sessions<'_>) -> Res
     })
     .await?;
     next.map(|document| sessions.add(document)).transpose()
+}
+#[tauri::command]
+async fn open_paired_document(
+    id: String,
+    current_id: Option<String>,
+    sessions: Sessions<'_>,
+    folder_reg: FolderSessions<'_>,
+) -> Res<PairedDocument> {
+    let source = sessions.get(&id)?;
+    let (kind, extensions) = match source.kind() {
+        Kind::Excel => (Kind::Pdf, PDF_EXTENSIONS),
+        Kind::Pdf => (Kind::Excel, EXCEL_EXTENSIONS),
+    };
+    let current = current_id
+        .and_then(|id| sessions.get(&id).ok())
+        .filter(|doc| doc.kind() == kind);
+    let current_dir = current
+        .as_ref()
+        .and_then(|doc| doc.path.parent())
+        .map(Path::to_path_buf);
+    let pdf_dir = if kind == Kind::Pdf {
+        folder_reg.0.lock().map_err(lock_err)?.folder.clone()
+    } else {
+        None
+    };
+    let matched = blocking(move || {
+        let folders = [current_dir.as_deref(), pdf_dir.as_deref()];
+        find_document_pair(&source.path, folders.into_iter().flatten(), extensions)
+            .map_err(|e| format!("Tìm tệp tương ứng: {e}"))
+    })
+    .await?;
+    match matched {
+        PairMatch::Missing => Ok(PairedDocument::Missing),
+        PairMatch::Ambiguous => Ok(PairedDocument::Ambiguous),
+        PairMatch::Found(path) if current.as_ref().is_some_and(|doc| doc.path == path) => {
+            Ok(PairedDocument::Current)
+        }
+        PairMatch::Found(path) => {
+            let file = sessions.add(blocking(move || open(path, kind)).await?)?;
+            Ok(PairedDocument::Opened { file })
+        }
+    }
 }
 #[tauri::command]
 async fn restore_documents(
@@ -651,6 +706,7 @@ pub fn run() {
             refresh_pdf_folder,
             open_pdf_entry,
             step_pdf_file,
+            open_paired_document,
             reopen_document,
             remember_document,
             restore_documents,

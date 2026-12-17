@@ -10,6 +10,7 @@
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
   import { googleCellBorders } from './gsheet-borders.js';
+  import { excelCellPresentation } from './theme.js';
   import { rangeTSV } from './clipboard-range.js';
   import { rememberWorkbookSheet, workbookStartSheet } from './restore-files.js';
   import { GoogleSheetClient } from './gsheet-client.js';
@@ -22,6 +23,7 @@
 
   export let enterDown = true;
   export let overlayRow = 0;
+  export let dark = false;
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', workbookKey='', sheetId='', status='Chưa mở Excel';
@@ -157,16 +159,15 @@
   function rect(r,c,r2,c2,xx,yy){
     return 'left:'+(LEFT+xx[c-1])+'px;top:'+(TOP+yy[r-1])+'px;width:'+(xx[Math.min(xx.length-1,c2)]-xx[c-1])+'px;height:'+(yy[Math.min(yy.length-1,r2)]-yy[r-1])+'px;';
   }
-  function styles(cellStyle={},factor=1,mode='',hasText=false,defaults={}){
+  function styles(cellStyle={},factor=1,mode='',hasText=false,defaults={},isDark=false){
     const s={...defaults,...cellStyle};
-    const hex=x=>/^#[0-9a-f]{6}$/i.test(x||'')?x:'';
     const family=String(s.font||'Calibri').replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
     const align=['left','center','right'].includes(s.align)?s.align:'left';
-    const bg=hex(cellStyle.fill)||(hasText?hex(defaults.fill)||'white':'transparent');
+    const {background:bg,color}=excelCellPresentation(cellStyle,defaults,hasText,isDark);
     const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
     return 'font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
-      'color:'+(hex(s.color)||'#222e3c')+';background-color:'+bg+';text-align:'+align+';'+
+      'color:'+color+';background-color:'+bg+';text-align:'+align+';'+
       'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||'center')+';'+wrapCss;
   }
   function brief(err){status=err?.message||String(err);findInfo=status;}
@@ -1001,11 +1002,11 @@
             {@const extra=extraKeys.has(addr(p.r,p.c))}
             {@const chosen=inside(region,p.r,p.c)||extra}
             {@const wrapMode=value?.style?.wrapMode||(value?.style?.wrap?'wrap':wrapModes.get(sheetId+':'+addr(p.r,p.c)))||defaultWrap}
-            {@const borders=info.liveSync?googleCellBorders(model.cells,p,scale):''}
+            {@const borders=info.liveSync?googleCellBorders(model.cells,p,scale,dark):''}
             <div role="gridcell" id={'dc-'+addr(p.r,p.c)} aria-rowindex={p.r} aria-colindex={p.c}
               aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
-              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text,defaultStyle)+borders}><span class="cell-value">{value?.text??''}</span></div>
+              style={rect(p.r,p.c,p.r2,p.c2,xs,ys)+styles(value?.style,scale,wrapMode,!!value?.text,defaultStyle,dark)+borders}><span class="cell-value">{value?.text??''}</span></div>
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
@@ -1021,7 +1022,7 @@
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
-              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true,defaultStyle)} on:keydown={editorKey}
+              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true,defaultStyle,dark)} on:keydown={editorKey}
               on:blur={()=>{if(editMode==='cell')fire(commitEdit());}}></textarea>
           {/if}
         </div>
@@ -1031,7 +1032,7 @@
   <div class="tabline">
     <button title="Tìm tab" class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{info.sheets.length} sheet</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
-    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet} onmarkblack={tabReason?null:markSheetBlack}/>
+    <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} {dark} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet} onmarkblack={tabReason?null:markSheetBlack}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
   </div>
 </section>
@@ -1081,28 +1082,29 @@
 />
 
 <style>
-  .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:#203246;background:#fbfcfd;font:13px system-ui,sans-serif}
-  .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid #dce3ea;background:#f8fafc;flex:none}
-  .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#365276}
+  .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text-strong);background:var(--bg-pane);font:13px system-ui,sans-serif}
+  .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid var(--border-subtle);background:var(--bg-bar);flex:none}
+  .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-excel-heading)}
   button,input,textarea{font:inherit;color:inherit;box-sizing:border-box}
-  button,.formula input{min-width:0;background:white;border:1px solid #cbd5de;border-radius:4px;padding:3px 7px;height:27px}
+  button,.formula input{min-width:0;background:var(--bg-elevated);border:1px solid var(--border-control);border-radius:4px;padding:3px 7px;height:27px}
+  .formula input{background:var(--bg-input)}
   button{cursor:pointer;white-space:nowrap}
-  button:hover:not(:disabled){background:#e6f0f7;border-color:#8aa8bf}
+  button:hover:not(:disabled){background:var(--bg-hover-strong);border-color:var(--border-hover-strong)}
   button:disabled{opacity:.5;cursor:default}
-  .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:#31557b}.formula input{flex:1}
-  .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
-  .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
-  .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--text-heading)}.formula input{flex:1}
+  .body{position:relative;flex:1;min-height:0;background:var(--bg-excel-well)}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
+  .space{position:relative;user-select:none;touch-action:none;background:var(--sheet-canvas-bg)}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
+  .data{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid var(--sheet-gridline);border-bottom:1px solid var(--sheet-gridline);padding:2px 4px;line-height:1.22}
   .hide-gridlines .data{border-color:transparent}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
-  .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
-  .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
-  .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
-  .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
-  .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#24764c55}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#217346}.resize-guide.horizontal{height:2px}
-  .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
-  .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
-  .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
-  .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:7px 5px 3px;gap:4px}
+  .data.selected-row{box-shadow:inset 0 0 0 100vmax var(--sheet-row-tint)}.data.extra{box-shadow:inset 0 0 0 100vmax var(--sheet-selection-bg)}
+  .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid var(--sheet-selection-border);background:var(--sheet-selection-bg)}
+  .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid var(--sheet-head-border);border-bottom:1px solid var(--sheet-head-border);background:var(--sheet-head-bg);color:var(--sheet-head-text);font:11px system-ui;z-index:2}
+  .rowhead.hilite,.colhead.hilite{background:var(--sheet-head-hilite-bg);color:var(--sheet-head-hilite-text);font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
+  .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:var(--sheet-resize-hover)}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:var(--sheet-resize-guide)}.resize-guide.horizontal{height:2px}
+  .knob{width:8px;height:8px;background:var(--sheet-knob-bg);border:1px solid var(--sheet-knob-border);z-index:1;cursor:crosshair}.data.filling{outline:1px dashed var(--sheet-fill-outline);outline-offset:-1px}
+  .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid var(--sheet-knob-bg);outline:none;user-select:text}
+  .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:var(--text-empty);font-size:13px}.empty b{color:var(--text-empty-title);font-size:16px}.sheet-icon{font-size:38px;color:var(--green-soft-text)}.empty small{letter-spacing:.08em}
+  .tabline{border-top:1px solid var(--border-subtle);border-bottom:0;padding:7px 5px 3px;gap:4px}
   .counter{flex:none;font-size:11px}
 </style>

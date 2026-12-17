@@ -426,8 +426,8 @@
     align-items: center;
     min-width: 0;
     padding: 4px 7px;
-    border-bottom: 1px solid #dce3ea;
-    background: #f8fafc;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-bar);
     flex: none;
     flex-wrap: wrap;
   }
@@ -438,11 +438,15 @@
     color: inherit;
     box-sizing: border-box;
     min-width: 0;
-    background: #fff;
-    border: 1px solid #cbd5de;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     padding: 3px 7px;
     height: 27px;
+  }
+
+  input {
+    background: var(--bg-input);
   }
 
   button {
@@ -452,8 +456,8 @@
 
   button:hover:not(:disabled),
   button.pressed {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--bg-hover-strong);
+    border-color: var(--border-hover-strong);
   }
 
   button:disabled {
@@ -527,10 +531,10 @@
     gap: 2px;
     min-width: 176px;
     padding: 4px;
-    background: #fff;
-    border: 1px solid #bbcbd8;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-menu);
     border-radius: 7px;
-    box-shadow: 0 8px 24px #1c283e26;
+    box-shadow: var(--shadow-menu);
   }
 
   .wrap-menu.align-right {
@@ -548,10 +552,15 @@
     padding: 0 8px;
     text-align: left;
     font-size: 12.5px;
+    background: transparent;
+  }
+
+  .wrap-menu button:hover:not(:disabled) {
+    background: var(--bg-hover);
   }
 
   .wrap-menu button[aria-checked='true'] {
-    background: #e6f0f7;
+    background: var(--bg-hover-strong);
     font-weight: 600;
   }
 

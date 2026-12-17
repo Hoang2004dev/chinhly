@@ -15,3 +15,4 @@ export async function selectPdfFolder(activePdfId=null,useActiveFolder=false){re
 export async function refreshPdfFolder(activePdfId=null){return invoke('refresh_pdf_folder',{activePdfId});}
 export async function openPdfEntry(entryId){return invoke('open_pdf_entry',{entryId});}
 export async function stepPdfFile(file,forward){return invoke('step_pdf_file',{id:file.id,forward});}
+export async function openPairedDocument(file,current){return invoke('open_paired_document',{id:file.id,currentId:current?.id??null});}

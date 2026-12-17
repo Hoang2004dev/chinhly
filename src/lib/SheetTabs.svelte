@@ -1,7 +1,8 @@
 <script>
   import {tick,onDestroy} from 'svelte';
   import {sheetDropIndex} from './sheet-tab-drag.js';
-  export let sheets=[], activeId='', disabled=false, reorderable=false;
+  import {displayTabColor} from './theme.js';
+  export let sheets=[], activeId='', disabled=false, reorderable=false, dark=false;
   export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{}, onmarkblack=null;
   let strip,lastReveal='',dragId='',dragOrder='',dropGap=-1,dragX=0,scrollFrame=0,suppressClickUntil=0;
   $: order=sheets.map(s=>s.id).join('\0');
@@ -92,7 +93,7 @@
   {#each sheets as sheet,i (sheet.id)}
     <div class="tab-item" class:current={sheet.id===activeId}
       class:dragged={dragId===sheet.id} class:drop-before={!!dragId&&dropGap===i} class:drop-after={!!dragId&&dropGap===sheets.length&&i===sheets.length-1}
-      style={'--tab-color:'+(sheet.color||'transparent')}>
+      style={'--tab-color:'+(displayTabColor(sheet.color,dark))}>
       <button class="tab-label" type="button" role="tab" aria-selected={sheet.id===activeId}
       tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(onmarkblack?' · Nhấp đúp để đổi màu tab thành đen':'')+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
       draggable={reorderable&&!disabled&&sheets.length>1}
@@ -106,13 +107,13 @@
 <style>
   .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
   .tabs::-webkit-scrollbar{display:none}
-  .tab-item{position:relative;display:flex;flex:0 0 auto;min-width:50px;max-width:180px;height:32px;box-sizing:border-box;border-radius:4px 4px 0 0;box-shadow:inset 0 -2px var(--tab-color);background:transparent;color:#3c4043}
-  .tab-item:not(.current):hover{background:#e8eaed}.tab-item.current{background:#e6f4ea;color:#137333}
+  .tab-item{position:relative;display:flex;flex:0 0 auto;min-width:50px;max-width:180px;height:32px;box-sizing:border-box;border-radius:4px 4px 0 0;box-shadow:inset 0 -2px var(--tab-color);background:transparent;color:var(--text-tab)}
+  .tab-item:not(.current):hover{background:var(--bg-tab-hover)}.tab-item.current{background:var(--green-tab-bg);color:var(--green-tab-text)}
   button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;background:transparent;box-shadow:none}
   .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
   .tab-label:hover:enabled{background:transparent;border:0}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
   button[draggable="true"]{cursor:grab}.is-dragging button{cursor:grabbing}.dragged{opacity:.4}
-  .drop-before::before,.drop-after::after{content:"";position:absolute;top:1px;bottom:1px;width:2px;background:#1a73e8;pointer-events:none}.drop-before::before{left:-1px}.drop-after::after{right:-1px}
-  button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #2177a6;outline-offset:-2px}
+  .drop-before::before,.drop-after::after{content:"";position:absolute;top:1px;bottom:1px;width:2px;background:var(--tab-drop-line);pointer-events:none}.drop-before::before{left:-1px}.drop-after::after{right:-1px}
+  button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
 </style>

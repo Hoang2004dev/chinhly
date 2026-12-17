@@ -13,7 +13,7 @@
 
 <style>
   .mask{position:absolute;inset:0;display:grid;pointer-events:none;overflow:hidden}
-  .mask div{background:#30373d}
+  .mask div{background:var(--focus-mask-bg, #30373d)}
   .top{grid-area:1 / 1 / 2 / 4}
   .left{grid-area:2 / 1 / 3 / 2}
   .right{grid-area:2 / 3 / 3 / 4}

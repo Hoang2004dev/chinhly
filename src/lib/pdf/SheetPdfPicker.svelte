@@ -63,10 +63,10 @@
   dialog{width:min(530px,92vw);max-width:92vw;max-height:88dvh;overflow:auto}
   h2{overflow-wrap:anywhere}
   form{display:grid;justify-content:stretch;gap:8px}
-  .files{max-height:min(42dvh,300px);overflow:auto;border:1px solid #cbd6dd;border-radius:4px}
+  .files{max-height:min(42dvh,300px);overflow:auto;border:1px solid var(--border-bar);border-radius:4px;background:var(--bg-pane)}
   .files label{display:flex;align-items:center;gap:8px;padding:6px 8px;cursor:pointer;overflow-wrap:anywhere}
-  .files label+label{border-top:1px solid #e5ebef}
-  .files label.selected{background:#e5eff7;color:#225b83}
+  .files label+label{border-top:1px solid var(--border-divider)}
+  .files label.selected{background:var(--blue-soft-bg);color:var(--blue-soft-text)}
   .files input{flex:none}
   .files p{padding-inline:8px}
   .dialog-buttons{margin-top:4px}

@@ -33,16 +33,16 @@
 </div>
 
 <style>
-  .color-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:26;background:white;border:1px solid #bbcbd8;border-radius:7px;padding:8px;box-shadow:0 8px 24px #1c283e26;width:max-content}
+  .color-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:26;background:var(--bg-elevated);color:var(--text-primary);border:1px solid var(--border-menu);border-radius:7px;padding:8px;box-shadow:var(--shadow-menu);width:max-content}
   .color-menu.align-right{left:auto;right:0}
-  .color-menu.embedded{position:static;box-sizing:border-box;width:100%;padding:0;border:0;box-shadow:none}
-  .color-heading{font-size:11px;font-weight:600;color:#52667a;margin:0 0 5px}
+  .color-menu.embedded{position:static;box-sizing:border-box;width:100%;padding:0;border:0;box-shadow:none;background:transparent}
+  .color-heading{font-size:11px;font-weight:600;color:var(--text-muted);margin:0 0 5px}
   .color-grid{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}
   .color-row{display:flex;gap:3px}.color-row.theme-top{margin-bottom:4px}
-  .color-menu button.swatch,.color-menu button.swatch:hover:not(:disabled),.color-menu button.swatch:active:not(:disabled){width:18px;height:18px;min-width:18px;flex:none;padding:0;border-radius:2px;border:1px solid #cfd7df;background:var(--swatch)}
+  .color-menu button.swatch,.color-menu button.swatch:hover:not(:disabled),.color-menu button.swatch:active:not(:disabled){width:18px;height:18px;min-width:18px;flex:none;padding:0;border-radius:2px;border:1px solid var(--border-control);background:var(--swatch)}
   .color-menu.embedded .color-row{display:grid;grid-template-columns:repeat(10,minmax(0,1fr))}
   .color-menu.embedded .color-row button.swatch{width:100%;min-width:0;height:auto;aspect-ratio:1}
-  .color-menu button.swatch:hover:not(:disabled){outline:2px solid #2b6cb0;outline-offset:-1px}
+  .color-menu button.swatch:hover:not(:disabled){outline:2px solid var(--focus-ring);outline-offset:-1px}
   .color-menu button.swatch[aria-pressed="true"]{outline:2px solid #d97706;outline-offset:0}
   .color-menu button:disabled{opacity:.5;cursor:default}
   .color-menu .color-reset{width:100%;height:26px;margin-top:8px;font-size:12px;text-align:center}

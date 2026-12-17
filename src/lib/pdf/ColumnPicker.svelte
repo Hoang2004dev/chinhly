@@ -151,15 +151,15 @@
   }
 
   .col-trigger.pressed {
-    background: #e2f0e8;
-    border-color: #9dbdad;
-    color: #235d49;
+    background: var(--green-soft-bg);
+    border-color: var(--green-soft-border);
+    color: var(--green-soft-text);
     font-weight: 600;
   }
 
   .col-trigger b {
     font-weight: 600;
-    color: #213444;
+    color: var(--text-primary);
   }
 
   .col-trigger .caret {
@@ -176,10 +176,11 @@
     gap: 6px;
     width: 228px;
     padding: 7px;
-    background: #fff;
-    border: 1px solid #bbcbd8;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-menu);
     border-radius: 7px;
-    box-shadow: 0 8px 24px #1c283e26;
+    box-shadow: var(--shadow-menu);
   }
 
   .col-menu.align-right {
@@ -206,12 +207,12 @@
   }
 
   .col-menu button.col-opt:hover {
-    background: #edf5fa;
+    background: var(--bg-hover);
   }
 
   .col-menu button.col-opt[aria-pressed='true'] {
-    background: #e2f0e8;
-    color: #235d49;
+    background: var(--green-soft-bg);
+    color: var(--green-soft-text);
     font-weight: 600;
   }
 
@@ -230,7 +231,7 @@
     padding: 0 6px;
     border: 0;
     font-size: 11px;
-    color: #52667a;
+    color: var(--text-muted);
     background: transparent;
   }
 
@@ -249,31 +250,31 @@
     gap: 4px;
     height: 25px;
     padding: 0 6px;
-    border: 1px solid #d5dfe6;
+    border: 1px solid var(--border-control);
     border-radius: 4px;
-    background: #fff;
+    background: var(--bg-elevated);
     cursor: pointer;
     font-size: 12px;
-    color: #213444;
+    color: var(--text-primary);
     user-select: none;
   }
 
   .col-menu label.col-check:hover {
-    background: #edf5fa;
-    border-color: #8facbf;
+    background: var(--bg-hover);
+    border-color: var(--border-hover);
   }
 
   .col-menu label.col-check.active {
-    background: #e2f0e8;
-    border-color: #9dbdad;
-    color: #235d49;
+    background: var(--green-soft-bg);
+    border-color: var(--green-soft-border);
+    color: var(--green-soft-text);
     font-weight: 600;
   }
 
   .col-menu label.col-check input {
     width: auto;
     margin: 0;
-    accent-color: #235d49;
+    accent-color: var(--green-solid);
     cursor: pointer;
   }
 </style>
