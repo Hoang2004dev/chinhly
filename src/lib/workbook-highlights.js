@@ -2,7 +2,8 @@ import { catalogBase, catalogFingerprint, commitCatalog } from './workbook-catal
 import { ref } from './workbook-xml.js';
 
 const HIGHLIGHT = '#EA3323';
-const LAST_TARGET = 3;
+const TARGET_COLUMNS = [1, 2, 3, 6];
+const LAST_TARGET = Math.max(...TARGET_COLUMNS);
 const BUILTIN_DATES = {14:'dd/mm/yyyy',15:'dd-mmm-yy',16:'dd-mmm',17:'mmm-yy',22:'dd/mm/yyyy h:mm'};
 
 // The grid normalizes Excel dates to dd/mm/yyyy. Preserve the original order,
@@ -26,7 +27,7 @@ function eachCell(ranges, last, visit) {
   for (const m of ranges) {
     if (m.c1 > LAST_TARGET) continue;
     for (let r = Math.max(m.r1, 5); r <= Math.min(m.r2, last); r++) {
-      for (let c = Math.max(m.c1, 1); c <= Math.min(m.c2, LAST_TARGET); c++) visit(r, c);
+      for (const c of TARGET_COLUMNS) if (m.c1 <= c && c <= m.c2) visit(r, c);
     }
   }
 }
@@ -35,7 +36,7 @@ async function highlightView(model, sheet) {
   const base = await catalogBase(model, sheet);
   const cells = Object.create(null), records = [];
   const merges = sheet.merges ?? base.merges;
-  // Styling a missing date must not change the record fingerprint.
+  // Styling a missing cell must not change the record fingerprint.
   const maxCol = Math.max(base.maxCol, LAST_TARGET);
   const present = { text:'1', fill:'' };
   const inherited = Object.keys(base.rowStyles).length || Object.keys(base.columnStyles).length
@@ -52,12 +53,11 @@ async function highlightView(model, sheet) {
       : original?.emptyResult ? '' : original?.text ?? '';
     const date = c === 3 && (numeric || (!edit && original?.numericResult)) && nonstandardDate(model.styles, index, text);
     if (date) text = date.text;
-    if (c <= LAST_TARGET) {
+    if (TARGET_COLUMNS.includes(c)) {
       const fill = (patch?.format?.fill !== undefined ? patch.format.fill : model.styles.display(index).fill) || '';
       if (text || fill || original?.emptyResult) cells[address] = { ...date, text, fill:fill.toUpperCase() };
     } else if (text.trim()) {
-      // Only A:C need exact, untrimmed text outside the worker. Keep each
-      // D:H address for merge detection and hash the original record below.
+      // Keep D:E and G:H presence for record and merge detection.
       cells[address] = present;
     }
     const raw = edit?.value ?? original?.xlsxNumber ?? original?.raw ?? '';
@@ -72,7 +72,7 @@ async function highlightView(model, sheet) {
     for (let r = 5; r <= base.maxRow; r++) {
       // An entire styled column does not create records in empty rows.
       if (!inherited[r] && base.rowStyles[r] === undefined) continue;
-      for (let c = 1; c <= LAST_TARGET; c++) {
+      for (const c of TARGET_COLUMNS) {
         const index = base.rowStyles[r] ?? base.columnStyles[c];
         if (index === undefined) continue;
         const fill = model.styles.display(index).fill;
@@ -121,7 +121,7 @@ export async function writeHighlights(model, batches, limit) {
     const before = new Map(), after = new Map(), maxCol = { before:base.maxCol, after:base.maxCol };
     prepared.set(sheet, { before, after, maxCol });
     for (const {r, c} of changes) {
-      if (!Number.isInteger(r) || r < 5 || r > limit || r > base.maxRow || !Number.isInteger(c) || c < 1 || c > LAST_TARGET) {
+      if (!Number.isInteger(r) || r < 5 || r > limit || r > base.maxRow || !TARGET_COLUMNS.includes(c)) {
         throw Error('Vị trí tô màu không hợp lệ trên sheet ' + sheet.name + '.');
       }
       const address = ref(r, c);

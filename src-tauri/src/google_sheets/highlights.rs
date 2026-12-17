@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 
-const COLUMNS: [u32; 3] = [1, 2, 3];
+const COLUMNS: [u32; 4] = [1, 2, 3, 6];
 const READ_FIELDS: &str = "spreadsheetId,sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)),merges,\
     protectedRanges(range,warningOnly,unprotectedRanges),\
     data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle,numberFormat(type,pattern))))))";
@@ -168,8 +168,8 @@ fn compact_sheet(tab: &CatalogTab, grid: CatalogGrid) -> Result<HighlightSheet, 
             if present {
                 last = r;
             }
-            // Preserve the exact displayed serial, document number and date.
-            // D:H only establish whether a row has data, including H-only rows.
+            // Preserve the exact displayed values for the checked columns.
+            // D:E and G:H only establish whether a row has data.
             let (display, fill) = if COLUMNS.contains(&c) {
                 (text, fill_color(&cell["userEnteredFormat"]))
             } else if present {
@@ -221,7 +221,7 @@ fn write_requests(batches: &mut [HighlightBatch]) -> Result<Vec<Value>, String> 
         let mut regions: Vec<GSheetMerge> = Vec::new();
         for ch in &batch.changes {
             if !(FIRST_ROW..=MAX_ROWS).contains(&ch.r) || !COLUMNS.contains(&ch.c) {
-                return Err("Chỉ được tô nền cột A–C từ dòng 5 đến 100.000.".into());
+                return Err("Chỉ được tô nền cột A, B, C và F từ dòng 5 đến 100.000.".into());
             }
             if let Some(run) = regions.last_mut().filter(|run| run.c1 == ch.c) {
                 if run.r2 == ch.r {
@@ -303,7 +303,7 @@ mod tests {
                     {"formattedValue":"01/02/1974","userEnteredValue":{"formulaValue":"=A2"}},
                     {"userEnteredFormat":{"backgroundColor":{"green":1}}},
                     {"formattedValue":"private"},
-                    {"formattedValue":" 2a–5 "},
+                    {"formattedValue":" 2–5 ","userEnteredFormat":{"backgroundColorStyle":{"rgbColor":{"blue":1}}}},
                     {"formattedValue":"notes"},
                     {"formattedValue":"0"}
                 ]},
@@ -316,7 +316,7 @@ mod tests {
         Ok(map_sheets("book", &tabs(), &mut data, compact_sheet)?.remove(0))
     }
     #[test]
-    fn filtered_reads_preserve_a_to_c_and_only_send_presence_for_d_to_h() {
+    fn filtered_reads_preserve_a_b_c_f_and_only_send_presence_for_other_columns() {
         assert_eq!(
             read_filters(&tabs()).unwrap()["dataFilters"][0]["gridRange"],
             json!({"sheetId":8,"startRowIndex":4,"endRowIndex":100000,"startColumnIndex":0,"endColumnIndex":8})
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(data["protected"], false);
         assert_eq!(data["merges"][0], json!({"r1":5,"r2":6,"c1":4,"c2":5}));
         let cells = &data["cells"];
-        for key in ["E5", "F5", "G5", "H5", "H7"] {
+        for key in ["E5", "G5", "H5", "H7"] {
             assert_eq!(cells[key], json!({"text":"1","fill":""}));
         }
         assert_eq!(cells["A5"]["text"], " 004 ");
@@ -343,6 +343,7 @@ mod tests {
         assert_eq!(cells["B5"]["text"], " 03/UBND ");
         assert_eq!(cells["C5"], json!({"text":"01/02/1974","fill":""}));
         assert_eq!(cells["C6"]["text"], " 1973 ");
+        assert_eq!(cells["F5"], json!({"text":" 2–5 ","fill":"#0000FF"}));
         assert_eq!(cells["B5"]["fill"], "theme");
         assert_eq!(cells["B7"], json!({"text":"","fill":"#00FF00"}));
         assert!(cells["D5"].is_null());
@@ -425,6 +426,7 @@ mod tests {
             "/data/0/rowData/0/values/0/formattedValue",
             "/data/0/rowData/0/values/1/formattedValue",
             "/data/0/rowData/0/values/2/userEnteredValue/formulaValue",
+            "/data/0/rowData/0/values/5/formattedValue",
             "/data/0/rowData/0/values/7/formattedValue",
         ] {
             let mut data = example();
@@ -444,15 +446,20 @@ mod tests {
         assert!(tab.cells["A6"].locked);
         assert!(tab.cells["A7"].locked);
         assert!(!tab.cells["C6"].locked);
+        assert!(tab.cells["F5"].locked);
+        assert!(tab.cells["F7"].locked);
         assert!(!tab.cells["G5"].locked);
         assert!(!tab.cells["H7"].locked);
         assert!(!tab.cells.contains_key("B6"));
-        data["sheets"][0]["protectedRanges"] = json!([{"range":{"startColumnIndex":3}}]);
+        data["sheets"][0]["protectedRanges"] = json!([
+            {"range":{"startColumnIndex":3,"endColumnIndex":5}},
+            {"range":{"startColumnIndex":6}}
+        ]);
         let outside = read(data.clone()).unwrap();
         assert!(!outside.protected);
         assert!(outside.cells.values().all(|cell| !cell.locked));
         data["sheets"][0]["protectedRanges"] = json!([{"range":{"endColumnIndex":3}}]);
-        assert!(read(data.clone()).unwrap().protected);
+        assert!(!read(data.clone()).unwrap().protected);
         data["sheets"][0]["protectedRanges"] = json!([{"warningOnly":true,"range":{}}]);
         assert!(read(data).unwrap().protected);
     }
@@ -467,10 +474,10 @@ mod tests {
     fn repeat_cell_only_sets_red_fill_and_never_bridges_holes() {
         let ops = requests(json!([
             {"r":6,"c":3},{"r":5,"c":2},{"r":5,"c":3},{"r":6,"c":2},
-            {"r":8,"c":1},{"r":8,"c":3},{"r":100000,"c":1}
+            {"r":8,"c":1},{"r":8,"c":3},{"r":100000,"c":1},{"r":5,"c":6}
         ]))
         .unwrap();
-        assert_eq!(ops.len(), 4);
+        assert_eq!(ops.len(), 5);
         let mut actual = Vec::new();
         for op in ops {
             let rep = &op["repeatCell"];
@@ -491,12 +498,21 @@ mod tests {
         }
         assert_eq!(
             actual,
-            [(5, 2), (5, 3), (6, 2), (6, 3), (8, 1), (8, 3), (100000, 1)]
+            [
+                (5, 6),
+                (5, 2),
+                (5, 3),
+                (6, 2),
+                (6, 3),
+                (8, 1),
+                (8, 3),
+                (100000, 1)
+            ]
         );
     }
     #[test]
     fn reject_wrong_columns_duplicate_targets_extra_fields_and_oversized_batches() {
-        for c in [0, 4, 5, 6, 7, 8, 9, u32::MAX] {
+        for c in [0, 4, 5, 7, 8, 9, u32::MAX] {
             assert!(requests(json!([{"r":5,"c":1},{"r":5,"c":c}])).is_err());
         }
         for bad in [

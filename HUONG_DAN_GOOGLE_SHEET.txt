@@ -84,7 +84,13 @@ KIỂM TRA LỖI HỒ SƠ VÀ BÔI ĐỎ
    - C · Ngày tháng bắt buộc đúng dd/mm/yyyy và có thật trên lịch.
      Ví dụ 01/02/2024 hợp lệ, 1/2/2024 và 31/04/2024 có lỗi.
      Các ngày có thể khác năm.
-- Bấm tên tab để xem danh sách lỗi, bấm từng lỗi để đi đến ô tương ứng.
+   - F · Tờ số / Trang số nhận một số hoặc một khoảng, ví dụ 1-2, 3, 4-6.
+     Ô trống, chữ “Khuyết”, số tờ bị thiếu, trùng hoặc lùi đều được báo lỗi.
+     Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
+- Bấm tên tab rồi chọn một lỗi để đi đến ô tương ứng. Danh sách lỗi
+  nằm dưới bảng để bạn sửa ô, chuyển trang hoặc chọn tab có lỗi khác.
+  Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích.
+  Sau khi sửa, bấm Quét lỗi nếu muốn cập nhật danh sách.
   Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
 - Tích ô vuông bên cạnh từng lỗi hoặc dùng Chọn tất cả cho mọi tab và
   mọi trang đã quét. Mỗi lần quét mới sẽ bỏ toàn bộ lựa chọn trước đó.

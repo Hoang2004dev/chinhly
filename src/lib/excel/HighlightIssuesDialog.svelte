@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { tick } from 'svelte';
   import { MAX_WRITE } from '../catalog-batch.js';
   import './catalog-batch.css';
 
@@ -9,12 +9,15 @@
   export let onscan;
   export let onapply;
   export let onjump;
+  export let docked = false;
+  export let onexpand;
   export let onclose;
 
   const rules = {
     A: ['STT', 'Bắt đầu từ 1, mỗi hồ sơ tiếp theo tăng 1.'],
     B: ['Số, ký hiệu', 'Bắt buộc. Nhập số hoặc số/ký hiệu. Có thể nhảy số, không được lùi hay trùng dù khác ký hiệu.'],
-    C: ['Ngày tháng', 'Bắt buộc. Ngày phải có thật và đúng định dạng dd/mm/yyyy.']
+    C: ['Ngày tháng', 'Bắt buộc. Ngày phải có thật và đúng định dạng dd/mm/yyyy.'],
+    F: ['Tờ số / Trang số', 'Ghi một tờ (3) hoặc một khoảng (4-6). Không để trống, nhảy số hay trùng tờ.']
   };
   const blocked = {red: 'Đã có nền đỏ', locked: 'Bị khóa', merged: 'Ô gộp', missing: 'Ngoài bảng'};
   const labels = {
@@ -29,6 +32,7 @@
   let phase = '', stopping = false, progress = {}, message = '', error = '';
   let filter = 'all', expanded = null, offset = 0;
   let selection = new Map(), onlyBlank = false;
+  let reviewList, followed = null, jumping = false, jumpError = '';
 
   function group(status) {
     if (['ready', 'applied', 'review', 'unselected'].includes(status)) return 'issues';
@@ -38,7 +42,7 @@
   }
 
   function totals(rows) {
-    const counts = {A: 0, B: 0, C: 0};
+    const counts = Object.fromEntries(Object.keys(rules).map(key => [key, 0]));
     let count = 0, blanks = 0;
     for (const row of rows) {
       for (const issue of row.issues || []) {
@@ -106,13 +110,40 @@
   ];
   $: visible = filter === 'all' ? rows : rows.filter(row => group(row.status) === filter);
 
-  onMount(() => dialog.showModal());
+  $: issueRows = rows.filter(row => row.issues?.length);
+  $: reviewRow = issueRows.find(row => row.id === expanded);
+  $: if (dialog) {
+    if (docked && dialog.open) dialog.close();
+    else if (!docked && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest'});
+    }
+  }
 
-  function jump(row, issue) {
-    onjump({
-      sheetId: row.id, sheetName: row.name, r: issue.r, c: issue.c,
-      address: issue.address, message: issue.reason
-    });
+  async function jump(row, issue) {
+    if (jumping) return;
+    jumping = true;
+    jumpError = '';
+    try {
+      const moved = await onjump({
+        sheetId: row.id, sheetName: row.name, r: issue.r, c: issue.c,
+        address: issue.address, message: issue.reason
+      });
+      if (moved === false) return;
+      followed = issue;
+      await tick();
+      reviewList?.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest'});
+    } catch (err) {
+      jumpError = err?.message || String(err);
+    } finally {
+      jumping = false;
+    }
+  }
+
+  function reviewPage(row, start) {
+    expanded = row.id;
+    offset = start;
+    jump(row, row.issues[start]);
   }
 
   function invalidate() {
@@ -120,7 +151,8 @@
     selection = new Map();
     onlyBlank = false;
     completed = false;
-    message = error = '';
+    followed = null;
+    message = error = jumpError = '';
   }
 
   async function run(operation) {
@@ -129,7 +161,8 @@
     stopping = false;
     progress = {};
     expanded = null;
-    message = error = '';
+    followed = null;
+    message = error = jumpError = '';
     const options = {
       onProgress: value => { progress = value; },
       isCancelled: () => stopping
@@ -168,6 +201,41 @@
     onclose();
   }
 </script>
+
+{#if docked && reviewRow}
+  <aside class="review" aria-label="Kết quả kiểm tra lỗi hồ sơ">
+    <div class="review-tools">
+      <strong>Kiểm tra lỗi</strong>
+      <select aria-label="Tab có lỗi" value={expanded} disabled={jumping}
+        on:change={e => reviewPage(issueRows[e.currentTarget.selectedIndex], 0)}>
+        {#each issueRows as row (row.id)}
+          <option value={row.id}>{row.name} · {fmt(row.issues.length)} lỗi</option>
+        {/each}
+      </select>
+      {#if reviewRow.issues.length > pageSize}
+        <button type="button" aria-label="Trang lỗi trước" disabled={jumping || !offset}
+          on:click={() => reviewPage(reviewRow, offset - pageSize)}>‹</button>
+        <span>{fmt(offset + 1)}–{fmt(Math.min(offset + pageSize, reviewRow.issues.length))}</span>
+        <button type="button" aria-label="Trang lỗi sau" disabled={jumping || offset + pageSize >= reviewRow.issues.length}
+          on:click={() => reviewPage(reviewRow, offset + pageSize)}>›</button>
+      {/if}
+      <button type="button" disabled={jumping} on:click={onexpand}>Mở rộng</button>
+      <button type="button" aria-label="Đóng kết quả kiểm tra" disabled={jumping} on:click={close}>×</button>
+    </div>
+    {#if jumpError}<div class="jump-error" role="alert">{jumpError}</div>{/if}
+    <div class="review-list" bind:this={reviewList}>
+      {#each reviewRow.issues.slice(offset, offset + pageSize) as issue}
+        <button type="button" aria-current={followed === issue ? 'true' : undefined}
+          title={'Đi tới ' + reviewRow.name + ' · ' + issue.address}
+          on:click={() => jump(reviewRow, issue)}>
+          <b>{issue.address}</b>
+          <span title={issue.sample}>{issue.sample}</span>
+          <span>{issue.reason}</span>
+        </button>
+      {/each}
+    </div>
+  </aside>
+{/if}
 
 <dialog class="catalog-batch" bind:this={dialog} aria-label="Kiểm tra lỗi hồ sơ" on:cancel|preventDefault={close}>
   <header>
@@ -208,6 +276,7 @@
     </div>
   {:else}
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+    {#if jumpError}<p class="notice error" role="alert">{jumpError}</p>{/if}
     {#if message}<p class="notice" role="status">{message}</p>{/if}
     {#if report}
       <div class="summary" role="status">
@@ -278,7 +347,8 @@
                       <input type="checkbox" aria-label={'Chọn ' + issue.address} {checked}
                         disabled={completed || !active || !!issue.blocked || (onlyBlank && !issue.blank)}
                         on:change={e => toggleIssue(row.id, issue.address, e.currentTarget.checked)} />
-                      <button type="button" title={'Đi tới ' + row.name + ' · ' + issue.address} on:click={() => jump(row, issue)}>
+                      <button type="button" aria-current={followed === issue ? 'true' : undefined}
+                        title={'Đi tới ' + row.name + ' · ' + issue.address} on:click={() => jump(row, issue)}>
                         <b>{issue.address}</b>
                         <span class="sample" title={value}>{value.trim() ? value : '(trống)'}</span>
                         <span>{issue.reason}</span>
@@ -302,7 +372,7 @@
   {/if}
 
   <footer>
-    {#if detected.count && !busy}<p>Bấm tên tab để xem lỗi. Bấm vào một lỗi để đóng hộp thoại và đi tới ô đó.</p>{/if}
+    {#if detected.count && !busy}<p>Bấm tên tab để xem lỗi. Chọn một lỗi để đi tới ô và giữ danh sách lỗi bên dưới bảng.</p>{/if}
     {#if !completed && cellCount}
       <p>Chọn tất cả áp dụng cho mọi tab và mọi trang đã quét. Chỉ các ô đã chọn mới đổi màu nền.</p>
       {#if overLimit}<p class="warn">Mỗi tab Google Sheets chỉ được chọn tối đa {fmt(MAX_WRITE)} ô một lượt.</p>{/if}
@@ -326,6 +396,32 @@
 </dialog>
 
 <style>
+  .review {
+    display: flex; flex-direction: column; flex: none; max-height: min(32%, 230px);
+    border-top: 2px solid #76a6c6; background: white; font-size: 12px;
+  }
+  .review-tools { display: flex; align-items: center; gap: 5px; padding: 5px 7px; background: #edf5fb; }
+  .review-tools strong { color: #183e59; white-space: nowrap; }
+  .review-tools select { flex: 1; min-width: 0; width: auto; }
+  .review-tools button { padding: 3px 7px; }
+  .review-list { overflow: auto; overscroll-behavior: contain; }
+  .review-list button {
+    display: grid; grid-template-columns: 54px minmax(48px, 21%) 1fr; gap: 6px;
+    width: 100%; border: 0; border-radius: 0; border-top: 1px solid #e6edf2;
+    padding: 6px 8px; white-space: normal; overflow-wrap: anywhere; text-align: left;
+  }
+  .review-list button:focus-visible { outline-offset: -2px; }
+  .review-list b { color: #165e88; }
+  .review-list span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .review-list button[aria-current], .details button[aria-current] {
+    background: #dcedfb; box-shadow: inset 3px 0 #246896;
+  }
+  .jump-error { color: #a12626; padding: 4px 8px; overflow: auto; }
+  @container (max-width: 450px) {
+    .review-tools strong { display: none; }
+    .review-tools { gap: 3px; padding: 4px; }
+    .review-tools button { padding-inline: 5px; }
+  }
   select { width: min(308px, 64vw); text-overflow: ellipsis; }
   .rules label:first-child { flex-wrap: wrap; }
   .rules label + label { cursor: pointer; margin-top: 5px; }

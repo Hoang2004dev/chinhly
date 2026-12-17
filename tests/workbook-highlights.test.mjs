@@ -55,7 +55,7 @@ test('local highlights preserve untrimmed A:C, Excel dates, padding, blank cache
   assert.ok(model.sheets.every(s => !s.base));
   assert.match(view.signature, /^[a-f\d]{64}$/);
   assert.equal(view.maxCol, 8);
-  assert.equal(other.maxCol, 3);
+  assert.equal(other.maxCol, 6);
   assert.equal(view.cells.B4, undefined);
   assert.deepEqual(view.cells.C5, {text:'01/01/2023', fill:''});
   assert.deepEqual(view.cells.A6, {text:'', fill:'#FFFF00'});
@@ -76,10 +76,12 @@ test('local highlights preserve untrimmed A:C, Excel dates, padding, blank cache
   assert.ok(model.sheets[0].base && !model.sheets[1].base);
 });
 
-test('only D:H presence is sent to the UI, but replacement records invalidate a preview', async () => {
+test('F retains its displayed text while D:E and G:H only indicate record presence', async () => {
   const model = await workbook(), [tab] = model.info().sheets;
   const [before] = await model.readHighlights([tab]);
-  for (const addr of ['D6','F5','F6','G5','H7']) assert.deepEqual(before.cells[addr], {text:'1',fill:''});
+  for (const addr of ['D6','G5','H7']) assert.deepEqual(before.cells[addr], {text:'1',fill:''});
+  assert.equal(before.cells.F5.text, '0007');
+  assert.equal(before.cells.F6.text, '0');
   for (const addr of ['D5','E5','E6']) assert.equal(before.cells[addr], undefined);
   assert.doesNotMatch(JSON.stringify(before.cells), /Giữ nguyên|Hồ sơ gốc|Kèm theo/);
   const task = createHighlightTask(new LocalWorkbookProvider(model), 'temporary', tab.id);
@@ -90,6 +92,30 @@ test('only D:H presence is sent to the UI, but replacement records invalidate a 
   assert.notEqual(updated.signature, before.signature);
   const result = await task.apply(preview);
   assert.deepEqual(result.rows.map(row => row.status), ['changed']);
+});
+
+test('folio gaps and blanks are highlighted in F only and preserve attachments in H on export', async () => {
+  const data = [
+    '<row r="5"><c r="D5" t="str"><v>Hồ sơ 1</v></c><c r="F5" t="str"><v>1-2</v></c></row>',
+    '<row r="6"><c r="D6" t="str"><v>Hồ sơ 2</v></c><c r="F6" t="str"><v>4-6</v></c></row>',
+    '<row r="7"><c r="H7" s="13" t="str"><v>1, 2</v></c></row>'
+  ].join('');
+  const model = await workbook(shortSheet, sheetXml(data));
+  const [tab] = model.info().sheets;
+  const task = createHighlightTask(new LocalWorkbookProvider(model), 'folio', tab.id);
+  const preview = await task.scan({scope:'current', columns:['F']});
+  assert.deepEqual(preview.rows[0].issues.map(i => i.address), ['F6','F7']);
+  const result = await task.apply(preview);
+  assert.equal(result.rows[0].status, 'applied');
+  const reopened = new WorkbookModel();
+  await reopened.open(await model.exportBytes());
+  const [view] = await reopened.readHighlights([tab]);
+  assert.deepEqual(view.cells.F5, {text:'1-2',fill:''});
+  assert.deepEqual(view.cells.F6, {text:'4-6',fill:red});
+  assert.deepEqual(view.cells.F7, {text:'',fill:red});
+  const {cells} = await reopened.sheet(tab.id);
+  assert.equal(cells.H7.text, '1, 2');
+  assert.equal(cells.H7.style.fill, '#FFFF00');
 });
 
 test('column C distinguishes native date styles, cached dates and literal text without changing the grid', async () => {
@@ -267,15 +293,16 @@ test('the A:C highlight task keeps STT backups valid in memory and after reopeni
 });
 
 test('highlight batches reject invalid coordinates, merges, locked ranges and unsafe sheets before any mutation', async () => {
-  const locked = '<row r="5"><c r="A5"><f t="array" ref="A5:B6">1</f><v>1</v></c><c r="C5" cm="1"/></row>';
-  const model = await workbook(sheetXml(locked, '<mergeCells count="1"><mergeCell ref="B7:D7"/></mergeCells>'));
+  const locked = '<row r="5"><c r="A5"><f t="array" ref="A5:B6">1</f><v>1</v></c><c r="C5" cm="1"/><c r="F5" cm="1"/></row>';
+  const model = await workbook(sheetXml(locked, '<mergeCells count="1"><mergeCell ref="B7:F7"/></mergeCells>'));
   const tabs = model.info().sheets;
   const [first, other] = await model.readHighlights(tabs);
   assert.equal(other.cells.B6.locked, true);
   assert.equal(other.cells.C5.locked, true);
+  assert.equal(other.cells.F5.locked, true);
   const firstBatch = {id:first.id,changes:[{r:5,c:2}]};
   for (const [r,c] of [[5,1],[5,2],[5,3],[6,2],[7,2],[7,3],[4,1],[100001,2],[5.25,3],[7,1.5],
-    [5,0],[5,4],[5,5],[5,6],[5,7],[5,8],[5,9]]) {
+    [5,0],[5,4],[5,5],[5,6],[7,6],[5,7],[5,8],[5,9]]) {
     await assert.rejects(model.writeHighlights([firstBatch, {id:other.id,changes:[{r,c}]}]));
   }
   await assert.rejects(model.writeHighlights([firstBatch, firstBatch]));

@@ -6,7 +6,7 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
-  let ToolDialog=null, catalogTask=null;
+  let ToolDialog=null, catalogTask=null, catalogDocked=false;
   let overlayEditing=false;
   export function setOverlayEditing(v){overlayEditing=!!v;}
   import { countSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
@@ -95,8 +95,8 @@
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
-  let pendingOverlayRow;
-  $: pendingOverlayRow=overlayRow;
+  let pendingRevealRow;
+  $: pendingRevealRow=overlayRow;
   $: configureHeights(model,nr,scale,info.liveSync);
   $: mergeTable=mergeIndex(model?.merges);
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
@@ -180,16 +180,16 @@
         return;
       }
     }
-    if(!pendingOverlayRow || frozen || editMode || port.clientHeight<=TOP) return;
+    if(!pendingRevealRow || frozen || editMode || port.clientHeight<=TOP) return;
     const previous=port.scrollTop;
-    const next=scrollTopForRow(ys,pendingOverlayRow,previous,port.clientHeight-TOP);
+    const next=scrollTopForRow(ys,pendingRevealRow,previous,port.clientHeight-TOP);
     if(Math.abs(next-previous)>0.5) {
       port.scrollTop=next;
       sy=port.scrollTop;
       // A newly visible wrapped row may be measured on the next render.
       if(sy!==previous) return;
     }
-    pendingOverlayRow=0;
+    pendingRevealRow=0;
   });
 
   function editRect(p,mt,xx,yy){
@@ -246,7 +246,7 @@
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
     selectionMode=v.selectionMode||'cells';
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
-    if(switchingSheet)pendingOverlayRow=overlayRow;
+    if(switchingSheet)pendingRevealRow=overlayRow;
   }
   export async function load(bytes,name) {
     return loadProvider(assertSheetProvider(providerFactory()),name,bytes);
@@ -260,6 +260,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
+      clearCatalogTool();
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
@@ -321,6 +322,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Google Sheet không có tab hiển thị.');
       const first=await candidate.sheet(id);
+      clearCatalogTool();
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=data.name||'Google Sheet';syncState=candidate.getSyncState();state({});
       await setSheet(id,first,false);old?.close();hits=[];
       if(first.truncated)status='Đã mở '+fileName+' (giới hạn hiển thị 100.000 hàng × 512 cột).';
@@ -418,10 +420,24 @@
     const p=position(String(location?.cell||'')),id=location?.sheetId;
     if(!book||!p||!info.sheets.some(s=>s.id===id))throw Error('Sheet hoặc địa chỉ của mốc không còn trong workbook.');
     if(frozen)throw Error('Đang lưu Excel. Thử lại sau khi lưu.');
-    await syncDraft();await serial(async()=>{
-      if(id!==sheetId){remember();await setSheet(id);}
+    const request=++navigationId,source=book;
+    const current=()=>request===navigationId&&source===book&&!editMode;
+    await syncDraft();
+    return serial(async()=>{
+      if(!current())return false;
+      if(id!==sheetId){
+        const next=await source.sheet(id);
+        if(!current())return false;
+        remember();await setSheet(id,next);
+      }
       if(p.r>model.maxRow||p.c>model.maxCol)throw Error('Địa chỉ mốc nằm ngoài phạm vi sheet.');
-      select(canonical(p.r,p.c));await tick();reveal(cell);focusGrid();
+      select(canonical(p.r,p.c));
+      // Follow the destination through any height changes from newly visible wrapped cells.
+      revealColumn(cell.c);
+      sx=port.scrollLeft;
+      pendingRevealRow=cell.r;
+      await tick();focusGrid();
+      return true;
     });
   }
   export function focusGrid(){port?.focus({preventScroll:true});}
@@ -1132,6 +1148,10 @@
     if(book!==source||working||frozen)return;
     if(pending||editMode||overlayEditing)throw Error('Hãy hoàn tất ô đang sửa trước khi xử lý hồ sơ.');
     working=true;frozen=true;axisMenu=null;hoverNote=null;
+    if(kind==='highlights'&&catalogDocked){
+      catalogDocked=false;
+      return;
+    }
     try{
       const docKey=(info.liveSync?'google:':'excel:')+key;
       const [{default:Dialog},tool]=kind==='highlights'
@@ -1139,8 +1159,9 @@
         : await Promise.all([import('./excel/SerialNumberDialog.svelte'),import('./serial-numbers.js')]);
       if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
       catalogTask=kind==='highlights'
-        ? tool.createHighlightTask(source,docKey,sheetId)
+        ? tool.createHighlightTask(source,docKey,()=>sheetId)
         : tool.createSerialTask(source,docKey);
+      catalogDocked=false;
       ToolDialog=Dialog;
     }catch(e){working=false;frozen=false;throw e;}
   }
@@ -1166,19 +1187,26 @@
       }
     });
   }
+  function clearCatalogTool(){
+    ToolDialog=null;catalogTask=null;catalogDocked=false;
+  }
   function closeCatalogTool(){
-    ToolDialog=null;catalogTask=null;working=false;frozen=false;
+    if(!catalogDocked){working=false;frozen=false;}
+    clearCatalogTool();
     tick().then(focusGrid);
   }
   async function jumpToAuditIssue(target){
-    if(!book||!target)return;
-    closeCatalogTool();
-    onshowexcel();
-    await tick();
+    if(!book||!target||catalogDocked&&(working||frozen||overlayEditing))return false;
     if(!info.sheets.some(t=>t.id===target.sheetId&&t.name===target.sheetName))
       throw Error('Tab đã đổi tên hoặc không còn trong danh sách. Hãy tải lại bảng.');
-    await goToLocation({sheetId:target.sheetId,cell:target.address});
+    if(!catalogDocked){
+      catalogDocked=true;working=false;frozen=false;
+      onshowexcel();
+      await tick();
+    }
+    if(!await goToLocation({sheetId:target.sheetId,cell:target.address}))return false;
     status=target.sheetName+' · '+target.address+' · '+target.message;
+    return true;
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -1324,6 +1352,14 @@
       {/if}
     </div>
   </div>
+  {#if ToolDialog && catalogTask}
+    <svelte:component this={ToolDialog}
+      {fileName} liveSync={!!info.liveSync}
+      {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
+        : {activeSheetName:model?.name||'',onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog})}
+      onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
+    />
+  {/if}
   <div class="tabline">
     <button title={doneSheetCount>0?'Tìm tab · Đã xong '+doneSheetCount+'/'+info.sheets.length+' (tab đen)':'Tìm tab'} class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{doneSheetCount>0?doneSheetCount+'/'+info.sheets.length+' xong':info.sheets.length+' sheet'}</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
@@ -1371,15 +1407,6 @@
   onjump={item=>fire(jumpToComment(item))}
   oneditcell={item=>fire(openNoteEditor(item.r,item.c))}
 />
-
-{#if ToolDialog && catalogTask}
-<svelte:component this={ToolDialog}
-  {fileName} liveSync={!!info.liveSync}
-  {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
-    : {activeSheetName:model?.name||'',onjump:target=>fire(jumpToAuditIssue(target))})}
-  onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
-/>
-{/if}
 
 {#if hoverNote}
   <div class="note-preview" role="tooltip" style:left={hoverNote.x+'px'} style:top={hoverNote.y+'px'}>

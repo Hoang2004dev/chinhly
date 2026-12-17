@@ -1,14 +1,14 @@
 import { createCatalogTask, fingerprint, outcome, tabRef } from './catalog-batch.js';
 
 const FIRST = 5;
-const COLUMNS = ['A','B','C'];
+const COLUMNS = ['A','B','C','F'];
 const RED = '#EA3323';
 const display = cell => String(cell?.text ?? '');
 const normalizedDigits = digits => digits.replace(/^0+(?=\d)/, '');
 
 function settings({scope = 'all', columns = COLUMNS} = {}) {
   if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
-  if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B và C.');
+  if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B, C và F.');
   if (scope !== 'current' && scope !== 'all') throw Error('Phạm vi quét không hợp lệ.');
   return {scope, columns:[...new Set(columns)]};
 }
@@ -77,7 +77,36 @@ function checkDates(rows, flag) {
   }
 }
 
-const checks = {A:checkSerial, B:checkSymbols, C:checkDates};
+function checkFolios(rows, flag) {
+  let previous = null;
+  for (const row of rows) {
+    const text = row.F.trim();
+    const match = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(text);
+    if (!match) {
+      flag(row, 'F', text ? 'Cần ghi một số tờ hoặc một khoảng, ví dụ 1 hoặc 1-2.' : 'Thiếu số tờ.');
+      previous = null;
+      continue;
+    }
+    const start = BigInt(match[1]), end = BigInt(match[2] ?? match[1]);
+    if (start < 1n || end < start) {
+      flag(row, 'F', 'Số tờ phải lớn hơn 0 và số cuối không được nhỏ hơn số đầu.');
+      previous = null;
+      continue;
+    }
+    if (previous && start !== previous.end + 1n) {
+      const expected = previous.end + 1n;
+      if (start < expected) {
+        flag(row, 'F', `Số tờ trùng hoặc lùi so với F${previous.r}. Cần bắt đầu từ tờ ${expected}.`);
+      } else {
+        const missing = start === expected + 1n ? expected : `${expected}-${start - 1n}`;
+        flag(row, 'F', `Khuyết tờ ${missing} sau F${previous.r}.`);
+      }
+    }
+    previous = {end, r:row.r};
+  }
+}
+
+const checks = {A:checkSerial, B:checkSymbols, C:checkDates, F:checkFolios};
 
 // Verify all reported backgrounds, including the ones that must stay unchanged.
 function highlightHash(sheet, issues, paint) {
@@ -137,7 +166,7 @@ export async function planHighlights(sheet, options = {}) {
     const A = display(cells['A'+r]);
     if (!/^\d+$/.test(A.trim()) && !['B','C','D','E','F','H'].some(col =>
         !(merged[r] & (1 << (col.charCodeAt(0)-65))) && display(cells[col+r]).trim())) continue;
-    rows.push({r,A,B:display(cells['B'+r]),C:display(cells['C'+r]),wrongDateFormat:cells['C'+r]?.wrongDateFormat});
+    rows.push({r,A,B:display(cells['B'+r]),C:display(cells['C'+r]),F:display(cells['F'+r]),wrongDateFormat:cells['C'+r]?.wrongDateFormat});
   }
   if (!rows.length) return outcome(sheet,'empty','Không có dòng hồ sơ từ dòng 5.');
 
@@ -176,7 +205,8 @@ export async function planHighlights(sheet, options = {}) {
 
 export function createHighlightTask(book, key, activeSheetId) {
   return createCatalogTask(book,key,{
-    label:'kiểm tra lỗi hồ sơ', activeSheetId, settings, plan:planHighlights, select:selectHighlights,
+    label:'kiểm tra lỗi hồ sơ', settings, plan:planHighlights, select:selectHighlights,
+    get activeSheetId() { return typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId; },
     read:(source,tabs) => source.readHighlights(tabs),
     write:(source,batches) => source.writeHighlights(batches),
     serialize:({r,c}) => ({r,c})

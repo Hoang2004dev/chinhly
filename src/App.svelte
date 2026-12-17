@@ -700,7 +700,8 @@
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Nhấp tên tab để chuyển sheet. Nhấp đúp để đổi màu tab thành đen. Nhấp phải để mở các thao tác khác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
   <p>Vào Công cụ hồ sơ → Đánh lại STT hàng loạt để xem trước các ô cột A cần sửa, từ A5 trên từng tab có tên bắt đầu bằng số. Nhấp vào tên tab để xem từng ô. Nút Khôi phục STT mở bản sao lưu gần nhất trên máy.</p>
-  <p>Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ. Chọn cột A (STT), B (số, ký hiệu) hoặc C (ngày tháng) rồi bấm Quét lỗi. Tích từng lỗi, Chọn tất cả hoặc Chỉ tô ô trống. Bấm Bôi đỏ để đổi màu nền các ô đã chọn.</p>
+  <p>Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ. Chọn cột A (STT), B (số, ký hiệu), C (ngày tháng) hoặc F (tờ số / trang số) rồi bấm Quét lỗi. Tích từng lỗi, Chọn tất cả hoặc Chỉ tô ô trống. Bấm Bôi đỏ để đổi màu nền các ô đã chọn.</p>
+  <p>Chọn một lỗi để đi tới ô và giữ danh sách bên dưới bảng. Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích. Bấm Quét lỗi để cập nhật danh sách sau khi sửa.</p>
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc trong Tùy chọn) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
   <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Tăng/giảm “Từ hàng” chữ nổi: {readable(keymap.overlayRowDec)} / {readable(keymap.overlayRowInc)}. Đổi tổ hợp trong “Phím tắt”.</p>
   <p>Khi ghi đè, ứng dụng kiểm tra tệp nguồn và tạo bản sao lưu.</p>

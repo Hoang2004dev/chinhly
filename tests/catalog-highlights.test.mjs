@@ -13,6 +13,7 @@ function example(index = 0, count = 3) {
     cells['B'+r] = cell(i+1+'/QĐ');
     cells['C'+r] = cell('01/05/2024');
     cells['D'+r] = cell('Hồ sơ');
+    cells['F'+r] = cell(i+1);
   }
   return {id:String(index),name:'1-'+(index+1),maxCol:8,cells,merges:[],signature:'data-'+index};
 }
@@ -72,16 +73,32 @@ test('C enforces actual dd/mm/yyyy including leading zeroes and leap days withou
   assert.deepEqual(addresses(await planHighlights(sheet)),['C5']);
 });
 
-test('only A B and C can trigger a finding, selected columns stay independent', async () => {
+test('A, B, C and F can be checked independently, H is excluded', async () => {
   const sheet=example();
-  Object.assign(sheet.cells,{F5:cell('1-5'),F6:cell('2-3'),H5:cell(''),C7:cell('01/12/2019')});
+  Object.assign(sheet.cells,{H5:cell('Khuyết'),H6:cell('1, 2'),C7:cell('01/12/2019')});
   assert.equal((await planHighlights(sheet)).status,'correct');
-  Object.assign(sheet.cells,{A5:cell(0),B6:cell(''),C7:cell('')});
+  Object.assign(sheet.cells,{A5:cell(0),B6:cell(''),C7:cell(''),F5:cell('1-2')});
+  assert.deepEqual(addresses(await planHighlights(sheet)),['A5','B6','F6','C7']);
   for (const [columns,expected] of [
     [['A'],['A5']], [['B'],['B6']], [['C'],['C7']], [['C','A'],['A5','C7']],
+    [['F'],['F6']], [['F','B'],['B6','F6']],
     [['B','B','A','C'],['A5','B6','C7']]
   ]) assert.deepEqual(addresses(await planHighlights(sheet,{columns})),expected);
-  for (const columns of [[],['A','F'],['D'],['H']]) await assert.rejects(planHighlights(sheet,{columns}));
+  for (const columns of [[],['A','H'],['D'],['H']]) await assert.rejects(planHighlights(sheet,{columns}));
+});
+
+test('F accepts consecutive single folios and ranges, and identifies missing or overlapping folios', async () => {
+  assert.deepEqual(addresses(await columnPlan('F',['1-2',3,'4 – 6','7'])),[]);
+  for (const [values, expected] of [
+    [['1-2','4-6'],['F6']], [['1-3','2-4'],['F6']],
+    [['1-3','3-4'],['F6']], [['1','', '3'],['F6']],
+    [['Khuyết','4'],['F5']], [['3-1','4'],['F5']],
+    [['1','1'],['F6']], [['1','3'],['F6']]
+  ]) assert.deepEqual(addresses(await columnPlan('F',values)),expected,String(values));
+  const {issues} = await columnPlan('F',['1-2','4-6','6-7','10']);
+  assert.match(issues[0].reason,/Khuyết tờ 3 sau F5/);
+  assert.match(issues[1].reason,/trùng.*F6/);
+  assert.match(issues[2].reason,/Khuyết tờ 8-9 sau F7/);
 });
 
 test('skips blank separators, headings, non-numeric tabs, hidden tails and unbounded sheets', async () => {
@@ -89,7 +106,7 @@ test('skips blank separators, headings, non-numeric tabs, hidden tails and unbou
   Object.assign(sheet.cells,{A3:cell(99),B6:cell('  '),A7:cell(2),B7:cell('3'),C7:cell('01/01/2024'),
     H8:cell('1'),D9:cell('Người ký'),A12:cell(5)});
   sheet.merges=[{r1:9,r2:9,c1:4,c2:8}];
-  assert.deepEqual(addresses(await planHighlights(sheet)),['A8','B8','C8']);
+  assert.deepEqual(addresses(await planHighlights(sheet)),['F7','A8','B8','C8','F8']);
   assert.equal((await planHighlights({...sheet,name:'DANH MỤC'})).status,'skipped');
   assert.equal((await planHighlights({...sheet,truncated:true})).status,'skipped');
   assert.equal((await planHighlights({...sheet,cells:{A5:cell(1)}})).status,'empty');
@@ -115,6 +132,7 @@ function mock(count = 4) {
     sheet.cells.B5 = cell('');
     sheet.cells.C6 = cell('2025');
     sheet.cells.A7 = cell('4');
+    sheet.cells.F5 = cell('1-2');
     sheet.cells.F6 = cell('3-5');
     sheet.cells.F7 = cell('6');
   }
@@ -136,7 +154,7 @@ function mock(count = 4) {
         for (const change of changes) {
           assert.deepEqual(Object.keys(change).sort(),['c','r']);
           const address=String.fromCharCode(64+change.c)+change.r;
-          assert.ok(['B5','C6','A7'].includes(address));
+          assert.ok(['B5','C6','A7','F6'].includes(address));
           cells[address].fill=red;
         }
       }
@@ -149,15 +167,29 @@ function mock(count = 4) {
   return {task,sheets,tabs,api,book,writes,reads};
 }
 
+test('Google Sheets highlights only column F for folio errors and verifies the result', async () => {
+  const {task,sheets,writes} = mock(1);
+  const {cells} = sheets[0];
+  cells.F6 = cell('4-5');
+  cells.H6 = cell('1, 2','#00FF00');
+  const preview = await task.scan({columns:['F']});
+  assert.deepEqual(addresses(preview.rows[0]),['F6']);
+  const result = await task.apply(preview);
+  assert.equal(result.rows[0].status,'applied');
+  assert.deepEqual(writes,[[{id:'0',changes:[{r:6,c:6}]}]]);
+  assert.deepEqual(cells.F6,cell('4-5',red));
+  assert.deepEqual(cells.H6,cell('1, 2','#00FF00'));
+});
+
 test('a large Google tab limits selected writes instead of hiding individual issues', async () => {
   const {task,sheets,writes} = mock(1);
   const cells = {};
-  for (let r = 5; r <= 16671; r++) cells['D'+r] = cell('Hồ sơ');
+  for (let r = 5; r <= 12505; r++) cells['D'+r] = cell('Hồ sơ');
   cells.B5 = cell('');
   sheets[0].cells = cells;
   const preview = await task.scan();
   assert.equal(preview.rows[0].status, 'ready');
-  assert.equal(preview.rows[0].issues.length, 50001);
+  assert.equal(preview.rows[0].issues.length, 50004);
   await assert.rejects(task.apply(preview), /50.000/);
   assert.equal(writes.length, 0);
   const selection = new Map([['0',new Set(['B5'])]]);
@@ -239,6 +271,18 @@ test('current-tab scope and individual rules only apply to the reviewed selectio
   assert.deepEqual(writes,[[{id:'0',changes:[{r:6,c:3}]}]]);
   assert.ok(reads.every(t=>t.length===1 && t[0].id==='0'));
   await assert.rejects(task.scan({columns:[]}), /ít nhất/);
+});
+
+test('following a result keeps the original preview for apply, but a new current-tab scan follows the active sheet', async () => {
+  const {book,writes} = mock(2);
+  let active = '0';
+  const task = createHighlightTask(book,'google:test',()=>active);
+  const preview = await task.scan({scope:'current',columns:['C']});
+  active = '1';
+  await task.apply(preview);
+  assert.deepEqual(writes,[[{id:'0',changes:[{r:6,c:3}]}]]);
+  const next = await task.scan({scope:'current',columns:['C']});
+  assert.deepEqual(next.rows.map(row=>row.id),['1']);
 });
 
 test('incomplete readback stops the next group, no resend after a lost response', async () => {
