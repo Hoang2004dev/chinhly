@@ -19,6 +19,7 @@
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
   export let pdfDark=false, ontoggledark=()=>{};
+  export let pdfFast=true;
   export let pdfPagePosition=null, onpositionchange=()=>true, onpagedirection=()=>{};
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
@@ -84,15 +85,17 @@
   let rotation=0, zoom='fit', loading=false, installing=false, issue='', pageInput='', pageTyping=false;
   let serial=0, sizeFrame=0, direction=1, lastTop=0, lastPlan='', lastPlanInput=null;
   let dpr=window.devicePixelRatio||1;
-  const speed=turboSettings(navigator.deviceMemory);
-  const adjacentPages={...speed,ahead:1,behind:1};
+  const deviceMemory=navigator.deviceMemory;
+  $: baseSpeed=turboSettings(deviceMemory,pdfFast);
+  $: activeSpeed=continuousPdf?{...baseSpeed,ahead:baseSpeed.continuousAhead,behind:baseSpeed.continuousBehind}:baseSpeed;
   let renderedSinceCleanup=0;
-  const cache=new RenderCache(renderPage,{limit:speed.cacheBytes,workers:speed.workers,maxEntries:speed.maxPages,dispose:releasePdfCanvas,onIdle:async()=>{
+  const cache=new RenderCache(renderPage,{limit:96*1024*1024,workers:2,maxEntries:12,dispose:releasePdfCanvas,onIdle:async()=>{
     const doc=pdf;
-    if(!doc||(paneActive&&renderedSinceCleanup<24))return;
+    if(!doc||(paneActive&&renderedSinceCleanup<(baseSpeed?.idleCleanupPages||24)))return;
     renderedSinceCleanup=0;
     await doc.cleanup();
   }});
+  $: cache.configure({limit:baseSpeed.cacheBytes,workers:baseSpeed.workers,maxEntries:baseSpeed.maxPages});
   const pendingSizes=new Map();
   $: layout=layoutPages(pdf?.numPages||0, measured, first, viewWidth||600, zoom, rotation);
   $: pageProbe=overlayOn?12:Math.min(24,viewHeight/3);
@@ -109,7 +112,7 @@
   $: [firstVisible,lastVisible]=visiblePageRange(layout.pages,top,top+viewHeight);
   $: visible=layout.pages.slice(firstVisible,lastVisible+1);
   function pageNumberAt(pages,y,probe){return pages.length?pageAt(pages,y+probe)+1:0;}
-  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,continuousPdf?adjacentPages:speed,installing);
+  $: if(paneActive)planPages(pdf,layout.pages,firstVisible,lastVisible,rotation,direction,dpr,activeSpeed,installing);
   else {lastPlan='';lastPlanInput=null;cache.clear();}
   function planPages(doc,pages,start,end,angle,dir,dpr,settings,installing){
     if(installing||!doc||!pages.length)return;
@@ -117,7 +120,8 @@
     if(previous?.doc===doc&&previous.pages===pages&&previous.start===start&&previous.end===end&&previous.angle===angle&&previous.dir===dir&&previous.dpr===dpr&&previous.settings===settings)return;
     lastPlanInput={doc,pages,start,end,angle,dir,dpr,settings};
     const {items,pinned}=turboPlan(pages,start,end,dir,angle,settings,dpr);
-    const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle,dpr}}));
+    const fast=settings.fast===true;
+    const plan=items.map(({key,page,urgent})=>({key,urgent,args:{doc,...page,rotation:angle,dpr,fast}}));
     const signature=plan.map(x=>x.key+(x.urgent?'!':'')).join('|')+';'+pinned.join('|');
     if(signature===lastPlan)return;
     lastPlan=signature;cache.plan(plan,pinned);
@@ -131,7 +135,7 @@
     let next;
     try {
       next=await openPdfDocument(file,{
-        speed,
+        speed:baseSpeed,
         isCurrent:()=>token===serial,
         onRangeError:(error,task)=>{
           if(docTask===task){issue='Không đọc được PDF: '+String(error);onmessage(issue);}
@@ -157,8 +161,8 @@
       if(carryView||startAtEnd)goPage(start);
       else if(activeFocus)goPage(1,null);
       installing=false;
-      if(previous)await previous.destroy().catch(()=>{});
       onmessage('Đã mở '+file.name+' · '+next.doc.numPages+' trang');
+      if(previous)void previous.destroy().catch(()=>{});
     } finally {
       if(next&&docTask!==next.task)await next.task.destroy().catch(()=>{});
       if(token===serial){loading=false;installing=false;}
@@ -188,26 +192,38 @@
     try{
       const raw=page.getViewport({scale:1});
       noteSize(a.doc,a.n,{width:raw.width,height:raw.height});
-      const canvas=await renderPdfCanvas(page,Math.max(1,Math.round(a.width)),a.rotation,signal,a.dpr);
+      const canvas=await renderPdfCanvas(page,Math.max(1,Math.round(a.width)),a.rotation,signal,a.dpr,a.fast);
       if(signal.aborted){releasePdfCanvas(canvas);signal.throwIfAborted();}
       if(pdf===a.doc)renderedSinceCleanup++;
       return canvas;
     }finally{page.cleanup();}
   }
   function paint(node,args){
-    let version=0,prevKey='',lastDoc=null,lastActive=false,release=null;
-    function detach(){node.replaceChildren();release?.();release=null;}
+    let version=0,prevKey='',lastDoc=null,lastPage=0,lastRotation=0,lastActive=false,shownRelease=null;
+    function detach(){node.replaceChildren();shownRelease?.();shownRelease=null;}
     async function apply(a){
-      const key=pageKey(a,a.rotation,a.dpr);
+      const key=pageKey(a,a.rotation,a.dpr,a.fast);
       if(lastDoc===a.doc&&prevKey===key&&lastActive===a.active)return;
-      const id=++version;detach();prevKey=key;lastDoc=a.doc;lastActive=a.active;
+      const id=++version;
+      const keepShown=lastDoc===a.doc&&lastPage===a.n&&lastRotation===a.rotation&&lastActive&&a.active;
+      if(!keepShown)detach();
+      prevKey=key;lastDoc=a.doc;lastPage=a.n;lastRotation=a.rotation;lastActive=a.active;
       if(!a.doc||!a.active)return;
       // Keep mounted canvases alive through plan changes, zoom and scroll.
-      release=cache.hold(key);
+      const hold=cache.hold(key);
       try{
         const canvas=cache.get(key)||await cache.request(key,a,0);
-        if(id===version)node.replaceChildren(canvas);
-      }catch(e){if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){node.textContent='Trang '+a.n+' · '+String(e?.message||e);}}
+        if(id!==version){hold();return;}
+        node.replaceChildren(canvas);
+        shownRelease?.();
+        shownRelease=hold;
+      }catch(e){
+        hold();
+        if(id===version&&e?.name!=='RenderingCancelledException'&&e?.name!=='AbortError'){
+          detach();
+          node.textContent='Trang '+a.n+' · '+String(e?.message||e);
+        }
+      }
     }
     apply(args);return {update:apply,destroy(){version++;detach();}};
   }
@@ -228,7 +244,7 @@
   export function focusViewer(){host?.focus({preventScroll:true});}
   export function currentNumber(){return pageNumberAt(layout.pages,host?.scrollTop??top,pageProbe);}
   export function getSnapshot(){
-    return {title,loaded:!!pdf,page:currentNumber(),total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100)};
+    return {title,loaded:!!pdf,page:currentNumber(),total:pdf?.numPages||0,rotation,zoom,displayPercent:Math.round(displayZoom*100),fast:pdfFast};
   }
   export function goPage(value,position=pdfPagePosition){
     if(!pdf)return;
@@ -528,7 +544,7 @@
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
           <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
-            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,dpr,active:paneActive&&!installing}}></div>
+            use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation,dpr,fast:pdfFast,active:paneActive&&!installing}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
               <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} height={p.height} blocked={overlayBusy} onmove={onmoveoverlay} onresize={resizeOverlayWidth} onedit={beginOverlayEdit}/>

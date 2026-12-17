@@ -9,7 +9,7 @@ export async function openPdfDocument(file, { speed, isCurrent, onRangeError = (
   const rangeFailure = new Promise((_, reject) => { rejectRange = reject; });
   rangeFailure.catch(() => {});
   const read = (begin, end, check) => readPdfBytes(
-    (start, stop) => readRange(file.id, start, stop), begin, end, { alive: check }
+    (start, stop) => readRange(file.id, start, stop), begin, end, { alive: check, block: speed.readBlock }
   );
 
   try {
@@ -17,13 +17,14 @@ export async function openPdfDocument(file, { speed, isCurrent, onRangeError = (
     const fullRead = file.size <= speed.fullReadBytes;
     const [pdfjs, data] = await Promise.all([
       import('pdfjs-dist/legacy/build/pdf.mjs'),
-      read(0, fullRead ? file.size : speed.chunk, isCurrent)
+      read(0, fullRead ? file.size : Math.min(file.size, speed.chunk), isCurrent)
     ]);
     if (!isCurrent()) throw new Error('Lượt mở PDF đã thay đổi.');
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     const assets = new URL('./pdf-assets/', document.baseURI).href;
     const options = {
       isEvalSupported: false,
+      enableHWA: speed.hwa === true,
       cMapUrl: assets + 'cmaps/',
       cMapPacked: true,
       wasmUrl: assets + 'wasm/',
@@ -64,21 +65,23 @@ export function releasePdfCanvas(canvas) {
   canvas.height = 0;
 }
 
-export async function renderPdfCanvas(page, width, rotation, signal, dpr = window.devicePixelRatio || 1) {
+export async function renderPdfCanvas(page, width, rotation, signal, dpr = window.devicePixelRatio || 1, fast = false) {
   signal.throwIfAborted();
   const angle = (page.rotate + rotation) % 360;
   const original = page.getViewport({ scale: 1, rotation: angle });
   const height = width * original.height / original.width;
-  const device = rasterScale(width, height, dpr);
+  const device = rasterScale(width, height, dpr, fast);
   const viewport = page.getViewport({ scale: Math.max(0.01, width / original.width * device), rotation: angle });
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   canvas.style.cssText = 'width:100%;height:100%;display:block';
+  const canvasContext = fast ? canvas.getContext('2d', { alpha: false, willReadFrequently: false }) : null;
+  if (canvasContext) canvasContext.imageSmoothingQuality = 'low';
   let render;
   const cancel = () => render.cancel();
   try {
-    render = page.render({ canvas, viewport });
+    render = page.render(canvasContext ? { canvas, canvasContext, viewport } : { canvas, viewport });
     signal.addEventListener('abort', cancel, { once: true });
     await render.promise;
     signal.throwIfAborted();

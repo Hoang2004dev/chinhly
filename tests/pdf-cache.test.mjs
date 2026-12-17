@@ -66,3 +66,17 @@ test('500-page sequential scroll does not accumulate canvases or lose current pa
  }
  previous();cache.clear();assert.equal(cache.bytes,0);
 });
+test('configure scales worker concurrency up and trims excess entries when toggled off',async()=>{
+ const gates=[];
+ const cache=new RenderCache(n=>new Promise(r=>gates.push(()=>r(raster(n)))),{workers:1,maxEntries:4,limit:10000,dispose});
+ const p1=cache.request('1',1),p2=cache.request('2',2),p3=cache.request('3',3);
+ await pause();assert.equal(cache.running,1);
+ cache.configure({workers:3,maxEntries:6,limit:20000});
+ await pause();assert.equal(cache.running,3);
+ while(gates.length)gates.shift()();
+ await Promise.all([p1,p2,p3]);
+ assert.equal(cache.cache.size,3);
+ cache.configure({workers:1,maxEntries:2,limit:800});
+ assert.equal(cache.cache.size,2);assert.ok(cache.bytes<=800);
+ cache.clear();
+});

@@ -23,7 +23,7 @@
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true, excelZoom=1;
-  let pdfPagePosition=null, pdfPageDirection=null, pdfDark=false;
+  let pdfPagePosition=null, pdfPageDirection=null, pdfDark=false, pdfFast=true;
   let continuousPdf=false, pairingSheet=false, sheetPdfPicker;
   const sheetPdfChoices=new Map();
   let focusBoxes=[], focusSettingsOpen=false, focusSamplePage=1;
@@ -181,8 +181,14 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,pdfDark,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,pdfPagePosition,pdfPageDirection,pdfDark,pdfFastMode:pdfFast,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave}));return true;}catch{return false;}}
   function togglePdfDark(){pdfDark=!pdfDark;remember();}
+  function togglePdfFast(){
+    pdfFast=!pdfFast;
+    const saved=remember();
+    const message=pdfFast?'Đã bật chế độ tải nhanh PDF (ưu tiên tốc độ mở và chuyển trang).':'Đã tắt chế độ tải nhanh PDF (hiển thị độ nét gốc).';
+    tell(saved?message:message+' Chưa lưu được cài đặt cho lần mở sau.');
+  }
   function changePdfPagePosition(position){pdfPagePosition=position;return remember();}
   function rememberPdfPageDirection(direction){
     if(direction===pdfPageDirection)return;
@@ -588,6 +594,7 @@
       pdfPagePosition=normalizePagePosition(s.pdfPagePosition);
       pdfPageDirection=['up','down'].includes(s.pdfPageDirection)?s.pdfPageDirection:null;
       pdfDark=s.pdfDark===true;
+      pdfFast=s.pdfFastMode!==false;
       continuousPdf=s.continuousPdf===true;
       focusBoxes=normalizeFocusBoxes(s.focusBoxes);
       focusProgress=normalizeFocusProgress(s.focusProgress);
@@ -725,6 +732,10 @@
         <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
           <button on:click={showKeys}><span>Phím tắt</span></button>
           <button disabled={busy||!!state.editing} on:click={showFocusSettings}>Thiết lập Focus Box</button>
+          <button aria-pressed={pdfFast} on:click={()=>{settingsMenu=false;togglePdfFast();}}
+            title="Giảm độ phân giải vừa đủ và tải trước nhiều trang để mở, cuộn, chuyển trang PDF nhanh hơn">
+            <span>Tải trang PDF nhanh</span><span>{pdfFast?'✓':''}</span>
+          </button>
           <button aria-pressed={manualGoogleSave} disabled={busy} on:click={toggleManualGoogleSave}
             title={'Giữ nội dung ô trên máy đến khi nhấn '+mod+'+S'}>
             <span>Lưu Google Sheet thủ công</span><span>{manualGoogleSave?'✓':''}</span>
@@ -760,7 +771,7 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfDark} ontoggledark={togglePdfDark} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} {focusProgress} {canJumpFocusProgress} {canMarkFocusProgress} onfocuschange={v=>{focusActive=v;}} onjumpprogress={jumpToFocusProgress} onmarkprogress={markFocusProgress} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfDark} ontoggledark={togglePdfDark} {pdfFast} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} {focusProgress} {canJumpFocusProgress} {canMarkFocusProgress} onfocuschange={v=>{focusActive=v;}} onjumpprogress={jumpToFocusProgress} onmarkprogress={markFocusProgress} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     {#if pdfPageDirection}
@@ -773,7 +784,7 @@
     <b>R5.5 · Desktop</b></footer>
 </main>
 {#if focusSettingsOpen}
-  <FocusBoxSettings boxes={focusBoxes} initialFile={pdfFile} initialPage={focusSamplePage} onsave={saveFocusSettings} oncancel={closeFocusSettings}/>
+  <FocusBoxSettings boxes={focusBoxes} initialFile={pdfFile} initialPage={focusSamplePage} {pdfFast} onsave={saveFocusSettings} oncancel={closeFocusSettings}/>
 {/if}
 <dialog bind:this={leave} on:cancel={e=>{e.preventDefault();decide('cancel')}}><h2>Lưu các ô đã sửa?</h2>
   <p><strong>{excelFile?.name||'Bảng Excel'}</strong> có thay đổi. Bạn đang {dirtyChoice?.action||'rời bảng'}.</p>

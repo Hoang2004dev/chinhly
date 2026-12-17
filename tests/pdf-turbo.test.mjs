@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PDF_TURBO,MiB,turboSettings,turboPlan,rasterBytes,readPdfBytes} from '../src/lib/pdf-turbo.js';
+import {readFileSync} from 'node:fs';
+import {PDF_TURBO,PDF_FAST,PDF_MAX_READ_BLOCK,MiB,turboSettings,turboPlan,rasterScale,rasterBytes,readPdfBytes} from '../src/lib/pdf-turbo.js';
 import {RenderCache,pageKey} from '../src/lib/pdf-cache.js';
 import {layoutPages,visiblePageRange} from '../src/lib/pdf-view.js';
 const pages=(count,w=600,h=850)=>Array.from({length:count},(_,i)=>({n:i+1,width:w,height:h}));
@@ -57,4 +58,45 @@ test('cache retains wanted pages ahead of old pages; farthest wanted evicted fir
  await cache.request('visible',2);assert.equal(cache.get('old'),null);assert.ok(cache.get('near'));assert.ok(cache.get('far'));
  cache.limit=800;cache.trim();assert.equal(cache.get('far'),null);assert.ok(cache.get('near'));assert.ok(cache.get('visible'));
  cache.clear();
+});
+test('fast PDF mode lowers per-page raster cost, widens prefetch window and toggles cleanly',()=>{
+ const normal=turboSettings(8,false),fast=turboSettings(8,true);
+ assert.equal(normal.fast,false);assert.equal(fast.fast,true);assert.equal(fast.hwa,true);
+ assert.ok(fast.workers>normal.workers);assert.ok(fast.ahead>normal.ahead);assert.ok(fast.maxPages>normal.maxPages);
+ assert.ok(fast.continuousAhead>normal.continuousAhead);
+ assert.equal(fast.readBlock,PDF_MAX_READ_BLOCK);assert.equal(PDF_FAST.fullReadBytes,24*MiB);
+ const lowNormal=turboSettings(4,false),lowFast=turboSettings(4,true);
+ assert.equal(lowFast.workers,2);assert.ok(lowFast.ahead>lowNormal.ahead);assert.equal(lowFast.cacheBytes,64*MiB);
+
+ const hiDpiPage={n:1,width:900,height:1273};
+ assert.ok(rasterBytes(hiDpiPage,1.5,true)<rasterBytes(hiDpiPage,1.5,false)/2);
+ assert.ok(rasterBytes(hiDpiPage,1,true)<rasterBytes(hiDpiPage,1,false));
+ // Small narrow viewports stay at 1x CSS scale on dpr=1 so text stays legible.
+ assert.equal(rasterScale(550,778,1,true),1);
+ assert.notEqual(pageKey(hiDpiPage,0,1,false),pageKey(hiDpiPage,0,1,true));
+
+ const source=pages(100,900,1273);
+ const plan=turboPlan(source,10,10,1,0,fast,1.5);
+ assert.ok(plan.items.some(x=>x.page.n===23));
+ assert.ok(plan.items.every(x=>x.key.endsWith(':fast')));
+ assert.ok(plan.items.reduce((s,x)=>s+rasterBytes(x.page,1.5,true),0)<=fast.cacheBytes*.80);
+});
+test('fast PDF mode is enabled by default without a PDF toolbar button and supports 8 MiB read blocks',async()=>{
+ const src=Uint8Array.from({length:20},(_,i)=>i);
+ assert.deepEqual(await readPdfBytes(async(a,b)=>src.slice(a,b),0,20,{block:PDF_MAX_READ_BLOCK}),src);
+ await assert.rejects(readPdfBytes(async(a,b)=>src.slice(a,b),0,4,{block:PDF_MAX_READ_BLOCK+1}),/không hợp lệ/);
+
+ const app=readFileSync(new URL('../src/App.svelte',import.meta.url),'utf8');
+ const pdf=readFileSync(new URL('../src/lib/PdfPane.svelte',import.meta.url),'utf8');
+ const focus=readFileSync(new URL('../src/lib/pdf/FocusBoxSettings.svelte',import.meta.url),'utf8');
+ const doc=readFileSync(new URL('../src/lib/pdf/pdf-document.js',import.meta.url),'utf8');
+ assert.match(app,/let pdfPagePosition=null, pdfPageDirection=null, pdfDark=false, pdfFast=true;/);
+ assert.match(app,/JSON\.stringify\(\{[^}]*\bpdfFastMode:pdfFast\b[^}]*\}\)/);
+ assert.match(app,/pdfFast=s\.pdfFastMode!==false/);
+ assert.match(pdf,/export let pdfFast=true;/);
+ assert.doesNotMatch(pdf,/pdf-fast-toggle|ontogglefast|>Tải nhanh</);
+ assert.match(focus,/export let pdfFast = true;/);
+ assert.match(pdf,/cache\.configure\(/);
+ assert.match(doc,/willReadFrequently:\s*false/);
+ assert.match(doc,/enableHWA:\s*speed\.hwa\s*===\s*true/);
 });

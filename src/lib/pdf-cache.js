@@ -1,5 +1,5 @@
 // Bounded, directional cache. DOM consumers hold their canvases until detached.
-export function pageKey(p,rotation,dpr=1){return `${p.n}:${Math.round(p.width)}:${rotation}:${Math.min(dpr,1.5)}`;}
+export function pageKey(p,rotation,dpr=1,fast=false){return `${p.n}:${Math.round(p.width)}:${rotation}:${Math.min(dpr,fast?1:1.5)}${fast?':fast':''}`;}
 export function renderPlan(pages,first,last,direction=1,ahead=10,behind=4){
   if(!pages.length)return [];
   const result=[];
@@ -16,6 +16,10 @@ export class RenderCache{
     Object.assign(this,{render,limit,workers,maxEntries,dispose,onIdle});
     this.cache=new Map();this.jobs=new Map();this.wanted=new Map();this.pinned=new Set();this.held=new Map();
     this.running=0;this.bytes=0;this.queued=false;this.planned=false;this.idlePending=false;this.maintenance=false;
+  }
+  configure({limit=this.limit,workers=this.workers,maxEntries=this.maxEntries}={}){
+    this.limit=limit;this.workers=workers;this.maxEntries=maxEntries;
+    this.trim();this.schedule();
   }
   get(key){const e=this.cache.get(key);if(!e)return null;this.cache.delete(key);this.cache.set(key,e);return e.value;}
   hold(key){

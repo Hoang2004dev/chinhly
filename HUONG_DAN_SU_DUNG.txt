@@ -61,6 +61,8 @@ Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/đ�
 Focus Box: khi bật Focus Box, ứng dụng tự động ghi nhớ tên tệp Excel và vị trí ô cuối cùng đã đứng để lần mở sau tiếp tục nhanh.
 
 7. Mở thư mục PDF bằng nút mở thư mục, chọn tab file phía dưới.
+   Chế độ tải trang PDF nhanh được bật mặc định để mở, cuộn và chuyển trang mượt
+   (có thể tắt trong Cài đặt → Tải trang PDF nhanh khi cần xem độ nét gốc).
    Cache cuốn chiếu tự bỏ ảnh trang cũ, giữ trang gần vị trí xem.
    Đóng/mở lại khung PDF sẽ tạo lại ảnh cần dùng; PDF gốc không thay đổi.
    Đóng tài liệu trong LibreOffice trước khi lưu Excel gốc hoặc ghi đè bản sao.

@@ -10,10 +10,11 @@
   export let boxes = [];
   export let initialFile = null;
   export let initialPage = 1;
+  export let pdfFast = true;
   export let onsave = () => {};
   export let oncancel = () => {};
 
-  const speed = turboSettings(navigator.deviceMemory);
+  $: speed = turboSettings(navigator.deviceMemory, pdfFast);
   const fields = [['x', 'Từ trái'], ['y', 'Từ trên'], ['width', 'Chiều rộng'], ['height', 'Chiều cao']];
   const corners = [['nw', 'trên trái'], ['ne', 'trên phải'], ['sw', 'dưới trái'], ['se', 'dưới phải']];
 
@@ -124,7 +125,7 @@
     try {
       page = await source.doc.getPage(number);
       const { width, height } = page.getViewport({ scale: 1 });
-      const canvas = await renderPdfCanvas(page, 1200, 0, signal);
+      const canvas = await renderPdfCanvas(page, 1200, 0, signal, window.devicePixelRatio || 1, pdfFast);
       if (signal.aborted) {
         releasePdfCanvas(canvas);
         return;
