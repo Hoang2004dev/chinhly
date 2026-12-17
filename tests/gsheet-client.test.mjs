@@ -1189,3 +1189,162 @@ test('failed writes are re-sent automatically with backoff and rate limits slow 
   assert.ok(client._nextPollDelay() >= 10_000);
   client.close();
 });
+
+test('debounced write coalescing resolves edits immediately, batches rapid edits into one request and reconciles formulas', async () => {
+  const remotePatches = [];
+  const api = makeFakeApi({
+    async gsheetUpdateCells(spreadsheetId, sheetTitle, changes) {
+      api.calls.update.push({ spreadsheetId, sheetTitle, changes });
+      const out = {};
+      for (const ch of changes) {
+        const key = String.fromCharCode(64 + ch.c) + ch.r;
+        const isFormula = ch.value.startsWith('=');
+        out[key] = {
+          raw: ch.value,
+          text: isFormula ? '42' : ch.value,
+          formula: isFormula,
+        };
+      }
+      return out;
+    },
+  });
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    writeDebounceMs: 40,
+    onRemoteUpdate: (id, patch) => remotePatches.push({ id, patch }),
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+
+  // Three rapid edits (two on the same cell B2, one formula on C2) return immediately with optimistic values.
+  const r1 = await client.edit('10', [{ r: 2, c: 2, value: 'tam-1' }]);
+  const r2 = await client.edit('10', [{ r: 2, c: 2, value: 'chot-2' }]);
+  const r3 = await client.edit('10', [{ r: 2, c: 3, value: '=40+2' }]);
+  assert.equal(r1.cells.B2.text, 'tam-1');
+  assert.equal(r2.cells.B2.text, 'chot-2');
+  assert.equal(r3.cells.C2.text, '=40+2');
+  assert.equal(api.calls.update.length, 0);
+  assert.equal(client.getSyncState().status, 'syncing');
+
+  // Flushing sends only ONE coalesced batch with the latest value for B2 and C2.
+  await client.flushWrites();
+  assert.equal(api.calls.update.length, 1);
+  assert.deepEqual(api.calls.update[0].changes, [
+    { r: 2, c: 2, value: 'chot-2' },
+    { r: 2, c: 3, value: '=40+2' },
+  ]);
+  assert.equal(client.getSyncState().status, 'synced');
+  assert.equal((await client.sheet('10')).cells.C2.text, '42');
+  assert.equal(remotePatches.length, 1);
+  assert.equal(remotePatches[0].patch.C2.text, '42');
+
+  // Permission error on background flush reverts the optimistic edit via onRemoteUpdate.
+  api.gsheetUpdateCells = async () => { throw Error('PERMISSION: protected range'); };
+  await client.edit('10', [{ r: 2, c: 2, value: 'forbidden' }]);
+  assert.equal((await client.sheet('10')).cells.B2.text, 'forbidden');
+  await client.flushWrites();
+  assert.equal((await client.sheet('10')).cells.B2.text, 'chot-2');
+  assert.equal(client.getSyncState().status, 'error');
+  client.close();
+});
+
+test('optimistic format, resize and note skip full sheet reload and roll back on error', async () => {
+  const remoteUpdates = [];
+  let rejectPending = null;
+  let holdNext = false;
+  const api = makeFakeApi({
+    async gsheetGridUpdate(_book, _sheetId, batch) {
+      api.calls.grid = (api.calls.grid || 0) + 1;
+      if (holdNext) {
+        holdNext = false;
+        return new Promise((_resolve, reject) => { rejectPending = reject; });
+      }
+      return batch;
+    },
+  });
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    writeDebounceMs: 40,
+    onRemoteUpdate: (id, patch, sheet) => remoteUpdates.push({ id, patch, sheet }),
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  assert.equal(api.calls.read.length, 1);
+
+  // Format, resize and note update local sheet immediately without any extra gsheetReadSheet calls.
+  await client.edit('10', [{ r: 1, c: 1, format: { bold: true, fill: '#FFEEAA' } }]);
+  await client.layout('10', { cols: { 2: 220 } });
+  await client.note('10', { r: 2, c: 2, note: 'Ghi chú tức thì' });
+  const sh = await client.sheet('10');
+  assert.equal(sh.cells.A1.style.bold, true);
+  assert.equal(sh.cells.A1.style.fill, '#FFEEAA');
+  assert.equal(sh.widths[2], 220);
+  assert.equal(sh.cells.B2.note, 'Ghi chú tức thì');
+
+  await client.flushWrites();
+  assert.equal(api.calls.grid, 3);
+  assert.equal(api.calls.read.length, 1); // Zero redundant full-sheet reloads!
+  assert.equal(client.getSyncState().status, 'synced');
+
+  // If background grid update fails, optimistic formatting is visible immediately and rolled back on rejection.
+  holdNext = true;
+  await client.edit('10', [{ r: 1, c: 1, format: { italic: true } }]);
+  assert.equal((await client.sheet('10')).cells.A1.style.italic, true);
+  rejectPending(Error('PERMISSION: cannot format'));
+  await client.flushWrites();
+  assert.equal((await client.sheet('10')).cells.A1.style.italic, undefined);
+  assert.equal(remoteUpdates.length, 1);
+  assert.equal(client.getSyncState().status, 'error');
+  client.close();
+});
+
+test('tab prefetching warms adjacent tab cache in the background for instant tab switching', async () => {
+  const api = makeFakeApi({
+    async gsheetOpen(url) {
+      api.calls.open.push(url);
+      return {
+        spreadsheetId: '1AbC_dEf-1234567890',
+        name: 'Mục lục 2026',
+        active: '10',
+        readOnly: false,
+        structLocked: true,
+        liveSync: true,
+        sheets: [
+          { id: '10', name: "Hồ sơ '2026'", color: '#FF0000' },
+          { id: '20', name: 'Trang 2', color: '' },
+        ],
+      };
+    },
+  });
+  api.sheetData['20'] = {
+    id: '20',
+    name: 'Trang 2',
+    maxRow: 10,
+    maxCol: 4,
+    cells: { A1: { raw: 'Tab 2', text: 'Tab 2', style: {} } },
+    widths: {},
+    heights: {},
+    merges: [],
+    protected: false,
+    color: '',
+    truncated: false,
+  };
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0,
+    prefetchTabs: true,
+    prefetchDelayMs: 5,
+  });
+  await client.open('1AbC_dEf-1234567890');
+  await client.sheet('10');
+  assert.equal(api.calls.read.length, 1);
+
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(api.calls.read.length, 2);
+  assert.equal(api.calls.read[1].sheetId, '20');
+
+  // Switching to tab '20' hits the warm cache with zero extra reads.
+  const tab20 = await client.sheet('20');
+  assert.equal(tab20.name, 'Trang 2');
+  assert.equal(api.calls.read.length, 2);
+  client.close();
+});

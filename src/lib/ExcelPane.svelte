@@ -268,6 +268,9 @@
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
       pollMs:1200,
+      fastFallbackEvery:6,
+      writeDebounceMs:180,
+      prefetchTabs:true,
       shouldDeferPoll:()=>overlayEditing||!!editMode||pending>0||frozen,
       onSyncState:s=>{
         if(candidate!==book)return;
@@ -309,6 +312,7 @@
         }
         modelGen++;
         model=model;
+        if(historyState)state(historyState);
       }
     });
     frozen=true;
