@@ -13,6 +13,14 @@ export async function gsheetOpen(url) {
   return invoke('gsheet_open', { url });
 }
 
+export function gsheetSortTabs(spreadsheetId, expected, orderedIds) {
+  return invoke('gsheet_sort_tabs', { spreadsheetId, expected, orderedIds });
+}
+
+export function gsheetCreateIssueReport(spreadsheetId, report) {
+  return invoke('gsheet_create_issue_report', { spreadsheetId, report });
+}
+
 export async function gsheetReadSheet(spreadsheetId, sheetId, sheetTitle) {
   return invoke('gsheet_read_sheet', { spreadsheetId, sheetId, sheetTitle });
 }

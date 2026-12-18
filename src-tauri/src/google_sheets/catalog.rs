@@ -1,5 +1,5 @@
 //! Common bounded A5:H snapshots and checked batch writes for catalog tools.
-use super::{GoogleSheetsApi, REQUEST_TIMEOUT, SHEETS_API_BASE};
+use super::{GoogleSheetsApi, SHEETS_API_BASE, SHEET_READ};
 use crate::gsheet_model::{parse_sheet_url, GSheetMerge, MAX_ROWS};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -205,18 +205,12 @@ impl GoogleSheetsApi {
         }
         let payload = read_filters(tabs)?;
         let endpoint = format!("{SHEETS_API_BASE}/{book}:getByDataFilter");
-        let mut response = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            self.send_authed(|client, token| {
-                client
-                    .post(&endpoint)
-                    .bearer_auth(token)
-                    .query(&[("fields", fields)])
-                    .json(&payload)
-            }),
-        )
-        .await
-        .map_err(|_| "NETWORK: Hết thời gian chờ đọc dữ liệu từ Google.".to_string())??;
+        let request = self
+            .http
+            .post(endpoint)
+            .query(&[("fields", fields)])
+            .json(&payload);
+        let mut response = self.read_authed(request, SHEET_READ).await?;
         map_sheets(book, tabs, &mut response, compact)
     }
     pub(super) async fn write_catalog(
@@ -228,9 +222,10 @@ impl GoogleSheetsApi {
             return Err("Mã bảng tính không hợp lệ.".into());
         }
         let count = requests.len();
-        let payload = json!({"requests":requests});
+        let mut payload = json!({});
+        payload["requests"] = Value::Array(requests);
         let endpoint = format!("{SHEETS_API_BASE}/{book}:batchUpdate");
-        let result = self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&payload)).await
+        let result = self.write_authed(self.http.post(&endpoint).json(&payload)).await
             .map_err(|e| if e.starts_with("NETWORK:") {
                 format!("OUTCOME_UNKNOWN: Chưa xác định kết quả ghi. Hãy đọc lại trước khi thử lại. ({e})")
             } else { e })?;

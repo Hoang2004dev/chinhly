@@ -1,4 +1,4 @@
-const MAX_TABS = 20;
+export const MAX_TABS = 20;
 export const MAX_WRITE = 50000;
 const errorMessage = e => String(e?.message || e);
 export const tabRef = ({id, name}) => ({id, name});
@@ -77,9 +77,10 @@ function progress(options, current, total, name) {
 async function preview(source, options, backup) {
   const stopped = options.isCancelled || never;
   const originals = backup ? new Map(backup.rows.map(row => [row.id, row])) : null;
-  const tabs = backup ? backup.rows : source.settings.scope === 'current'
+  const scoped = source.settings.scope === 'current'
     ? source.tabs.filter(t => t.id === source.activeSheetId) : source.tabs;
-  if (!tabs.length) throw Error('Không tìm thấy tab để quét. Hãy mở lại bảng.');
+  const tabs = backup ? backup.rows : source.acceptTab ? scoped.filter(t => source.acceptTab(t,source.settings)) : scoped;
+  if (!tabs.length) throw Error('Không có tab phù hợp với phạm vi và màu đã chọn.');
   const available = new Map(source.tabs.map(t => [t.id, t.name]));
   const rows = [];
   for (const group of groups(tabs)) {
@@ -116,7 +117,7 @@ async function applyPlans(source, report, prior, key, storage, options) {
     report = {...report, rows};
   }
   const targets = report.rows.filter(t => t.status === 'ready');
-  const available = new Map(source.tabs.map(t => [t.id,t.name]));
+  const available = new Map(source.tabs.filter(t => !source.acceptTab || source.acceptTab(t,source.settings)).map(t => [t.id,t.name]));
   const results = new Map();
   const backup = {key, createdAt:new Date().toISOString(), skipBlanks:report.skipBlanks, rows:[]};
   const finish = (row, status, reason) => results.set(row.id, {...row, status, reason});
@@ -164,10 +165,11 @@ async function applyPlans(source, report, prior, key, storage, options) {
       // A lost response does not prove the write failed. Read once, never resend.
     }
     for (const group of groups(batch)) {
-      const checked = await previewGroup(source, group, null, never);
+      const checked = source.verify ? await readGroup(source, group, never) : await previewGroup(source, group, null, never);
       for (const [i, row] of group.entries()) {
         const actual = checked[i];
-        if (actual?.beforeHash === row.afterHash) {
+        const verified = source.verify && !actual?.error ? await source.verify(actual, row) : actual?.beforeHash === row.afterHash;
+        if (verified) {
           finish(row, 'applied', ['Đã đọc lại và xác nhận.',row.reason].filter(Boolean).join(' '));
         } else {
           const reason = actual?.status === 'error' ? actual.reason : 'Dữ liệu đọc lại không khớp.';
@@ -229,6 +231,8 @@ export function createCatalogTask(book, key, tool) {
       read:group => tool.read(provider, group),
       write:(batch, restore) => tool.write(provider, batch, restore),
       plan:(sheet, original) => tool.plan(sheet, settings, original),
+      acceptTab:tool.acceptTab,
+      verify:tool.verify,
       select:tool.select,
       serialize:tool.serialize
     });

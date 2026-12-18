@@ -115,6 +115,8 @@ pub struct GSheetCell {
     pub raw: String,
     pub text: String,
     pub formula: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub date_value: bool,
     #[serde(default, skip_serializing_if = "is_empty_style")]
     pub style: GSheetCellStyle,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -743,6 +745,8 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                                 raw: raw_val,
                                 text: text_val,
                                 formula: is_formula,
+                                date_value: cell_obj.pointer("/userEnteredValue/numberValue").is_some()
+                                    && cell_obj.pointer("/effectiveFormat/numberFormat/type").and_then(Value::as_str) == Some("DATE"),
                                 style,
                                 entered_format,
                                 note,
@@ -767,6 +771,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                 raw: String::new(),
                 text: String::new(),
                 formula: false,
+                date_value: false,
                 style: GSheetCellStyle::default(),
                 entered_format: Map::new(),
                 note: None,
@@ -940,6 +945,21 @@ mod tests {
         assert_eq!(info.sheets.len(), 2);
         assert_eq!(info.sheets[0].color, "#FF0000");
         assert_eq!(info.active, "30");
+    }
+
+    #[test]
+    fn maps_native_dates_without_confusing_numbers_or_formulas() {
+        let payload = json!({"sheets":[{"properties":{"sheetId":20,"title":"A","gridProperties":{"rowCount":10,"columnCount":3}},
+            "data":[{"rowData":[{"values":[
+                {"userEnteredValue":{"numberValue":44558},"formattedValue":"28/12/2021","effectiveFormat":{"numberFormat":{"type":"DATE"}}},
+                {"userEnteredValue":{"numberValue":44558},"formattedValue":"44558","effectiveFormat":{"numberFormat":{"type":"NUMBER"}}},
+                {"userEnteredValue":{"formulaValue":"=TODAY()"},"formattedValue":"28/12/2021","effectiveFormat":{"numberFormat":{"type":"DATE"}}}
+            ]}]}]}]});
+        let sheet = map_grid_sheet(&payload, "20").unwrap();
+        assert_eq!(sheet.cells["A1"].raw, "44558");
+        assert!(sheet.cells["A1"].date_value);
+        assert!(!sheet.cells["B1"].date_value);
+        assert!(!sheet.cells["C1"].date_value);
     }
 
     #[test]

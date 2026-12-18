@@ -127,13 +127,13 @@ test('column C distinguishes native date styles, cached dates and literal text w
   const model = await workbook(shortSheet, sheetXml(examples.join(''), '', '', 'C13'), formats);
   const [tab] = model.info().sheets;
   const [view] = await model.readHighlights([tab]);
-  assert.deepEqual([5,6,7,8].map(r => view.cells['C'+r].text), ['2023-01-02','2/1/2023','02-01-2023','01/02/2023']);
-  for (const r of [5,6,7,8]) assert.equal(view.cells['C'+r].wrongDateFormat, true);
-  for (const r of [9,10,11,12,13]) assert.deepEqual(view.cells['C'+r], {text:'02/01/2023',fill:''});
+  assert.deepEqual([5,6,7,8].map(r => view.cells['C'+r].text), ['2023-01-02','02/01/2023','02-01-2023','01/02/2023']);
+  for (const r of [5,7,8]) assert.equal(view.cells['C'+r].wrongDateFormat, true);
+  for (const r of [6,9,10,11,12,13]) assert.deepEqual(view.cells['C'+r], {text:'02/01/2023',fill:''});
   assert.equal((await model.sheet(tab.id)).cells.C5.text, '02/01/2023');
   const task = createHighlightTask(new LocalWorkbookProvider(model), 'date-styles', tab.id);
   const preview = await task.scan({columns:['C'],scope:'current'});
-  assert.deepEqual(preview.rows[0].changes.map(ch => ch.address), ['C5','C6','C7','C8']);
+  assert.deepEqual(preview.rows[0].changes.map(ch => ch.address), ['C5','C7','C8']);
   const result = await task.apply(preview);
   assert.equal(result.rows[0].status, 'applied');
   const reopened = new WorkbookModel();
@@ -188,6 +188,23 @@ test('highlight planner writes one undoable batch, verifies readback and exports
   assert.deepEqual(first.E5.style, model.styles.display(11));
   assert.deepEqual(first.D5.style, model.styles.display(13));
   assert.deepEqual((await reopened.sheet(tabs[1].id)).cells.C5.style, {...model.styles.display(13),fill:red});
+});
+
+test('clearing selected red cells in local Excel is verified and can be undone', async () => {
+  const model = await workbook();
+  const provider = new LocalWorkbookProvider(model), [tab] = model.info().sheets;
+  await provider.writeHighlights([{id:tab.id,changes:[{r:5,c:3},{r:6,c:3}]}]);
+  const task = createHighlightTask(provider,'local-clear',tab.id);
+  const preview = await task.scan({mode:'clear',scope:'current',columns:['C']});
+  assert.deepEqual(preview.rows[0].changes.map(ch=>ch.address),['C5','C6']);
+  const result = await task.apply(preview,{selection:new Map([[tab.id,new Set(['C5'])]])});
+  assert.equal(result.rows[0].status,'applied');
+  let [view] = await provider.readHighlights([tab]);
+  assert.equal(view.cells.C5.fill,'');
+  assert.equal(view.cells.C6.fill,red);
+  provider.undo();
+  [view] = await provider.readHighlights([tab]);
+  assert.equal(view.cells.C5.fill,red);
 });
 
 test('checked addresses are scoped by tab, undo together and survive Excel export without changing unchecked fills', async () => {

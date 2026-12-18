@@ -15,7 +15,7 @@ function nonstandardDate(styles, index, displayed) {
   const id = Number(styles.xfs[index]?.attrs.numFmtId);
   const format = (styles.nums.get(id) || BUILTIN_DATES[id] || '').split(';')[0]
     .toLowerCase().replace(/\[[^\]]*\]/g,'').replace(/\\(.)|"([^"]*)"/g,'$1$2');
-  if (format === 'dd/mm/yyyy' || !/[dy]/.test(format)) return null;
+  if (/^d{1,2}\/m{1,2}\/yyyy$/.test(format) || !/[dy]/.test(format)) return null;
   const [,dd,mm,yyyy] = parts;
   const tokens = {dd,mm,yyyy,d:String(+dd),m:String(+mm),yy:yyyy.slice(-2)};
   const numeric = /^(?:d{1,2}|m{1,2}|yy(?:yy)?)(?:[./ -]+(?:d{1,2}|m{1,2}|yy(?:yy)?)){2}$/.test(format);
@@ -106,7 +106,7 @@ export async function readHighlights(model, tabs) {
 export async function writeHighlights(model, batches, limit) {
   if (!Array.isArray(batches)) throw Error('Yêu cầu tô màu không hợp lệ.');
   const prepared = new Map();
-  for (const {id, changes} of batches) {
+  for (const {id, changes, clear = false} of batches) {
     const sheet = model.get(id);
     if (!/^\d/.test(sheet.name) || prepared.has(sheet) || !Array.isArray(changes)) {
       throw Error('Danh sách sheet cần tô màu không hợp lệ.');
@@ -132,7 +132,7 @@ export async function writeHighlights(model, batches, limit) {
       if (!model.styles.xfs[index] || !model.styles.fills.length) throw Error('Workbook thiếu định dạng chuẩn.');
       const old = sheet.edits.get(address);
       before.set(address, old);
-      after.set(address, { ...old, format:{ ...old?.format, fill:HIGHLIGHT } });
+      after.set(address, { ...old, format:{ ...old?.format, fill:clear ? null : HIGHLIGHT } });
       maxCol.after = Math.max(maxCol.after, c);
     }
   }

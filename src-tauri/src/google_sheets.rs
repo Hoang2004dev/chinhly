@@ -1,8 +1,13 @@
 mod catalog;
 mod highlights;
+mod issue_report;
+#[cfg(test)]
+mod read_tests;
 mod serials;
+mod sort_tabs;
 pub(crate) use catalog::CatalogTab;
 pub(crate) use highlights::{HighlightBatch, HighlightSheet};
+pub(crate) use issue_report::{IssueReport, IssueReportResult};
 pub(crate) use serials::{SerialBatch, SerialSheet};
 
 use crate::{
@@ -26,7 +31,23 @@ use std::{
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+
+// Leave room for another attempt after a slow response, but bound the whole
+// read (token refresh, backoff and body included). Drive is only a change hint.
+#[derive(Clone, Copy)]
+struct ReadLimits {
+    attempt: Duration,
+    total: Duration,
+}
+const SHEET_READ: ReadLimits = ReadLimits {
+    attempt: Duration::from_secs(30),
+    total: Duration::from_secs(65),
+};
+const DRIVE_PROBE: ReadLimits = ReadLimits {
+    attempt: Duration::from_secs(5),
+    total: Duration::from_secs(12),
+};
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
 const COMMENT_POST_FIELDS: &str = "postId,content,createTime,updateTime,deleted,commentAction,author(displayName,me,anonymous)";
 
@@ -38,14 +59,14 @@ fn sheet_read_fields() -> String {
          protectedRanges(range,warningOnly,requestingUserCanEdit,unprotectedRanges),\
          data(startRow,startColumn,columnMetadata(pixelSize,hiddenByUser,hiddenByFilter),\
          rowMetadata(pixelSize,hiddenByUser,hiddenByFilter),rowData(values(userEnteredValue,formattedValue,note,\
-         effectiveFormat({STYLE_FIELDS},borders),userEnteredFormat({STYLE_FIELDS})))))"
+         effectiveFormat({STYLE_FIELDS},borders,numberFormat(type)),userEnteredFormat({STYLE_FIELDS})))))"
     )
 }
 
 fn fast_poll_fields() -> &'static str {
     "properties(spreadsheetTheme(themeColors(colorType,color))),\
      sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties),merges,\
-     data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue,note))))"
+     data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue,note,effectiveFormat(numberFormat(type))))))"
 }
 
 #[derive(Debug, Serialize)]
@@ -171,7 +192,9 @@ pub struct GoogleSheetsApi {
 impl GoogleSheetsApi {
     pub fn new(auth: Arc<GoogleAuthManager>) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(WRITE_TIMEOUT)
+            .user_agent(concat!("DoiChieuExcelPDF/", env!("CARGO_PKG_VERSION"), " (gzip)"))
+            .connect_timeout(Duration::from_secs(10))
             .tcp_nodelay(true)
             .pool_idle_timeout(Duration::from_secs(90))
             .gzip(true)
@@ -188,41 +211,60 @@ impl GoogleSheetsApi {
         self.drive_unavailable.store(false, Ordering::Relaxed);
     }
 
-    // One deadline covers a read and its retries. A stalled read used to hold
-    // the editor queue for up to four full request timeouts plus backoff.
-    // Never cancel a mutation this way, as the server may already have applied it.
     async fn get_authed(&self, url: &str) -> Result<Value, String> {
-        tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            self.send_authed(|client, token| client.get(url).bearer_auth(token)),
-        )
-        .await
-        .map_err(|_| "NETWORK: Hết thời gian chờ đọc dữ liệu từ Google.".to_string())?
+        self.read_authed(self.http.get(url), SHEET_READ).await
     }
 
-    async fn send_authed<F>(&self, build_req: F) -> Result<Value, String>
-    where
-        F: Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
-    {
+    async fn read_authed(
+        &self,
+        request: reqwest::RequestBuilder,
+        limits: ReadLimits,
+    ) -> Result<Value, String> {
+        tokio::time::timeout(limits.total, async {
+            let token = self.auth.valid_access_token(false).await?;
+            self.send_with_retry(request.timeout(limits.attempt), token).await
+        })
+        .await
+        .map_err(|_| "NETWORK: Google phản hồi quá chậm. Hãy kiểm tra kết nối và thử lại.".to_string())?
+    }
+
+    async fn write_authed(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
+        let token = self.auth.valid_access_token(false).await?;
+        self.send_with_retry(request, token).await
+    }
+
+    async fn send_with_retry(
+        &self,
+        builder: reqwest::RequestBuilder,
+        mut token: String,
+    ) -> Result<Value, String> {
         const MAX_TRANSIENT_RETRIES: u32 = 3;
-        let mut token = self.auth.valid_access_token(false).await?;
         let mut auth_retried = false;
         let mut transient: u32 = 0;
         loop {
-            let request = build_req(&self.http, &token)
+            let request = builder
+                .try_clone()
+                .ok_or("Không thể tạo lại yêu cầu Google Sheets.")?
+                .bearer_auth(&token)
                 .build()
                 .map_err(|e| format!("NETWORK: Không tạo được yêu cầu Google Sheets ({e})."))?;
-            // Only reads may be replayed after an unknown outcome (network error or 5xx).
-            let idempotent = request.method() == reqwest::Method::GET;
+            // getByDataFilter is a read even though its filters travel in a POST body.
+            // Never replay batchUpdate after a timeout, broken body or server error.
+            let read = request.method() == reqwest::Method::GET
+                || (request.method() == reqwest::Method::POST
+                    && request.url().path().ends_with(":getByDataFilter"));
             let resp = match self.http.execute(request).await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    if idempotent && transient < MAX_TRANSIENT_RETRIES {
+                    if read && transient < MAX_TRANSIENT_RETRIES {
                         transient += 1;
                         tokio::time::sleep(retry_delay(transient, None)).await;
                         continue;
                     }
-                    return Err(format!("NETWORK: Không kết nối được tới Google Sheets ({e})."));
+                    return Err(format!(
+                        "NETWORK: Không kết nối được tới Google Sheets ({}).",
+                        e.without_url()
+                    ));
                 }
             };
 
@@ -233,7 +275,8 @@ impl GoogleSheetsApi {
                 continue;
             }
             // 429 means the request was not applied, so it is safe to replay for every method.
-            let retriable = status.as_u16() == 429 || (status.as_u16() >= 500 && idempotent);
+            let retriable = status.as_u16() == 429
+                || (read && (status.as_u16() == 408 || status.is_server_error()));
             if retriable && transient < MAX_TRANSIENT_RETRIES {
                 transient += 1;
                 let retry_after = resp
@@ -245,11 +288,22 @@ impl GoogleSheetsApi {
                 continue;
             }
 
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| format!("NETWORK: Lỗi đọc phản hồi Google Sheets ({e})."))?;
-            let json_val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let json_val = match resp.json::<Value>().await {
+                Ok(json) => json,
+                // Preserve the HTTP error category even if a proxy returned HTML.
+                Err(_) if !status.is_success() => Value::Null,
+                Err(_) if read && transient < MAX_TRANSIENT_RETRIES => {
+                    transient += 1;
+                    tokio::time::sleep(retry_delay(transient, None)).await;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "NETWORK: Lỗi đọc phản hồi Google Sheets ({}).",
+                        e.without_url()
+                    ));
+                }
+            };
 
             if status.is_success() {
                 return Ok(json_val);
@@ -270,6 +324,7 @@ impl GoogleSheetsApi {
                     if api_msg.is_empty() { String::new() } else { format!(" ({api_msg})") }
                 ),
                 404 => "Không tìm thấy Google Sheet. Kiểm tra lại đường link hoặc quyền chia sẻ.".into(),
+                408 => "NETWORK: Google không phản hồi kịp thời.".into(),
                 429 => "RATE_LIMIT: Đang vượt giới hạn tốc độ tạm thời của Google Sheets. Thử lại sau vài giây.".into(),
                 code if code >= 500 => format!("NETWORK: Máy chủ Google Sheets tạm thời gặp lỗi ({code})."),
                 code => format!(
@@ -282,15 +337,18 @@ impl GoogleSheetsApi {
 
     pub async fn open(&self, url: &str) -> Result<GSheetInfo, String> {
         let parsed = parse_sheet_url(url)?;
-        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{}", parsed.spreadsheet_id))
+        let body = self.spreadsheet_metadata(&parsed.spreadsheet_id).await?;
+        map_spreadsheet_info(&body, parsed.gid)
+    }
+
+    async fn spreadsheet_metadata(&self, spreadsheet_id: &str) -> Result<Value, String> {
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
         endpoint.query_pairs_mut().append_pair(
             "fields",
             "spreadsheetId,properties(title,spreadsheetTheme(themeColors(colorType,color))),sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor,gridProperties))",
         );
-        let endpoint_str = endpoint.to_string();
-        let body = self.get_authed(&endpoint_str).await?;
-        map_spreadsheet_info(&body, parsed.gid)
+        self.get_authed(endpoint.as_str()).await
     }
 
     pub async fn sheet_action(
@@ -333,7 +391,7 @@ impl GoogleSheetsApi {
         };
         let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
         let payload = json!({"requests": [request]});
-        let body = self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&payload)).await
+        let body = self.write_authed(self.http.post(&endpoint).json(&payload)).await
             .map_err(|e| if e.starts_with("NETWORK:") {
                 format!("OUTCOME_UNKNOWN: Chưa xác định thao tác sheet đã được áp dụng hay chưa. Hãy tải lại danh sách sheet và kiểm tra trước khi thử lại. ({e})")
             } else { e })?;
@@ -362,7 +420,7 @@ impl GoogleSheetsApi {
         }
         let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
         let body = json!({"requests": requests});
-        let body = self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&body))
+        let body = self.write_authed(self.http.post(&endpoint).json(&body))
             .await
             .map_err(|e| if e.starts_with("NETWORK:") {
                 format!("OUTCOME_UNKNOWN: Hãy tải lại Google Sheet để kiểm tra thao tác đã được áp dụng hay chưa. ({e})")
@@ -443,8 +501,7 @@ impl GoogleSheetsApi {
             .query_pairs_mut()
             .append_pair("fields", "version,modifiedTime,headRevisionId")
             .append_pair("supportsAllDrives", "true");
-        let endpoint_str = endpoint.to_string();
-        match self.get_authed(&endpoint_str).await {
+        match self.read_authed(self.http.get(endpoint), DRIVE_PROBE).await {
             Ok(body) => {
                 let version = body
                     .get("version")
@@ -552,9 +609,7 @@ impl GoogleSheetsApi {
         });
 
         let body = self
-            .send_authed(|client, token| {
-                client.post(&endpoint_str).bearer_auth(token).json(&payload)
-            })
+            .write_authed(self.http.post(&endpoint_str).json(&payload))
             .await?;
 
         let responses = body
@@ -674,10 +729,12 @@ mod sheet_action_tests {
             "sheets.data.rowData.values.userEnteredValue",
             "sheets.data.rowData.values.formattedValue",
             "sheets.data.rowData.values.note",
+            "sheets.data.rowData.values.effectiveFormat.numberFormat.type",
         ] {
             assert!(fast_leaves.iter().any(|leaf| leaf == field));
         }
-        assert!(!fast_leaves.iter().any(|leaf| leaf.contains("effectiveFormat") || leaf.contains("comments")));
+        assert!(!fast_leaves.iter().any(|leaf| leaf.contains("comments") ||
+            (leaf.contains("effectiveFormat") && !leaf.ends_with("numberFormat.type"))));
     }
 
     #[test]

@@ -65,6 +65,106 @@ function makeFakeApi(overrides = {}) {
   };
 }
 
+function sortFixture() {
+  const writes = [];
+  const remote = {
+    spreadsheetId: 'catalog', active: '10',
+    sheets: [
+      {id:'10', name:'2-4', color:'#000000'},
+      {id:'0', name:'HSKT', color:''},
+      {id:'12', name:'3', color:''},
+      {id:'14', name:'1-2', color:'#FF0000'}
+    ]
+  };
+  const api = makeFakeApi({
+    async gsheetOpen() { return structuredClone(remote); },
+    async gsheetSortTabs(id, expected, orderedIds) {
+      writes.push({id, expected, orderedIds});
+      if (!expected.every((t, i) => t.name === remote.sheets[i].name && t.id === remote.sheets[i].id))
+        throw 'STALE_TABS: Danh sách tab đã thay đổi.';
+      remote.sheets = orderedIds.map(id => remote.sheets.find(t => t.id === id));
+      remote.active = remote.sheets[0].id;
+      return structuredClone(remote);
+    }
+  });
+  return {api, client:new GoogleSheetClient(api, {pollMs:0}), remote, writes};
+}
+
+test('tab sorting previews live metadata, submits once and retains the active grid and cell history', async () => {
+  const {client, api, remote, writes} = sortFixture();
+  await client.open('catalog');
+  const grid = await client.sheet('10');
+  await client.edit('10', [{r:2, c:2, value:'456'}]);
+  remote.sheets[3].name = '1-1_2';
+  const expected = remote.sheets.map(({id, name}) => ({id, name}));
+  const report = await client.previewTabSort();
+  assert.equal(report.before[3].name, '1-1_2');
+  assert.equal(writes.length, 0);
+  remote.sheets[0].color = '#00AA00';
+  assert.equal(await client.applyTabSort(report), 3);
+  assert.deepEqual(writes, [{id:'catalog', expected, orderedIds:['0','14','12','10']}]);
+  const info = await client.info();
+  assert.deepEqual(info.sheets, remote.sheets);
+  assert.equal(info.active, '10');
+  assert.equal(info.canUndo, true);
+  assert.equal(await client.sheet('10'), grid);
+  assert.equal(grid.color, '#00AA00');
+  assert.equal(grid.cells.B2.raw, '456');
+  assert.equal(client.getSyncState().status, 'synced');
+  assert.equal(await client.applyTabSort(await client.previewTabSort()), 0);
+  assert.equal(writes.length, 1);
+  assert.equal(api.calls.update.length, 1);
+  assert.equal(api.calls.read.length, 1);
+});
+
+test('tab sorting refuses another workbook, modified plans and pending edits without submitting', async () => {
+  const {client, writes, api} = sortFixture();
+  await client.open('catalog');
+  const report = await client.previewTabSort();
+  await assert.rejects(client.applyTabSort({...report, spreadsheetId:'other'}), /bảng đang mở/);
+  await assert.rejects(client.applyTabSort({...report, after:report.before}), /không còn khớp/);
+  client.failedQueue.push({sheetId:'10', changes:[{r:1, c:1, value:'1'}]});
+  await assert.rejects(client.previewTabSort(), /đồng bộ/);
+  await assert.rejects(client.applyTabSort(report), /đồng bộ/);
+  assert.equal(writes.length, 0);
+  assert.equal(api.calls.update.length, 0);
+});
+
+test('a stale tab preview requires a fresh review without retrying or locking editing', async () => {
+  const {client, remote, writes} = sortFixture();
+  await client.open('catalog');
+  const report = await client.previewTabSort();
+  remote.sheets[1].name = 'DM';
+  await assert.rejects(client.applyTabSort(report), /Danh sách tab đã thay đổi/);
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  assert.equal(writes.length, 1);
+  const reviewed = await client.previewTabSort();
+  assert.equal(reviewed.after[0].name, 'DM');
+  await client.applyTabSort(reviewed);
+  assert.equal(writes.length, 2);
+});
+
+test('wrong or unverified sort results block further writes until reload', async () => {
+  for (const result of ['mismatch', 'unknown']) {
+    const {client, remote, api} = sortFixture();
+    await client.open('catalog');
+    const report = await client.previewTabSort();
+    let submitted = 0;
+    api.gsheetSortTabs = async () => {
+      submitted++;
+      if (result === 'mismatch') return remote;
+      throw 'OUTCOME_UNKNOWN: Chưa xác minh kết quả.';
+    };
+    await assert.rejects(client.applyTabSort(report), /Chưa xác minh/);
+    assert.equal(client.getSyncState().metadataUncertain, true);
+    assert.equal(client.getSyncState().pending, 0);
+    await assert.rejects(client.applyTabSort(report), /tải lại/);
+    assert.equal(submitted, 1);
+    await client.reload();
+    assert.equal(client.getSyncState().metadataUncertain, false);
+  }
+});
+
 test('parseGoogleSheetUrl parses full URLs with gid, query params, raw IDs and rejects invalid links', () => {
   assert.deepEqual(
     parseGoogleSheetUrl('https://docs.google.com/spreadsheets/d/1AbC_dEf-1234567890/edit#gid=98765'),
@@ -562,6 +662,7 @@ test('successful sheet action is not repeated when metadata refresh fails', asyn
   assert.equal((await client.info()).active, '20');
   assert.deepEqual((await client.info()).sheets.map(s => s.name), ['A','Copy']);
   assert.match(client.getSyncState().error, /Đã thực hiện thao tác/);
+  assert.match(client.getSyncState().error, /offline/);
   assert.equal(client.getSyncState().metadataUncertain, true);
   await assert.rejects(() => client.edit('10', [{ r: 1, c: 1, value: 'blocked' }]), /tải lại/);
   await assert.rejects(() => client.sheetAction('10', 'rename', 'Blocked'), /tải lại/);
@@ -955,6 +1056,115 @@ test('Drive revision gate skips Sheets read when revision is unchanged and syncs
   assert.equal(await client.pollSmart(), false);
   assert.equal(api.calls.read.length, 4);
   client.close();
+});
+
+test('a Drive timeout falls back to Sheets immediately and resumes gating after a full refresh', async () => {
+  let now = 10_000, probes = 0, fastReads = 0;
+  const api = makeFakeApi({
+    async gsheetCheckRevision() {
+      if (++probes === 2) throw 'NETWORK: Hết thời gian chờ đọc dữ liệu từ Google.';
+      return 'rev-1';
+    },
+    async gsheetFastPoll() {
+      fastReads++;
+      return structuredClone(api.sheetData['10']);
+    },
+  });
+  const client = new GoogleSheetClient(api, { now: () => now, pollMs: 1200, fastPollMs: 1800 });
+  await client.open('book');
+  client._stopPolling();
+  await client.sheet('10');
+  await client.pollSmart();
+  api.sheetData['10'].cells.A1.text = 'Changed';
+  api.sheetData['10'].widths[1] = 200;
+  assert.equal(await client.pollSmart(), true);
+  assert.equal((await client.sheet('10')).cells.A1.text, 'Changed');
+  assert.equal(client.getSyncState().status, 'synced');
+  assert.equal(client._nextPollDelay(), 1800);
+
+  now += 29_999;
+  await client.pollSmart();
+  assert.equal(probes, 2);
+  assert.equal(fastReads, 2);
+  assert.equal((await client.sheet('10')).widths[1], 120);
+
+  now++;
+  const fullRead = api.gsheetReadSheet;
+  api.gsheetReadSheet = async () => { throw Error('NETWORK: Sheets offline'); };
+  await client.pollSmart();
+  api.gsheetReadSheet = fullRead;
+  assert.equal(await client.pollSmart(), true);
+  assert.equal((await client.sheet('10')).widths[1], 200);
+  assert.equal(client._nextPollDelay(), 1200);
+  assert.equal(await client.pollSmart(), false);
+  assert.equal(probes, 5);
+  assert.equal(api.calls.read.length, 3);
+  assert.equal(fastReads, 2);
+  client.close();
+});
+
+test('Sheets failures during Drive downtime remain visible and recover after a successful read', async () => {
+  let probes = 0;
+  const api = makeFakeApi({
+    async gsheetCheckRevision() { probes++; throw Error('NETWORK: Drive offline'); },
+  });
+  const client = new GoogleSheetClient(api, { pollMs: 0, now: () => 100 });
+  await client.open('book');
+  await client.sheet('10');
+  const fullRead = api.gsheetReadSheet;
+  api.gsheetReadSheet = async () => { throw Error('NETWORK: Sheets offline'); };
+  await client.pollSmart();
+  await client.pollSmart();
+  assert.equal(client.getSyncState().status, 'synced');
+  await client.pollSmart();
+  assert.equal(client.getSyncState().error, 'NETWORK: Sheets offline');
+  assert.equal(client.getSyncState().pending, 0);
+  api.gsheetReadSheet = fullRead;
+  await client.pollSmart();
+  assert.equal(client.getSyncState().status, 'synced');
+  assert.equal(probes, 1);
+  client.close();
+});
+
+test('Drive quota and authentication errors do not trigger extra Sheets reads', async () => {
+  let error = 'RATE_LIMIT: quota';
+  const api = makeFakeApi({ async gsheetCheckRevision() { throw Error(error); } });
+  const client = new GoogleSheetClient(api, { pollMs: 1200, now: () => 100 });
+  await client.open('book');
+  client._stopPolling();
+  await client.sheet('10');
+  await client.pollSmart();
+  assert.ok(client._nextPollDelay() >= 10_000);
+  error = 'AUTH: expired';
+  await client.pollSmart();
+  assert.equal(client.getSyncState().error, error);
+  assert.equal(api.calls.read.length, 1);
+  client.close();
+});
+
+test('an obsolete or blocked Drive probe cannot start a fallback read', async () => {
+  for (const block of ['closed', 'activeSheetId', 'structureVersion', 'structureBusy', 'metadataUncertain', 'editing', 'pending']) {
+    let rejectProbe, editing = false;
+    const api = makeFakeApi({
+      gsheetCheckRevision: () => new Promise((_, reject) => { rejectProbe = reject; }),
+      async gsheetUpdateCells() { throw Error('NETWORK: write pending'); },
+    });
+    const client = new GoogleSheetClient(api, { pollMs: 0, shouldDeferPoll: () => editing });
+    await client.open('book');
+    await client.sheet('10');
+    const poll = client.pollSmart();
+    if (block === 'editing') editing = true;
+    else if (block === 'pending') await client.edit('10', [{ r: 1, c: 1, value: 'draft' }]);
+    else if (block === 'activeSheetId') client.activeSheetId = 'other';
+    else if (block === 'structureVersion') client.structureVersion++;
+    else client[block] = true;
+    rejectProbe(Error('NETWORK: Drive offline'));
+    assert.equal(await poll, false, block);
+    assert.equal(api.calls.read.length, 1, block);
+    assert.equal(client._driveRetryAt, 0, block);
+    if (block === 'pending') assert.equal(client.getSyncState().error, 'NETWORK: write pending');
+    client.close();
+  }
 });
 
 test('fallback 2-tier fast poll preserves local formatting/dimensions and periodically runs full read', async () => {

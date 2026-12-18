@@ -7,6 +7,8 @@
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
   let ToolDialog=null, catalogTask=null, catalogDocked=false;
+  let SortTabsDialog=null;
+  let MissingVolumesDialog=null;
   let overlayEditing=false;
   export function setOverlayEditing(v){overlayEditing=!!v;}
   import { countSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
@@ -15,6 +17,7 @@
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
   import { googleCellBorders } from './gsheet-borders.js';
+  import { cellEditValue } from './cell-edit-value.js';
   import { rangeTSV } from './clipboard-range.js';
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
@@ -85,7 +88,7 @@
     : (cell.r===anchor.r&&cell.c===anchor.c ? box(anchor,cell) : expandMergedRange(box(anchor,cell),mergeTable,nr,nc));
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
   $: selected=queuedCells.get(sheetId+':'+addr(cell.r,cell.c))||model?.cells[addr(cell.r,cell.c)]||{};
-  $: if(!editMode) draft=String(selected.raw??'');
+  $: if(!editMode) draft=cellEditValue(selected,info.liveSync);
   $: selectedStyle={...defaultStyle,...selected.style};
   $: fontChoice=selectedStyle.font||'Times New Roman';
   $: fontSize=String(selectedStyle.size||15);
@@ -111,7 +114,7 @@
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: doneSheetCount=countDoneSheets(info.sheets);
   $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
-  $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==String(selected.raw??'');
+  $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==cellEditValue(selected,info.liveSync);
   $: onstate({dirty:hasChanges,sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
@@ -396,7 +399,7 @@
   }
   export async function markSaved(keepHistory=false,name=fileName){state(await book.markSaved(keepHistory));fileName=name;status='Đã lưu '+fileName;}
   export function finishExport(){frozen=false;}
-  export function hasPendingChanges(){return (info.liveSync?syncState.pending>0:dirty)||!!pending||!!editMode&&draft!==String(selected.raw??'');}
+  export function hasPendingChanges(){return (info.liveSync?syncState.pending>0:dirty)||!!pending||!!editMode&&draft!==cellEditValue(selected,info.liveSync);}
   export async function editOverlayCell(target,value){
     // Never retarget an overlay edit to the current selection or a different sheet.
     await tail;
@@ -509,7 +512,7 @@
     if(!editMode||!editingAt)return Promise.resolve();
     const id=sheetId,p=editingAt,v=draft,old=cellOf(p.r,p.c);
     editMode='';editingAt=null;
-    if(String(old.raw??'')===v)return committing||Promise.resolve();
+    if(cellEditValue(old,info.liveSync)===v)return committing||Promise.resolve();
     const key=id+':'+addr(p.r,p.c),raw=v.startsWith("'")?v.slice(1):v;
     const preview={...old,raw,text:raw,formula:v.startsWith('=')&&v.length>1};
     queuedCells.set(key,preview);queuedCells=queuedCells;
@@ -529,7 +532,7 @@
     if(!ready())return;
     navigationId++;
     if(status.startsWith('Đang mở tab '))status=model.name;
-    editingAt={...cell};draft=value??String(cellOf(cell.r,cell.c).raw??'');editMode=where;
+    editingAt={...cell};draft=value??cellEditValue(cellOf(cell.r,cell.c),info.liveSync);editMode=where;
     if(where==='cell')tick().then(()=>{if(input){input.focus();input.selectionStart=input.selectionEnd=input.value.length;}});
   }
   function canonical(r,c){const m=intersectMerges(mergeTable,r,r,c,c)[0];return m?{r:m.r1,c:m.c1}:{r,c};}
@@ -572,7 +575,7 @@
   }
   function editorKey(e){
     if(e.isComposing)return;
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=String(selected.raw??'');focusGrid();}
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=cellEditValue(selected,info.liveSync);focusGrid();}
     else if(e.key==='Enter'&&e.altKey&&editMode==='cell'){e.preventDefault();const t=e.currentTarget;t.setRangeText('\n',t.selectionStart,t.selectionEnd,'end');draft=t.value;}
     else if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();e.stopPropagation();const [dr,dc]=editorMove(e.key,e.shiftKey,enterDown);
       fire(commitEdit());
@@ -1139,6 +1142,8 @@
   }
   export async function openCatalogTool(kind,fileKey){
     if(!book||working||frozen)return;
+    if(!['serials','highlights','sortTabs','missingVolumes'].includes(kind))
+      throw Error('Không nhận diện được công cụ hồ sơ. Hãy tải lại ứng dụng.');
     const source=book;
     const key=info.liveSync?info.spreadsheetId:fileKey;
     if(!key)throw Error('Không xác định được bảng. Hãy mở lại tệp.');
@@ -1147,12 +1152,25 @@
     await tail;
     if(book!==source||working||frozen)return;
     if(pending||editMode||overlayEditing)throw Error('Hãy hoàn tất ô đang sửa trước khi xử lý hồ sơ.');
+    if(kind==='sortTabs'&&(!info.liveSync||tabReason))throw Error(tabReason||'Chỉ sắp xếp tab trên Google Sheets.');
     working=true;frozen=true;axisMenu=null;hoverNote=null;
     if(kind==='highlights'&&catalogDocked){
       catalogDocked=false;
       return;
     }
     try{
+      if(kind==='missingVolumes'){
+        const {default:Dialog}=await import('./excel/MissingVolumesDialog.svelte');
+        if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+        MissingVolumesDialog=Dialog;
+        return;
+      }
+      if(kind==='sortTabs'){
+        const {default:Dialog}=await import('./excel/SortTabsDialog.svelte');
+        if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+        SortTabsDialog=Dialog;
+        return;
+      }
       const docKey=(info.liveSync?'google:':'excel:')+key;
       const [{default:Dialog},tool]=kind==='highlights'
         ? await Promise.all([import('./excel/HighlightIssuesDialog.svelte'),import('./catalog-highlights.js')])
@@ -1165,6 +1183,37 @@
       ToolDialog=Dialog;
     }catch(e){working=false;frozen=false;throw e;}
   }
+  function applyTabSort(report){
+    return serial(async()=>{
+      const count=await book.applyTabSort(report);
+      info=await book.info();
+      state(info);hits=[];queryVersion++;
+      model=await book.sheet(sheetId);
+      status='Đã sắp xếp và xác minh thứ tự tab trên Google Sheets. '+count+' tab đổi vị trí.';
+    });
+  }
+  function closeTabSort(){
+    SortTabsDialog=null;working=false;frozen=false;
+    tick().then(focusGrid);
+  }
+  function closeMissingVolumes(){
+    MissingVolumesDialog=null;working=false;frozen=false;
+    tick().then(focusGrid);
+  }
+  function createIssueReport(){
+    return serial(async()=>{
+      const created=await catalogTask.createReport();
+      info=await book.info();
+      state(info);hits=[];queryVersion++;
+      status='Đã tạo tab '+created.name+' trên Google Sheets.';
+      return created;
+    });
+  }
+  function openIssueReport(id){
+    closeCatalogTool();
+    onshowexcel();
+    changeSheet(id);
+  }
   async function applyCatalogTool(report,options){
     return serial(async()=>{
       try{
@@ -1173,7 +1222,7 @@
         const count=applied.reduce((sum,t)=>sum+t.changes.length,0);
         const summary=catalogTask.restorePreview
           ? (report.restore?'Đã khôi phục ':'Đã đánh lại ')+count+' ô STT'
-          : 'Đã bôi đỏ '+count+' ô';
+          : (report.mode==='clear'?'Đã bỏ nền đỏ ':'Đã bôi đỏ ')+count+' ô';
         status=summary+' trên '+applied.length+' tab.'+
           (!info.liveSync&&count?' Nhấn Ctrl+S để lưu Excel.':'');
         return result;
@@ -1187,8 +1236,20 @@
       }
     });
   }
+  async function clearCatalogBackgrounds(options){
+    return serial(async()=>{
+      try {
+        const result=await catalogTask.clearAll(options);
+        status=result.message;
+        return result;
+      } finally {
+        info=await book.info(); state(info); hits=[]; queryVersion++;
+        if(!syncState.metadataUncertain){model=await book.sheet(sheetId); modelGen++;}
+      }
+    });
+  }
   function clearCatalogTool(){
-    ToolDialog=null;catalogTask=null;catalogDocked=false;
+    ToolDialog=null;catalogTask=null;catalogDocked=false;SortTabsDialog=null;MissingVolumesDialog=null;
   }
   function closeCatalogTool(){
     if(!catalogDocked){working=false;frozen=false;}
@@ -1352,11 +1413,21 @@
       {/if}
     </div>
   </div>
+  {#if SortTabsDialog}
+    <svelte:component this={SortTabsDialog} {fileName} onscan={()=>book.previewTabSort()}
+      onapply={applyTabSort} onclose={closeTabSort}/>
+  {/if}
+  {#if MissingVolumesDialog}
+    <svelte:component this={MissingVolumesDialog} {fileName} liveSync={!!info.liveSync}
+      onscan={async()=>info.liveSync ? (await book.previewTabSort()).before : (await book.info()).sheets}
+      onclose={closeMissingVolumes}/>
+  {/if}
   {#if ToolDialog && catalogTask}
     <svelte:component this={ToolDialog}
       {fileName} liveSync={!!info.liveSync}
       {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
-        : {activeSheetName:model?.name||'',onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog})}
+        : {activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
+          onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
       onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
     />
   {/if}

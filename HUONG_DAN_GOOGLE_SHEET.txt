@@ -54,6 +54,26 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
   định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
   hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
   lại ngay cả dữ liệu và danh sách tab.
+- Khi Google phản hồi chậm hoặc kết nối bị gián đoạn, ứng dụng tự thử đọc lại.
+  Nếu Google Drive tạm thời không trả về phiên bản của bảng, ứng dụng sẽ
+  kiểm tra trực tiếp trên Google Sheets rồi thử kết nối lại với Drive.
+
+SẮP XẾP TẤT CẢ TAB
+- Vào Công cụ hồ sơ → Sắp xếp tất cả tab. So sánh hai cột Hiện tại và
+  Sau khi xếp. Bấm Hủy để giữ thứ tự cũ hoặc Áp dụng để ghi lên Google Sheets.
+- Các tab bắt đầu bằng chữ lên đầu, giữ thứ tự cũ trong nhóm. Tiếp theo là
+  các tab xếp tăng dần theo số hộp, số hồ sơ rồi số phụ. Mã gốc đứng trước
+  các mã có số phụ, chẳng hạn 1-1 → 1-1_1 → 1-1-2 → 1-1.3.
+- Phần ghi chú sau khoảng trắng hoặc trong ngoặc được giữ nguyên và không
+  ảnh hưởng đến thứ tự mã hồ sơ. Khi cùng số phụ, dấu chấm đứng trước dấu phẩy.
+  Ví dụ 51-221 → 52-222 (Nguyễn Văn A) → 52-222.1 → 52-222,1.
+- Tab chỉ có số được xem là thiếu số hộp. Ứng dụng chèn tab này trước hồ sơ
+  đầu tiên có số lớn hơn, kể cả khi số hồ sơ bắt đầu lại ở hộp sau.
+  Ví dụ HSKT → DM → 1-1 → 1-1_1 → 1-2 → 3 → 2-4.
+- Tab có tên không nhận diện được xếp cuối theo thứ tự cũ. Tab ẩn giữ nguyên
+  vị trí. Ứng dụng chỉ đổi vị trí tab và giữ nguyên tên, màu cùng nội dung.
+- Nếu danh sách tab thay đổi sau khi xem trước, bấm Đọc lại danh sách để
+  kiểm tra lại. Nếu chưa xác minh được kết quả, đóng hộp thoại và nhấn F5.
 
 ĐÁNH LẠI STT HÀNG LOẠT
 - Đợi các ô đang sửa đồng bộ xong. Vào Công cụ hồ sơ → Đánh lại STT hàng loạt.
@@ -87,6 +107,9 @@ KIỂM TRA LỖI HỒ SƠ VÀ BÔI ĐỎ
    - F · Tờ số / Trang số nhận một số hoặc một khoảng, ví dụ 1-2, 3, 4-6.
      Ô trống, chữ “Khuyết”, số tờ bị thiếu, trùng hoặc lùi đều được báo lỗi.
      Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
+     Nếu F6 trống, ứng dụng báo cả F6 và F5 vì chưa xác định được tờ cuối
+     của hồ sơ trước. Chọn cả hai ô để bôi đỏ. Chỉ tô ô trống sẽ chỉ tô F6
+     nếu F5 đã có nội dung.
 - Bấm tên tab rồi chọn một lỗi để đi đến ô tương ứng. Danh sách lỗi
   nằm dưới bảng để bạn sửa ô, chuyển trang hoặc chọn tab có lỗi khác.
   Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích.
@@ -101,3 +124,18 @@ KIỂM TRA LỖI HỒ SƠ VÀ BÔI ĐỎ
   và màu chữ được giữ nguyên. Khôi phục STT chỉ áp dụng cho STT.
 - Ứng dụng đọc lại trước và sau khi tô. Tránh chỉnh sửa hoặc sắp xếp đồng thời.
   Kiểm tra kết quả của từng tab nếu bạn bấm Dừng hoặc thấy cảnh báo.
+
+TẠO TAB REPORT TỪ KẾT QUẢ KIỂM TRA LỖI
+- Mở Google Sheet, vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ, chọn phạm vi
+  và các cột cần kiểm tra. Bấm Quét lỗi rồi bấm Tạo tab Report.
+- Mỗi lần bấm sẽ tạo một tab mới ở cuối bảng, ví dụ Report 2026-12-17 19-25-30.
+  Tên tab dùng giờ Việt Nam khi tạo báo cáo. Nếu tên đã tồn tại, ứng dụng
+  thêm (2), (3)… để giữ nguyên các báo cáo cũ.
+- Dòng đầu ghi thời gian quét, phạm vi, các cột đã kiểm tra và số lỗi.
+  Mỗi lỗi có tên tab, địa chỉ ô, cột kiểm tra, giá trị khi quét, lý do và
+  ghi chú. Tab có tên bắt đầu bằng số nhưng chưa kiểm tra được sẽ có cảnh báo.
+- Báo cáo lấy toàn bộ lỗi của lần quét gần nhất, kể cả ô chưa tích, ô gộp,
+  ô bị khóa và ô đã đỏ. Các lựa chọn tô màu vẫn được giữ nguyên. Có thể tạo
+  báo cáo khi không phát hiện lỗi. Nếu đã sửa dữ liệu, bấm Quét lỗi lần nữa
+  để cập nhật kết quả trước khi tạo báo cáo.
+- Bấm Mở tab Report để xem báo cáo vừa tạo hoặc Đóng để giữ tab đang mở.

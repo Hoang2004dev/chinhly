@@ -1,7 +1,7 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::{
-    CatalogTab, GoogleSheetsApi, HighlightBatch, HighlightSheet, SerialBatch, SerialSheet,
-    SheetActionResult,
+    CatalogTab, GoogleSheetsApi, HighlightBatch, HighlightSheet, IssueReport, IssueReportResult,
+    SerialBatch, SerialSheet, SheetActionResult,
 };
 use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
@@ -583,6 +583,16 @@ async fn gsheet_open(url: String, api: State<'_, Arc<GoogleSheetsApi>>) -> Res<G
 }
 
 #[tauri::command]
+async fn gsheet_sort_tabs(
+    spreadsheet_id: String,
+    expected: Vec<CatalogTab>,
+    ordered_ids: Vec<String>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<GSheetInfo> {
+    api.sort_tabs(&spreadsheet_id, &expected, &ordered_ids).await
+}
+
+#[tauri::command]
 async fn gsheet_read_serials(
     spreadsheet_id: String,
     tabs: Vec<CatalogTab>,
@@ -617,6 +627,15 @@ async fn gsheet_write_highlights(
     api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<()> {
     api.write_highlights(&spreadsheet_id, batches).await
+}
+
+#[tauri::command]
+async fn gsheet_create_issue_report(
+    spreadsheet_id: String,
+    report: IssueReport,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<IssueReportResult> {
+    api.create_issue_report(&spreadsheet_id, &report).await
 }
 
 #[tauri::command]
@@ -736,10 +755,12 @@ pub fn run() {
             google_auth_status,
             google_save_service_account_config,
             gsheet_open,
+            gsheet_sort_tabs,
             gsheet_read_serials,
             gsheet_write_serials,
             gsheet_read_highlights,
             gsheet_write_highlights,
+            gsheet_create_issue_report,
             gsheet_read_sheet,
             gsheet_poll_sheet,
             gsheet_fast_poll,

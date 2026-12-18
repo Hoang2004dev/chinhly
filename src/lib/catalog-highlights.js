@@ -1,4 +1,6 @@
-import { createCatalogTask, fingerprint, outcome, tabRef } from './catalog-batch.js';
+import { createCatalogTask, fingerprint, outcome, tabRef, MAX_TABS } from './catalog-batch.js';
+import { buildIssueReport } from './issue-report.js';
+import { tabColorKey } from './tab-color-filter.js';
 
 const FIRST = 5;
 const COLUMNS = ['A','B','C','F'];
@@ -6,12 +8,18 @@ const RED = '#EA3323';
 const display = cell => String(cell?.text ?? '');
 const normalizedDigits = digits => digits.replace(/^0+(?=\d)/, '');
 
-function settings({scope = 'all', columns = COLUMNS} = {}) {
+function settings({scope = 'all', columns = COLUMNS, mode = 'check', tabColors = null} = {}) {
   if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
   if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B, C và F.');
   if (scope !== 'current' && scope !== 'all') throw Error('Phạm vi quét không hợp lệ.');
-  return {scope, columns:[...new Set(columns)]};
+  if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
+  if (tabColors !== null && (!Array.isArray(tabColors) || !tabColors.length ||
+      tabColors.some(c => c !== '' && !/^#[0-9A-F]{6}$/.test(c))))
+    throw Error('Hãy chọn ít nhất một màu tab hợp lệ.');
+  return {scope, columns:[...new Set(columns)], mode, tabColors:tabColors && [...new Set(tabColors)]};
 }
+
+const matchesTabColor = (tab, options) => options.tabColors === null || options.tabColors.includes(tabColorKey(tab.color));
 
 // The STT always refers to the position of the record, even after an earlier mistake.
 function checkSerial(rows, flag) {
@@ -24,7 +32,7 @@ function checkSerial(rows, flag) {
 }
 
 function checkSymbols(rows, flag) {
-  // Match by the leading number, independently of suffix and zero padding.
+  // Compare the leading number and any attached letter suffix independently of slash symbols.
   // Avoid Number coercion so even very long identifiers compare exactly.
   const first = new Map();
   let previous;
@@ -35,20 +43,22 @@ function checkSymbols(rows, flag) {
       continue;
     }
     const parts = text.split('/').map(part => part.trim());
-    if (!/^\d+$/.test(parts[0]) || parts.some(part => !part)) {
+    const match = /^(\d+)([a-z]?)$/i.exec(parts[0]);
+    if (!match || parts.some(part => !part)) {
       flag(row, 'B', 'Cần ghi số hoặc số/ký hiệu, ví dụ 123 hoặc 123/QĐ.');
       continue;
     }
-    const number = normalizedDigits(parts[0]);
-    const original = first.get(number);
+    const number = normalizedDigits(match[1]);
+    const identity = number + match[2].toLowerCase();
+    const original = first.get(identity);
     if (original) {
       if (!original.duplicate) {
-        flag(original.row, 'B', 'Trùng số ' + number + ' với B' + row.r + '.');
+        flag(original.row, 'B', 'Trùng số ' + identity + ' với B' + row.r + '.');
         original.duplicate = true;
       }
-      flag(row, 'B', 'Trùng số ' + number + ' với B' + original.row.r + '.');
+      flag(row, 'B', 'Trùng số ' + identity + ' với B' + original.row.r + '.');
     } else {
-      first.set(number, {row, duplicate:false});
+      first.set(identity, {row, duplicate:false});
       if (previous && (number.length < previous.number.length ||
           (number.length === previous.number.length && number < previous.number))) {
         flag(row, 'B', 'Số ' + number + ' nhỏ hơn ' + previous.number + ' ở B' + previous.r + '.');
@@ -64,9 +74,9 @@ function checkDates(rows, flag) {
       flag(row, 'C', 'Thiếu ngày tháng.');
       continue;
     }
-    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(row.C);
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(row.C);
     if (!m || row.wrongDateFormat) {
-      flag(row, 'C', 'Cần đúng định dạng dd/mm/yyyy, ví dụ 05/09/2024.');
+      flag(row, 'C', 'Cần ghi ngày/tháng/năm, ví dụ 2/12/2022 hoặc 05/09/2024.');
       continue;
     }
     const day = Number(m[1]), month = Number(m[2]), year = Number(m[3]);
@@ -83,6 +93,8 @@ function checkFolios(rows, flag) {
     const text = row.F.trim();
     const match = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(text);
     if (!match) {
+      if (!text && previous)
+        flag(previous.row, 'F', `F${row.r} trống nên chưa thể xác định tờ cuối của hồ sơ này.`);
       flag(row, 'F', text ? 'Cần ghi một số tờ hoặc một khoảng, ví dụ 1 hoặc 1-2.' : 'Thiếu số tờ.');
       previous = null;
       continue;
@@ -96,13 +108,13 @@ function checkFolios(rows, flag) {
     if (previous && start !== previous.end + 1n) {
       const expected = previous.end + 1n;
       if (start < expected) {
-        flag(row, 'F', `Số tờ trùng hoặc lùi so với F${previous.r}. Cần bắt đầu từ tờ ${expected}.`);
+        flag(row, 'F', `Số tờ trùng hoặc lùi so với F${previous.row.r}. Cần bắt đầu từ tờ ${expected}.`);
       } else {
         const missing = start === expected + 1n ? expected : `${expected}-${start - 1n}`;
-        flag(row, 'F', `Khuyết tờ ${missing} sau F${previous.r}.`);
+        flag(row, 'F', `Khuyết tờ ${missing} sau F${previous.row.r}.`);
       }
     }
-    previous = {end, r:row.r};
+    previous = {end, row};
   }
 }
 
@@ -186,7 +198,9 @@ export async function planHighlights(sheet, options = {}) {
     const text = row[kind];
     const blank = !text.trim();
     const sample = blank ? '(trống)' : text.length > 120 ? text.slice(0,117)+'…' : text;
-    issuesByAddress.set(address,{r,c,address,kind,sample,reason,blocked,blank,fill});
+    const issue = {r,c,address,kind,sample,reason,blocked,blank,fill};
+    if (!blank && text.length > 120) issue.fullValue = text;
+    issuesByAddress.set(address, issue);
   }
   for (const column of columns) checks[column](rows,flag);
   const issues = [...issuesByAddress.values()].sort((a,b) => a.r-b.r || a.c-b.c);
@@ -203,12 +217,119 @@ export async function planHighlights(sheet, options = {}) {
   return {...base,status:'ready',afterHash:await highlightHash(sheet,issues,issue => !issue.blocked)};
 }
 
+const clearHash = (sheet, changes, cleared = false) => fingerprint(sheet,
+  changes.map(({address}) => [address, cleared ? '' : String(sheet.cells?.[address]?.fill || '').toUpperCase()]));
+
+export async function planClearHighlights(sheet, options = {}) {
+  const {columns} = settings(options);
+  if (!/^\d/.test(sheet.name)) return outcome(sheet,'skipped','Tên tab không bắt đầu bằng số.');
+  if (sheet.truncated) return outcome(sheet,'skipped','Dữ liệu vượt phạm vi kiểm tra.');
+  if (!sheet.signature || !sheet.cells || !Array.isArray(sheet.merges))
+    throw Error(sheet.error || 'Không đọc đủ dữ liệu để kiểm tra.');
+  const issues = [];
+  for (const [address, cell] of Object.entries(sheet.cells)) {
+    const match = /^([ABCF])(\d+)$/.exec(address);
+    if (!match || !columns.includes(match[1]) || Number(match[2]) < FIRST ||
+        String(cell.fill || '').toUpperCase() !== RED) continue;
+    const r = Number(match[2]), c = match[1].charCodeAt(0)-64;
+    const merged = sheet.merges.some(m => m.r1 <= r && m.r2 >= r && m.c1 <= c && m.c2 >= c);
+    const blocked = c > sheet.maxCol ? 'missing' : merged ? 'merged' : sheet.protected || cell.locked ? 'locked' : '';
+    const text = display(cell);
+    issues.push({r,c,address,kind:match[1],sample:text.trim() ? text.slice(0,120) : '(trống)',
+      reason:'Đang có nền đỏ #EA3323.', blocked, blank:!text.trim(),fill:RED});
+  }
+  issues.sort((a,b) => a.r-b.r || a.c-b.c);
+  const changes = issues.filter(issue => !issue.blocked);
+  const base = {...tabRef(sheet),signature:sheet.signature,issues,changes,
+    beforeHash:await clearHash(sheet,changes), afterHash:await clearHash(sheet,changes,true),
+    reason:issues.length > changes.length ? (issues.length-changes.length)+' ô gộp, bị khóa hoặc ngoài bảng.' : ''};
+  return {...base,status:changes.length ? 'ready' : issues.length ? 'review' : 'correct'};
+}
+
+function selectClears({selection}) {
+  if (selection !== undefined && !(selection instanceof Map)) throw Error('Danh sách ô đã chọn không hợp lệ.');
+  const selected = selection && new Map([...selection].map(([id, addresses]) => {
+    if (!(addresses instanceof Set)) throw Error('Danh sách ô đã chọn không hợp lệ.');
+    return [id, new Set(addresses)];
+  }));
+  return async plan => {
+    if (plan.status !== 'ready') return plan;
+    const changes = plan.changes.filter(issue => !selected || selected.get(plan.id)?.has(issue.address));
+    if (!changes.length) return {...plan, changes, status:'unselected'};
+    const snapshot = {...plan,cells:Object.fromEntries(plan.issues.map(issue => [issue.address,{fill:issue.fill}]))};
+    return {...plan,changes,beforeHash:await clearHash(snapshot,changes),afterHash:await clearHash(snapshot,changes,true)};
+  };
+}
+
 export function createHighlightTask(book, key, activeSheetId) {
-  return createCatalogTask(book,key,{
-    label:'kiểm tra lỗi hồ sơ', settings, plan:planHighlights, select:selectHighlights,
+  const task = createCatalogTask(book,key,{
+    label:'kiểm tra lỗi hồ sơ', settings, plan:planHighlights, select:selectHighlights, acceptTab:matchesTabColor,
     get activeSheetId() { return typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId; },
     read:(source,tabs) => source.readHighlights(tabs),
     write:(source,batches) => source.writeHighlights(batches),
     serialize:({r,c}) => ({r,c})
   });
+  const clearTask = createCatalogTask(book,key,{
+    label:'bỏ nền đỏ', settings, plan:planClearHighlights, select:selectClears, acceptTab:matchesTabColor,
+    get activeSheetId() { return typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId; },
+    read:(source,tabs) => source.readHighlights(tabs),
+    write:(source,batches) => source.writeHighlights(batches.map(batch => ({...batch,clear:true}))),
+    serialize:({r,c}) => ({r,c}),
+    verify:async (sheet, row) => (await clearHash(sheet,row.changes)) === row.afterHash
+  });
+  const combined = {
+    ...task,
+    async clearAll(options = {}) {
+      if (!book.liveSync) throw Error('Bỏ nền toàn tab hiện chỉ hỗ trợ Google Sheets.');
+      const {scope = 'all', tabColors = null, isCancelled = () => false, onProgress} = options;
+      if (!['all', 'current'].includes(scope) || (tabColors !== null && (!Array.isArray(tabColors) || !tabColors.length)))
+        throw Error('Phạm vi hoặc màu tab không hợp lệ.');
+      return book.withCatalogBatch(async source => {
+        const active = typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId;
+        const tabs = source.tabs.filter(t => (scope === 'current' ? t.id === active : /^\d/.test(t.name)) && matchesTabColor(t, {tabColors}));
+        if (!tabs.length) throw Error('Không có tab phù hợp với phạm vi và màu đã chọn.');
+        const rows = [];
+        for (let i = 0; i < tabs.length; i += MAX_TABS) {
+          if (isCancelled()) break;
+          const group = tabs.slice(i, i + MAX_TABS);
+          onProgress?.({current:rows.length, total:tabs.length, name:group[0].name});
+          try {
+            await source.writeHighlights(group.map(tab => ({id:tab.id, changes:[], clear:true, whole_sheet:true})));
+            rows.push(...group.map(tab => ({...tab, status:'applied', changes:[]})));
+            onProgress?.({current:rows.length, total:tabs.length, name:group.at(-1).name});
+          } catch (err) {
+            const reason = String(err?.message || err);
+            rows.push(...group.map(tab => ({...tab, status:'unknown', changes:[], reason})));
+            break;
+          }
+        }
+        const done = rows.filter(row => row.status === 'applied').length;
+        const failed = rows.filter(row => row.status === 'unknown');
+        return {rows, mode:'clearAll', message: failed.length
+          ? `Đã bỏ nền ${done}/${tabs.length} tab. Chưa xác định kết quả của ${failed.length} tab: ${failed.map(tab => tab.name).join(', ')}. ${failed[0].reason} Hãy kiểm tra các tab này trước khi thử lại.`
+          : `Đã bỏ nền ${done}/${tabs.length} tab${isCancelled() ? ' (đã dừng)' : ''}.`};
+      });
+    },
+    async scan(options = {}) { return options.mode === 'clear' ? clearTask.scan(options) : task.scan(options); },
+    async apply(report, options) { return report.mode === 'clear' ? clearTask.apply(report,options) : task.apply(report,options); }
+  };
+  if (!book.liveSync) return combined;
+
+  // Applying a selection replaces the displayed results. Keep the original
+  // scan so a report always covers the same findings, before or after filling.
+  let snapshot = null;
+  return {
+    ...combined,
+    async scan(options) {
+      snapshot = null;
+      const scannedAt = new Date().toISOString();
+      const scan = await combined.scan(options);
+      if (!scan.cancelled && options?.mode !== 'clear') snapshot = {...scan, scannedAt};
+      return scan;
+    },
+    async createReport() {
+      if (!snapshot) throw Error('Hãy quét lỗi trước khi tạo tab Report.');
+      return book.createIssueReport(key, buildIssueReport(snapshot));
+    }
+  };
 }

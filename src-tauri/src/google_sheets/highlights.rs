@@ -46,6 +46,10 @@ struct HighlightCell {
 pub struct HighlightBatch {
     id: String,
     changes: Vec<HighlightChange>,
+    #[serde(default)]
+    clear: bool,
+    #[serde(default)]
+    whole_sheet: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -138,7 +142,9 @@ fn wrong_date_format(format: &Value) -> bool {
             _ => normalized.push(ch.to_ascii_lowercase()),
         }
     }
-    normalized.contains(['d', 'y']) && normalized.trim() != "dd/mm/yyyy"
+    let fields: Vec<char> = normalized.chars().filter(|ch| matches!(ch, 'd' | 'm' | 'y'))
+        .fold(Vec::new(), |mut fields, ch| { if fields.last() != Some(&ch) { fields.push(ch); } fields });
+    fields.len() >= 3 && fields[..3] != ['d', 'm', 'y']
 }
 
 fn compact_sheet(tab: &CatalogTab, grid: CatalogGrid) -> Result<HighlightSheet, String> {
@@ -214,8 +220,19 @@ fn write_requests(batches: &mut [HighlightBatch]) -> Result<Vec<Value>, String> 
     let mut requests = Vec::new();
     for batch in batches {
         let id = sheet_number(&batch.id)?;
-        if !seen.insert(id) || batch.changes.is_empty() {
+        if !seen.insert(id) || (!batch.whole_sheet && batch.changes.is_empty()) {
             return Err("Tab bị trùng hoặc không có ô cần tô.".into());
+        }
+        if batch.whole_sheet {
+            if !batch.clear || !batch.changes.is_empty() {
+                return Err("Yêu cầu bỏ nền toàn tab không hợp lệ.".into());
+            }
+            requests.push(json!({"repeatCell":{
+                "range":{"sheetId":id},
+                "cell":{"userEnteredFormat":{}},
+                "fields":"userEnteredFormat.backgroundColorStyle,userEnteredFormat.backgroundColor"
+            }}));
+            continue;
         }
         batch.changes.sort_unstable_by_key(|ch| (ch.c, ch.r));
         let mut regions: Vec<GSheetMerge> = Vec::new();
@@ -248,13 +265,18 @@ fn write_requests(batches: &mut [HighlightBatch]) -> Result<Vec<Value>, String> 
             {
                 run.c2 = next.c2;
             }
+            let (cell, fields) = if batch.clear {
+                (json!({"userEnteredFormat":{}}), "userEnteredFormat.backgroundColorStyle,userEnteredFormat.backgroundColor")
+            } else {
+                (json!({"userEnteredFormat":{"backgroundColorStyle":{"rgbColor":{
+                    "red":234.0/255.0,"green":51.0/255.0,"blue":35.0/255.0
+                }}}}), "userEnteredFormat.backgroundColorStyle")
+            };
             requests.push(json!({"repeatCell":{
                 "range":{"sheetId":id,"startRowIndex":run.r1-1,"endRowIndex":run.r2,
                     "startColumnIndex":run.c1-1,"endColumnIndex":run.c2},
-                "cell":{"userEnteredFormat":{"backgroundColorStyle":{"rgbColor":{
-                    "red":234.0/255.0,"green":51.0/255.0,"blue":35.0/255.0
-                }}}},
-                "fields":"userEnteredFormat.backgroundColorStyle"
+                "cell":cell,
+                "fields":fields
             }}));
         }
     }
@@ -357,6 +379,29 @@ mod tests {
         assert!(read(hidden).is_err());
     }
     #[test]
+    fn clear_whole_sheet_only_resets_background() {
+        let mut batches: Vec<HighlightBatch> = serde_json::from_value(json!([
+            {"id":"10","clear":true,"whole_sheet":true,"changes":[]}
+        ])).unwrap();
+        let requests = write_requests(&mut batches).unwrap();
+        assert_eq!(requests[0]["repeatCell"]["range"], json!({"sheetId":10}));
+        assert_eq!(requests[0]["repeatCell"]["fields"], "userEnteredFormat.backgroundColorStyle,userEnteredFormat.backgroundColor");
+        assert_eq!(requests[0]["repeatCell"]["cell"], json!({"userEnteredFormat":{}}));
+    }
+
+    #[test]
+    fn clear_red_resets_only_background_fields() {
+        let mut batches: Vec<HighlightBatch> = serde_json::from_value(json!([
+            {"id":"10","clear":true,"changes":[{"r":5,"c":3}]}
+        ])).unwrap();
+        let requests = write_requests(&mut batches).unwrap();
+        let change = &requests[0]["repeatCell"];
+        assert_eq!(change["range"]["sheetId"], 10);
+        assert_eq!(change["fields"], "userEnteredFormat.backgroundColorStyle,userEnteredFormat.backgroundColor");
+        assert_eq!(change["cell"], json!({"userEnteredFormat":{}}));
+    }
+
+    #[test]
     fn numeric_dates_check_explicit_column_c_patterns_only() {
         let mut data = example();
         let value = &mut data["sheets"][0]["data"][0]["rowData"][0]["values"][2];
@@ -370,10 +415,7 @@ mod tests {
         };
         for pattern in [
             "mm/dd/yyyy",
-            "d/m/yyyy",
             "yyyy-mm-dd",
-            "dd-mm-yyyy",
-            "dd/mm/yy",
         ] {
             assert_eq!(
                 snapshot(json!({"type":"DATE","pattern":pattern})),
@@ -385,6 +427,8 @@ mod tests {
             json!({"type":"DATE","pattern":""}),
             json!({"type":"NUMBER","pattern":"mm/dd/yyyy"}),
             json!({"type":"DATE","pattern":"dd/mm/yyyy"}),
+            json!({"type":"DATE","pattern":"d/m/yyyy"}),
+            json!({"type":"DATE","pattern":"dd/mm/yy"}),
             json!({"type":"DATE","pattern":"dd\\/mm\\/yyyy;@"}),
             json!({"type":"DATE","pattern":"DD\"/\"MM\"/\"YYYY"}),
             json!({"type":"DATE","pattern":"[$-vi-VN]dd/mm/yyyy"}),
@@ -527,6 +571,8 @@ mod tests {
         let batch = |i: usize| HighlightBatch {
             id: i.to_string(),
             changes: vec![HighlightChange { r: 5, c: 2 }],
+            clear: false,
+            whole_sheet: false,
         };
         assert!(write_requests(&mut [batch(1), batch(1)]).is_err());
         assert!(write_requests(&mut (0..=MAX_TABS).map(batch).collect::<Vec<_>>()).is_err());

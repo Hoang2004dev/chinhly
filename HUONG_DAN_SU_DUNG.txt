@@ -80,6 +80,9 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    - F · Tờ số / Trang số nhận một số hoặc một khoảng, ví dụ 1-2, 3, 4-6.
      Ô trống, chữ “Khuyết”, số tờ bị thiếu, trùng hoặc lùi đều được báo lỗi.
      Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
+     Nếu F6 trống, ứng dụng báo cả F6 và F5 vì chưa xác định được tờ cuối
+     của hồ sơ trước. Chọn cả hai ô để bôi đỏ. Chỉ tô ô trống sẽ chỉ tô F6
+     nếu F5 đã có nội dung.
    Nhấp tên tab rồi chọn một lỗi để đi đến ô tương ứng. Danh sách lỗi
    nằm dưới bảng để bạn sửa ô, chuyển trang hoặc chọn tab có lỗi khác.
    Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích.
@@ -91,6 +94,9 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Kiểm tra số ô và số tab trên nút Bôi đỏ trước khi bấm. Ứng dụng chỉ đổi
    nền ô đã chọn, giữ nguyên giá trị, STT và thứ tự hồ sơ.
    Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
+   Với Google Sheets, bấm Tạo tab Report để lưu mọi lỗi đã quét vào tab mới,
+   kể cả ô chưa chọn. Tên tab kèm ngày giờ tạo theo giờ Việt Nam.
+   Bấm Mở tab Report để xem hoặc Đóng để tiếp tục ở tab đang mở.
    Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
