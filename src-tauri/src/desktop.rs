@@ -829,6 +829,13 @@ async fn export_local_excel_pdfs(
     if sheet_names.is_empty() {
         return Err("Chưa chọn sheet nào để xuất PDF.".into());
     }
+    let concurrency: usize = request
+        .headers()
+        .get("x-concurrency")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 4);
 
     let doc = {
         let guard = sessions
@@ -857,7 +864,6 @@ async fn export_local_excel_pdfs(
 
     let ctrl = Arc::clone(&control);
     ctrl.reset();
-    let total = sheet_names.len();
 
     let packed = blocking(move || {
         let _override_dir;
@@ -878,11 +884,11 @@ async fn export_local_excel_pdfs(
             disk_path
         };
 
-        let parts = export_workbook_sheets_pdf(&source_path, &sheet_names, &ctrl, |idx, name| {
+        let parts = export_workbook_sheets_pdf(&source_path, &sheet_names, concurrency, &ctrl, |done, total, name| {
             let _ = window.emit(
                 "local-duplex-progress",
                 LocalDuplexProgress {
-                    done: idx + 1,
+                    done,
                     total,
                     name: name.to_string(),
                 },

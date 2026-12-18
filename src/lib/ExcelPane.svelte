@@ -1058,9 +1058,9 @@
       name: fileName.replace(/\.(xlsx|xlsm)$/i, '') || 'Excel',
       tabs: await book.printTabs(),
     }),
-    exportLocalBatch: async (selected, onProgress) => {
+    exportLocalBatch: async (selected, onProgress, concurrency = 4) => {
       const overrideBytes = dirty ? await book.exportBytes(sheetId) : null;
-      return exportLocalExcelPdfs(localDocId, selected.map(t => t.name), overrideBytes, onProgress);
+      return exportLocalExcelPdfs(localDocId, selected.map(t => t.name), overrideBytes, onProgress, concurrency);
     },
     cancelLocalExport: () => cancelLocalExcelPdf(),
     gsheetClearTabColors: async (_id, items) => {

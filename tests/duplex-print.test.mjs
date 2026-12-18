@@ -7,6 +7,7 @@ import {
   exportDuplexBatch, mergeDuplex, duplexLogLine, duplexFileName, duplexSummary, formatEta, unpackPdfParts
 } from '../src/lib/duplex-print.js';
 import { WorkbookModel } from '../src/lib/workbook-model.js';
+import { LocalWorkbookProvider } from '../src/lib/services/sheet-provider.js';
 import JSZip from 'jszip';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -227,7 +228,7 @@ test('WorkbookModel printTabs and clearTabColors support hidden tabs and undoabl
   assert.equal((await model.printTabs())[0].color, '#FF0000');
 });
 
-test('local Excel duplex print commands are registered and wired', () => {
+test('local Excel duplex print commands are registered and wired', async () => {
   const desktop = read('src-tauri/src/desktop.rs');
   for (const cmd of ['export_local_excel_pdfs', 'cancel_local_excel_pdf']) {
     assert.match(desktop, new RegExp('tauri::generate_handler!\\[[^\\]]*\\b' + cmd + '\\b'));
@@ -238,4 +239,13 @@ test('local Excel duplex print commands are registered and wired', () => {
   const pane = read('src/lib/ExcelPane.svelte');
   assert.ok(pane.includes('canDuplexPrint={!!model&&!frozen}'));
   assert.ok(pane.includes('exportLocalExcelPdfs'));
+
+  const calls = [];
+  const provider = new LocalWorkbookProvider({
+    printTabs: async () => { calls.push('printTabs'); return []; },
+    clearTabColors: async items => { calls.push(['clearTabColors', items.length]); return { cleared: [], kept: [], skipped: [] }; },
+  });
+  await provider.printTabs();
+  await provider.clearTabColors([{ id: '1', name: '1-01', color: '#FF0000' }]);
+  assert.deepEqual(calls, ['printTabs', ['clearTabColors', 1]]);
 });

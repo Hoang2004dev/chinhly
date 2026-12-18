@@ -67,6 +67,8 @@ export class LocalWorkbookProvider {
   merge(id, range, mode = 'merge') { return this.client.merge(id, range, mode); }
   layout(id, options) { return this.client.layout(id, options); }
   sheetAction(id, action, value) { return this.client.sheetAction(id, action, value); }
+  printTabs() { return this.client.printTabs(); }
+  clearTabColors(items) { return this.client.clearTabColors(items); }
   undo() { return this.client.undo(); }
   redo() { return this.client.redo(); }
   markSaved(keepHistory = false) { return this.client.markSaved(keepHistory); }

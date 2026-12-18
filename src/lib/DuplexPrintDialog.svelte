@@ -169,14 +169,14 @@
           }
         );
       } else {
-        setStatus(`Đang mở Excel cục bộ để xuất ${selected.length} sheet…`);
+        setStatus(`Đang xuất ${selected.length} sheet bằng Excel cục bộ (${speed} luồng)…`);
         parts = await api.exportLocalBatch(selected, ev => {
           progress = Math.round((ev.done / ev.total) * 90);
           const elapsed = Date.now() - startedAt;
           const etaMs = ev.done < ev.total ? (elapsed / ev.done) * (ev.total - ev.done) : 0;
           etaText = formatEta(etaMs);
           setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.name}`);
-        });
+        }, speed);
       }
       if (cancelled) throw Error('Đã dừng theo yêu cầu.');
 
@@ -481,35 +481,25 @@
   </div>
 
   <footer class="dp-foot">
-    {#if liveSync}
-      <div class="speed-group" role="group" aria-label="Tốc độ xuất PDF">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8.8 2 3.5 9h4.2l-.5 5 5.3-7H8.3L8.8 2Z" />
-        </svg>
-        <span class="speed-lbl">Tốc độ:</span>
-        <div class="speed-pills">
-          {#each DUPLEX_SPEED_MODES as mode (mode.value)}
-            <button
-              type="button"
-              class:active={speed === mode.value}
-              disabled={running}
-              title={mode.hint}
-              on:click={() => (speed = mode.value)}
-            >
-              {mode.label}
-            </button>
-          {/each}
-        </div>
+    <div class="speed-group" role="group" aria-label="Tốc độ xuất PDF">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8.8 2 3.5 9h4.2l-.5 5 5.3-7H8.3L8.8 2Z" />
+      </svg>
+      <span class="speed-lbl">Tốc độ:</span>
+      <div class="speed-pills">
+        {#each DUPLEX_SPEED_MODES as mode (mode.value)}
+          <button
+            type="button"
+            class:active={speed === mode.value}
+            disabled={running}
+            title={mode.hint}
+            on:click={() => (speed = mode.value)}
+          >
+            {mode.label}
+          </button>
+        {/each}
       </div>
-    {:else}
-      <div class="speed-group">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2" y="3" width="12" height="10" rx="1.5" />
-          <path d="M5 7h6M5 10h4" />
-        </svg>
-        <span class="speed-lbl">Xuất trực tiếp bằng Excel cục bộ</span>
-      </div>
-    {/if}
+    </div>
 
     <div class="foot-actions">
       {#if running && !pending}

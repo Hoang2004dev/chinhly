@@ -30,7 +30,7 @@ function utf8ToBase64(text){
   for(const b of bytes)bin+=String.fromCharCode(b);
   return btoa(bin);
 }
-export async function exportLocalExcelPdfs(docId,sheetNames,overrideBytes=null,onProgress=()=>{}){
+export async function exportLocalExcelPdfs(docId,sheetNames,overrideBytes=null,onProgress=()=>{},concurrency=4){
   const unlisten=await listen('local-duplex-progress',ev=>{
     if(ev?.payload)onProgress(ev.payload);
   });
@@ -40,6 +40,7 @@ export async function exportLocalExcelPdfs(docId,sheetNames,overrideBytes=null,o
       headers:{
         'x-document-id':String(docId||''),
         'x-sheet-names':utf8ToBase64(JSON.stringify(sheetNames)),
+        'x-concurrency':String(Math.max(1,Math.min(4,Number(concurrency)||4))),
       },
     });
     return unpackPdfParts(data,sheetNames);
