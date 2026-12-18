@@ -52,6 +52,52 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Ctrl+PageUp / Ctrl+PageDown vẫn chuyển sheet Excel.
 6. Nếu còn nội dung chưa lưu, app hỏi trước khi đóng hoặc đổi Excel.
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
+7. Vào Công cụ hồ sơ → Đánh lại STT hàng loạt để kiểm tra bảng đang mở.
+   Bước xem trước chỉ đọc. Bấm tên tab để xem từng ô trước và sau khi sửa.
+   Ứng dụng quét các tab hiển thị có tên bắt đầu bằng số. Mỗi tab bắt đầu
+   từ A5 với số 1, đến dòng cuối có dữ liệu hiển thị trong các cột B–H.
+   Mặc định vẫn đánh số dòng trống ở giữa. Chọn Bỏ qua dòng trống giữa bảng
+   để giữ nguyên ô A ở các dòng đó và đánh số liên tục cho những dòng còn lại.
+   Tab có ô gộp, công thức, vùng được bảo vệ hoặc nội dung khác STT trong vùng
+   cần sửa sẽ được bỏ qua. Xem lý do trong danh sách kết quả.
+   Nút Đánh lại STT áp dụng cho tất cả tab cần sửa, kể cả khi đang lọc kết quả.
+   Chỉ ô A có STT sai hoặc thiếu được sửa. Thứ tự hồ sơ giữ nguyên.
+   Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.
+   Khôi phục STT cho xem trước lượt gần nhất trên máy theo đường dẫn tệp
+   Excel hoặc mã bảng Google Sheets. Tab đã thay đổi sẽ được bỏ qua.
+8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
+   Chọn từng cột cần kiểm tra và bấm Quét lỗi. Bước này chỉ đọc dữ liệu.
+   Có thể chọn tab hiện tại hoặc tất cả tab hiển thị có tên bắt đầu bằng số.
+   Ứng dụng quét từ dòng 5, bỏ qua dòng trống không có STT và phần STT
+   đánh sẵn sau dòng cuối có dữ liệu ở B–H.
+   - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.
+   - B · Số, ký hiệu bắt buộc có số ở đầu. Chấp nhận 123 hoặc 123/QĐ.
+     Được phép nhảy số. Trong dãy 1, 3, 5, 7, 6 chỉ số 6 bị báo giảm.
+     Các số trùng trong cùng tab đều được báo, kể cả 123 và 00123/QĐ.
+   - C · Ngày tháng bắt buộc đúng dd/mm/yyyy và có thật trên lịch.
+     Ví dụ 01/02/2024 hợp lệ, 1/2/2024 và 31/04/2024 có lỗi.
+     Các ngày có thể khác năm.
+   - F · Tờ số / Trang số nhận một số hoặc một khoảng, ví dụ 1-2, 3, 4-6.
+     Ô trống, chữ “Khuyết”, số tờ bị thiếu, trùng hoặc lùi đều được báo lỗi.
+     Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
+     Nếu F6 trống, ứng dụng báo cả F6 và F5 vì chưa xác định được tờ cuối
+     của hồ sơ trước. Chọn cả hai ô để bôi đỏ. Chỉ tô ô trống sẽ chỉ tô F6
+     nếu F5 đã có nội dung.
+   Nhấp tên tab rồi chọn một lỗi để đi đến ô tương ứng. Danh sách lỗi
+   nằm dưới bảng để bạn sửa ô, chuyển trang hoặc chọn tab có lỗi khác.
+   Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích.
+   Sau khi sửa, bấm Quét lỗi nếu muốn cập nhật danh sách.
+   Sau mỗi lần quét, chưa ô nào được chọn. Tích ô vuông bên cạnh lỗi cần tô
+   hoặc dùng Chọn tất cả cho mọi tab và mọi trang trong phạm vi đã quét.
+   Chỉ tô ô trống chọn các ô trống có thể tô và bỏ chọn các ô có nội dung.
+   Bạn vẫn có thể bỏ chọn từng ô trống. Tắt tùy chọn này sẽ giữ các ô đã chọn.
+   Kiểm tra số ô và số tab trên nút Bôi đỏ trước khi bấm. Ứng dụng chỉ đổi
+   nền ô đã chọn, giữ nguyên giá trị, STT và thứ tự hồ sơ.
+   Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
+   Với Google Sheets, bấm Tạo tab Report để lưu mọi lỗi đã quét vào tab mới,
+   kể cả ô chưa chọn. Tên tab kèm ngày giờ tạo theo giờ Việt Nam.
+   Bấm Mở tab Report để xem hoặc Đóng để tiếp tục ở tab đang mở.
+   Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
 

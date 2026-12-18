@@ -3,6 +3,8 @@ import {colorPalette,loadTabColors,tabColor,xmlDecoder} from './tab-colors.js';
 import {tabReferences,deleteCandidates,pruneSheetParts} from './workbook-tabs.js';
 import {prepareClone,writeCloneTypes} from './workbook-clone.js';
 import {prepareRows,prepareCols} from './workbook-rows.js';
+import {readSerials,writeSerials} from './workbook-serials.js';
+import {readHighlights,writeHighlights} from './workbook-highlights.js';
 import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
 
@@ -24,6 +26,14 @@ function validValue(input) {
   return {value:v.startsWith("'")?v.slice(1):v,formula};
 }
 function namedRel(node) {return Object.keys(node.attrs).find(k=>k.endsWith(':id'));}
+function columnStyles(root){
+  const styles={};
+  for(const col of kids(one(root,'cols'),'col')){
+    if(col.attrs.style===undefined)continue;
+    for(let i=Math.max(1,+col.attrs.min);i<=Math.min(MAX_COLS,+col.attrs.max);i++)styles[i]=+col.attrs.style;
+  }
+  return styles;
+}
 function untouchedRows(s){
   const spans=s.base?.rowSpans;
   if(s.rowXml||!spans)return [];
@@ -109,6 +119,7 @@ export class WorkbookModel {
     this.styles=new Styles(this.stylesPath?(await this.xml(this.stylesPath)).root:null);
     const themePath=linkPath('theme');
     this.palette=colorPalette(this.styles.root,themePath?(await this.xml(themePath)).root:null);
+    this.styles.palette=this.palette;
     const strings=linkPath('sharedStrings');
     this.strings=strings?kids((await this.xml(strings)).root,'si').map(n=>decodeOffice(rich(n))):[];
     this.date1904=isTrue(val(one(wb.root,'workbookPr'),'date1904'));
@@ -140,6 +151,8 @@ export class WorkbookModel {
     const {root}=s.rowXml?parseXml(s.rowXml):parseXml(await this.xmlText(s.source),{indexRows:true});
     const base=this.readBase(root);
     await this.loadNotes(s,base);
+    // A highlight can add a styled blank beyond the original used range.
+    if(base.maxCol<8)for(const a of s.edits.keys())base.maxCol=Math.max(base.maxCol,pos(a)[1]);
     s.base=base;return base;
   }
   async loadNotes(s,base) {
@@ -156,7 +169,7 @@ export class WorkbookModel {
       if(r<1||c<1||r>MAX_ROWS||c>MAX_COLS)return;
       base.maxRow=Math.min(MAX_ROWS,Math.max(base.maxRow,r));
       base.maxCol=Math.min(MAX_COLS,Math.max(base.maxCol,c));
-      const existing=base.cells[address]||{text:'',raw:'',formula:false,styleIndex:0};
+      const existing=base.cells[address]||{text:'',raw:'',formula:false,styleIndex:base.rowStyles[r]??base.columnStyles[c]??0};
       existing.note=existing.note?existing.note+'\n'+body:body;
       base.cells[address]=existing;
     };
@@ -186,6 +199,7 @@ export class WorkbookModel {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
     const tab=one(one(root,'sheetPr'),'tabColor');
     const base={...pageDefaults,cells:Object.create(null),widths:{},heights:{},merges:[],locked:[],color:'',
+      rowStyles:{},columnStyles:columnStyles(root),
       protected:isTrue(val(one(root,'sheetProtection'),'sheet','0')), hasFormulas:false, structured:false};
     base.color=tabColor(tab?.attrs,this.palette);
     const dim=val(one(root,'dimension'),'ref','');
@@ -204,14 +218,16 @@ export class WorkbookModel {
       if(!row.span || !Number.isInteger(n) || n<=rowNum)rowSpans=null;
       else rowSpans?.set(n,row.span);
       rowNum=n||rowNum+1;let colNum=0;
-      if (rowNum>MAX_ROWS)continue;
+      if (rowNum>MAX_ROWS){base.truncatedRows=true;continue;}
+      if(row.attrs.s!==undefined)base.rowStyles[rowNum]=+row.attrs.s;
       if (row.attrs.ht || isTrue(row.attrs.hidden))base.heights[rowNum]=isTrue(row.attrs.hidden)?0:Math.round(+row.attrs.ht*4/3);
       for(const c of kids(row,'c')) {
         const address=c.attrs.r || ref(rowNum,colNum+1),[r,k]=pos(address);colNum=k;
         if(r!==rowNum)rowSpans=null;
+        if(r>MAX_ROWS)base.truncatedRows=true;
         if(k>MAX_COLS || r>MAX_ROWS)continue;
         if (++count>1000000)throw Error('Sheet vượt giới hạn hiển thị một triệu ô có dữ liệu/định dạng.');
-        const st=+val(c,'s',val(row,'s',0)),type=val(c,'t','n'),v=text(one(c,'v')),f=one(c,'f');
+        const st=+val(c,'s',base.rowStyles[rowNum]??base.columnStyles[k]??0),type=val(c,'t','n'),v=text(one(c,'v')),f=one(c,'f');
         let shown;
         if(type==='s')shown=this.strings[+v]??'';
         else if(type==='inlineStr')shown=decodeOffice(rich(one(c,'is')));
@@ -221,7 +237,16 @@ export class WorkbookModel {
         const special=f && !['','normal'].includes(val(f,'t','')); const raw=f?'='+text(f):shown;
         if(f){base.hasFormulas=true;if(special)base.locked.push(rect(val(f,'ref',address)));}
         if(c.attrs.cm || c.attrs.vm || one(c,'extLst'))base.locked.push(rect(address));
-        base.cells[address]={text:f && !shown ? raw : shown,raw,formula:!!f,styleIndex:st};
+        const cell={text:f && !shown ? raw : shown,raw,formula:!!f,styleIndex:st};
+        // Preserve stored numbers separately from display strings like "0007".
+        if(r>=5 && k<=8){
+          if(r!==rowNum || address!==String.fromCharCode(64+k)+r || base.cells[address])base.invalidSerialAddress=address;
+          if(f && (!v || !shown) && one(c,'v'))cell.emptyResult=true;
+          if(f && k===3 && type==='n' && v.trim() && Number.isFinite(+v))cell.numericResult=true;
+          if(!f && type==='n' && v.trim() && Number.isFinite(+v))cell.xlsxNumber=v;
+          if(!f && !['n','s','inlineStr','str'].includes(type))cell.xlsxType=type;
+        }
+        base.cells[address]=cell;
         extend(r,k);
       }
     }
@@ -229,9 +254,13 @@ export class WorkbookModel {
     return base;
   }
   cell(s,a) {
-    const orig=s.base.cells[a], patch=s.edits.get(a), style=this.styles.display(orig?.styleIndex??0);
+    const orig=s.base.cells[a], patch=s.edits.get(a);
+    let index=orig?.styleIndex;
+    if(index===undefined){const [r,c]=pos(a);index=s.base.rowStyles[r]??s.base.columnStyles[c]??0;}
+    const style=this.styles.display(index);
     const content=patch?.value;
-    return {text:content?.value??orig?.text??'',raw:content?.value??orig?.raw??'',formula:content?.formula??orig?.formula??false,
+    const edited=content?.numeric?this.styles.number(content.value,index,this.date1904):content?.value;
+    return {text:edited??orig?.text??'',raw:edited??orig?.raw??'',formula:content?.formula??orig?.formula??false,
       style:patch?.format?{...style,...patch.format}:style,...(orig?.note?{note:orig.note}:{})};
   }
   async sheet(id) {
@@ -293,6 +322,10 @@ export class WorkbookModel {
     if(prepared.length)this.txn(()=>prepared.forEach(p=>p.put(p.delta)),()=>prepared.forEach(p=>p.put(p.previous)));
     return this.status();
   }
+  readSerials(tabs) {return readSerials(this,tabs);}
+  writeSerials(batches,restore=false) {return writeSerials(this,batches,restore,MAX_ROWS);}
+  readHighlights(tabs) {return readHighlights(this,tabs);}
+  writeHighlights(batches) {return writeHighlights(this,batches,MAX_ROWS);}
   async rows(id,options) {return prepareRows(this,id,options);}
   async cols(id,options) {return prepareCols(this,id,options);}
   async merge(id,range,mode='merge') {
@@ -413,6 +446,8 @@ export class WorkbookModel {
     const source=s.rowXml||await this.xmlText(s.source);
     const xml=parseXml(source,{literalRanges:untouchedRows(s)}),root=xml.root,data=one(root,'sheetData');
     if(!data)throw Error('Thiếu sheetData trong '+s.name+'.');
+    const colStyles=columnStyles(root),dimension=one(root,'dimension');
+    const range=dimension?.attrs.ref?rect(dimension.attrs.ref):null;
     const rows=new Map(),cells=new Map(),addedRows=new Map(),addedCells=new Map();let rn=0;
     for(const r of kids(data,'row')){
       rn=Number(r.attrs.r)||rn+1;rows.set(rn,r);let cn=0;
@@ -428,16 +463,25 @@ export class WorkbookModel {
       let cell=cells.get(a);
       if(!cell){
         const parent=row(r);cell=element(parent,'c',{r:a});
+        delete parent.attrs.spans;
+        if(range && !inside(r,c,range)){
+          range.r1=Math.min(range.r1,r);range.c1=Math.min(range.c1,c);
+          range.r2=Math.max(range.r2,r);range.c2=Math.max(range.c2,c);
+          dimension.attrs.ref=ref(range.r1,range.c1)+':'+ref(range.r2,range.c2);
+        }
         if(!addedCells.has(parent))addedCells.set(parent,[]);
         addedCells.get(parent).push([c,cell]);
       }
-      if(p.format)cell.attrs.s=String(styles.modify(s.base.cells[a]?.styleIndex??0,p.format));
+      // Bulk changes need not keep a parsed base around. Preserve the original
+      // cell or inherited row/column formatting directly from the XML.
+      if(p.format)cell.attrs.s=String(styles.modify(+val(cell,'s',val(row(r),'s',colStyles[c]??0)),p.format));
       if(p.value){
         const {value,formula}=p.value;
         cell.children=cell.children.filter(c=>!['f','is','v'].includes(local(c)));
         delete cell.attrs.t;
         if(formula) cell.children.unshift(element(cell,'f',{},[value.slice(1)]));
-        else if(value!==''){
+        else if(p.value.numeric)cell.children.unshift(element(cell,'v',{},[value]));
+        else if(value!=='' || p.value.explicitText){
           cell.attrs.t='inlineStr';
           const inline=element(cell,'is');
           inline.children.push(element(inline,'t',{'xml:space':'preserve'},[encodeOffice(value)]));

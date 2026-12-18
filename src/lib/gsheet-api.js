@@ -13,8 +13,32 @@ export async function gsheetOpen(url) {
   return invoke('gsheet_open', { url });
 }
 
+export function gsheetSortTabs(spreadsheetId, expected, orderedIds) {
+  return invoke('gsheet_sort_tabs', { spreadsheetId, expected, orderedIds });
+}
+
+export function gsheetCreateIssueReport(spreadsheetId, report) {
+  return invoke('gsheet_create_issue_report', { spreadsheetId, report });
+}
+
 export async function gsheetReadSheet(spreadsheetId, sheetId, sheetTitle) {
   return invoke('gsheet_read_sheet', { spreadsheetId, sheetId, sheetTitle });
+}
+
+export function gsheetReadSerials(spreadsheetId, tabs) {
+  return invoke('gsheet_read_serials', { spreadsheetId, tabs });
+}
+
+export function gsheetWriteSerials(spreadsheetId, batches, restore = false) {
+  return invoke('gsheet_write_serials', { spreadsheetId, batches, restore });
+}
+
+export function gsheetReadHighlights(spreadsheetId, tabs) {
+  return invoke('gsheet_read_highlights', { spreadsheetId, tabs });
+}
+
+export function gsheetWriteHighlights(spreadsheetId, batches) {
+  return invoke('gsheet_write_highlights', { spreadsheetId, batches });
 }
 
 export async function gsheetPollSheet(spreadsheetId, sheetTitle) {

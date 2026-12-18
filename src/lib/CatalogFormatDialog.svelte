@@ -115,7 +115,15 @@
 
 <dialog bind:this={dialog} class="cf" aria-label="Chuẩn hóa mục lục nhiều sheet" on:cancel|preventDefault={close}>
   <header>
-    <h2>CHUẨN HÓA MỤC LỤC – MẪU 01-01</h2>
+    <div class="head-title">
+      <span class="title-ico" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.5 4h11M2.5 8h7.5M2.5 12h5.5" />
+          <path d="m11 10.5 1.5 1.5 2.5-3" />
+        </svg>
+      </span>
+      <h2>Chuẩn hóa mục lục – Mẫu 01-01</h2>
+    </div>
     <button type="button" class="x" aria-label="Đóng" title="Đóng" on:click={close} disabled={busy}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <path d="M4 4l8 8M12 4l-8 8" />
@@ -222,11 +230,14 @@
 </dialog>
 
 <style>
-  .cf{width:min(820px,95vw);max-height:94vh;padding:14px 16px;border:1px solid #c9d3dc;border-radius:10px;box-shadow:0 18px 50px #1c283e40;color:#202124;font:13px Arial,system-ui,sans-serif;box-sizing:border-box}
-  .cf::backdrop{background:#1c283e55}
-  header{display:flex;justify-content:center;position:relative}
-  h2{margin:2px 0 10px;font-size:17px;color:#1a5d3a;letter-spacing:.02em}
-  .x{position:absolute;right:0;top:0;border:0;background:none;font-size:16px;cursor:pointer;color:#5f6368}
+  .cf{width:min(820px,95vw);max-height:94vh;padding:16px 18px;border:1px solid #b8c7d5;border-radius:12px;box-shadow:0 24px 60px #0f172a42;color:#1e293b;font:13px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;box-sizing:border-box}
+  .cf::backdrop{background:#0f172a66}
+  header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid #e2e8f0}
+  .head-title{display:flex;align-items:center;gap:8px}
+  .title-ico{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:#e6f4ea;color:#15803d}
+  h2{margin:0;font-size:16px;font-weight:700;color:#0f172a}
+  .x{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;cursor:pointer;color:#64748b}
+  .x:hover:enabled{background:#e2e8f0;color:#0f172a}
   fieldset{border:0;margin:0;padding:0}
   .scope{display:flex;gap:18px;margin-bottom:8px;font-weight:600}
   .range{display:grid;grid-template-columns:1fr 1fr;gap:10px}

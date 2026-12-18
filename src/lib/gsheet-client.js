@@ -1,5 +1,6 @@
 import { addr } from './grid-model.js';
 import { runCatalogBatch } from './catalog-batch.js';
+import { planTabSort } from './sheet-tab-sort.js';
 import {
   applyOptimisticGrid,
   canApplyOptimisticGrid,
@@ -13,6 +14,12 @@ import {
 
 const MAX_UNDO = 100;
 const MAX_CACHED_SHEETS = 12;
+const DRIVE_RETRY_MS = 30_000;
+
+function sameTabOrder(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((tab, i) => tab.id === actual[i]?.id && tab.name === actual[i].name);
+}
 
 // Rust serializes several grid maps in arbitrary key order.
 function sameGridValue(a, b) {
@@ -100,6 +107,7 @@ export class GoogleSheetClient {
     this._revisionSkipCount = 0;
     this._scheduledDelay = 0;
     this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
+    this._driveRetryAt = 0;
     this.lastRevision = null;
     this.lastActivityAt = this.now();
     this._writeBuffers = new Map();
@@ -225,10 +233,14 @@ export class GoogleSheetClient {
     }
   }
 
+  _canProbeDrive() {
+    return this._driveAvailable && this.now() >= this._driveRetryAt;
+  }
+
   _baseDelay() {
     if (this.pollMs <= 0) return 0;
     if (this._isIdle()) return this.idlePollMs;
-    if (!this._driveAvailable && typeof this.api.gsheetFastPoll === 'function') {
+    if (!this._canProbeDrive() && typeof this.api.gsheetFastPoll === 'function') {
       return this.fastPollMs;
     }
     return this.pollMs;
@@ -490,6 +502,7 @@ export class GoogleSheetClient {
     this._pollTick = 0;
     this._revisionSkipCount = 0;
     this._driveAvailable = typeof this.api.gsheetCheckRevision === 'function';
+    this._driveRetryAt = 0;
     this.lastRevision = null;
     this.lastActivityAt = this.now();
     this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
@@ -941,41 +954,47 @@ export class GoogleSheetClient {
     return true;
   }
 
+  _canPollSmart() {
+    return !this.closed && !this.polling && !this.structureBusy && !this.metadataUncertain &&
+      this.meta && this.activeSheetId && !this.shouldDeferPoll() && !this.activeEdits &&
+      !this._retryPromise && !this._pendingCount();
+  }
+
   async pollSmart({ forceFull = false, bypassRevision = false } = {}) {
-    if (this.shouldDeferPoll() || this.activeEdits || this._retryPromise) return false;
-    if (this.closed || this.polling || this.structureBusy || this.metadataUncertain || !this.meta || !this.activeSheetId) return false;
-    if (this.writeDebounceMs > 0 && this._hasActiveBackgroundWrites()) return false;
+    if (!this._canPollSmart()) return false;
     const pollSheetId = this.activeSheetId;
     if (!this.sheets.get(pollSheetId)) return false;
 
-    if (this._driveAvailable && !forceFull) {
-      let revision;
+    if (this._canProbeDrive() && !forceFull) {
+      let revision, probeError;
       const structureVersion = this.structureVersion;
       this.polling = true;
       try {
         revision = await this.api.gsheetCheckRevision(this.meta.spreadsheetId);
       } catch (err) {
-        if (!this.closed && structureVersion === this.structureVersion && pollSheetId === this.activeSheetId && this._notePollFailure(err)) {
-          this._emitSync({
-            status: 'error',
-            pending: this._pendingCount(),
-            error: String(err?.message || err),
-          });
-        }
-        return false;
+        probeError = String(err?.message || err);
       } finally {
         this.polling = false;
       }
 
-      if (this.closed || structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId ||
-          this.shouldDeferPoll() || this.activeEdits || this._retryPromise) {
+      if (structureVersion !== this.structureVersion || pollSheetId !== this.activeSheetId || !this._canPollSmart()) {
         return false;
       }
 
-      if (revision === null || revision === undefined) {
+      if (probeError !== undefined) {
+        if (!probeError.startsWith('NETWORK:')) {
+          if (this._notePollFailure(probeError)) {
+            this._emitSync({ status: 'error', pending: this._pendingCount(), error: probeError });
+          }
+          return false;
+        }
+        // Drive is optional. Poll Sheets directly until the next revision probe.
+        this._driveRetryAt = this.now() + DRIVE_RETRY_MS;
+        this._revisionSkipCount = 0;
+      } else if (revision === null || revision === undefined) {
         this._driveAvailable = false;
         this._revisionSkipCount = 0;
-      } else if (this.lastRevision !== null && revision === this.lastRevision) {
+      } else if (!this._driveRetryAt && this.lastRevision !== null && revision === this.lastRevision) {
         this._notePollSuccess();
         const canFastFallback = typeof this.api.gsheetFastPoll === 'function'
           && (bypassRevision || (this.fastFallbackEvery > 0 && (this._isIdle() || this._revisionSkipCount + 1 >= this.fastFallbackEvery)));
@@ -993,6 +1012,8 @@ export class GoogleSheetClient {
         this._revisionSkipCount = 0;
         const result = await this._pollSheet({ fast: false, forceTabCheck: this.lastRevision !== null });
         if (!result.deferred && !result.failed) {
+          // Resume revision gating only after a full refresh, even if the revision didn't change.
+          this._driveRetryAt = 0;
           this.lastRevision = revision;
         }
         return result.changed;
@@ -1083,8 +1104,10 @@ export class GoogleSheetClient {
         }
         if (nextRaw) {
           if (prev.raw === nextRaw.raw && prev.text === nextRaw.text &&
-              !!prev.formula === !!nextRaw.formula && prev.note === nextRaw.note) continue;
+              !!prev.formula === !!nextRaw.formula && !!prev.dateValue === !!nextRaw.dateValue && prev.note === nextRaw.note) continue;
           const candidate = { ...prev, raw: nextRaw.raw, text: nextRaw.text, formula: !!nextRaw.formula };
+          if (nextRaw.dateValue) candidate.dateValue = true;
+          else delete candidate.dateValue;
           if (nextRaw.note === undefined) delete candidate.note;
           else candidate.note = nextRaw.note;
           sheet.cells[key] = candidate;
@@ -1470,8 +1493,8 @@ export class GoogleSheetClient {
         const fresh = await this.api.gsheetOpen(this.url);
         if (!fresh.sheets.some(s => s.id === this.activeSheetId)) throw Error('Thiếu sheet vừa cập nhật.');
         this.meta = fresh;
-      } catch (_) {
-        warning = 'Đã thực hiện thao tác; không tải lại được danh sách sheet. Hãy tải lại để kiểm tra.';
+      } catch (err) {
+        warning = 'Đã thực hiện thao tác; không tải lại được danh sách sheet. Hãy tải lại để kiểm tra. Chi tiết: ' + String(err?.message || err);
         this.metadataUncertain = true;
       }
       this._emitSync({ status: warning ? 'error' : 'synced', pending: 0, error: warning, lastSyncedAt: Date.now(), metadataUncertain: this.metadataUncertain });
@@ -1486,6 +1509,157 @@ export class GoogleSheetClient {
 
   async markSaved() {
     return this._statusPayload();
+  }
+
+  _assertCatalogReady() {
+    if (this.closed || !this.meta || this.metadataUncertain)
+      throw Error('Hãy tải lại Google Sheet trước khi xử lý hồ sơ.');
+    if (this.structureBusy || this.activeEdits || this._retryPromise || this._pendingCount())
+      throw Error('Hãy đồng bộ xong các ô đang chờ trước khi xử lý hồ sơ.');
+  }
+
+  previewTabSort() {
+    return this.withCatalogBatch(({tabs}) => ({
+      spreadsheetId: this.meta.spreadsheetId, ...planTabSort(tabs)
+    }));
+  }
+
+  async applyTabSort(report) {
+    this._assertCatalogReady();
+    if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+    const id = this.meta.spreadsheetId;
+    if (report?.spreadsheetId !== id || !Array.isArray(report.before))
+      throw Error('Bản xem trước không thuộc bảng đang mở.');
+    const {before, after, changed} = planTabSort(report.before);
+    if (!sameTabOrder(report.after, after) || !before.some(t => t.id === this.activeSheetId))
+      throw Error('Danh sách tab không còn khớp. Hãy đọc lại danh sách.');
+    if (!changed) return 0;
+
+    await this._updateCatalogTabs(async () => {
+      // Rust checks the preview against Google immediately before the batch,
+      // then reads back the complete order, including hidden tabs.
+      const fresh = await this.api.gsheetSortTabs(id, before.map(({id, name}) => ({id, name})), after.map(t => t.id));
+      if (fresh?.spreadsheetId !== id || !sameTabOrder(fresh.sheets, after))
+        throw Error('OUTCOME_UNKNOWN: Chưa xác minh được thứ tự tab. Hãy tải lại Google Sheet (F5).');
+      return fresh;
+    });
+    return changed;
+  }
+
+  async createIssueReport(key, report) {
+    this._assertCatalogReady();
+    if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+    const book = this.meta.spreadsheetId;
+    if (key !== 'google:' + book) throw Error('Kết quả quét không thuộc bảng đang mở.');
+    let created;
+    await this._updateCatalogTabs(async () => {
+      const {id, name, info} = await this.api.gsheetCreateIssueReport(book, report) || {};
+      if (info?.spreadsheetId !== book || !id || !name ||
+          !info.sheets?.some(t => t.id === id && t.name === name) ||
+          !info.sheets.some(t => t.id === this.activeSheetId)) {
+        throw Error('OUTCOME_UNKNOWN: Chưa xác minh được tab Report. Hãy tải lại Google Sheet (F5) để kiểm tra.');
+      }
+      created = {id, name};
+      return info;
+    });
+    return created;
+  }
+
+  // Neither creating a report nor sorting tabs changes the source cells.
+  // Refresh the tab list without discarding cell history or changing selection.
+  async _updateCatalogTabs(write) {
+    this.structureBusy = true;
+    this.structureVersion++;
+    this._emitSync({status:'syncing', pending:1, error:''});
+    try {
+      const fresh = await write();
+      this.meta = fresh;
+      this.lastRevision = null;
+      const byId = new Map(fresh.sheets.map(t => [t.id, t]));
+      for (const [key, grid] of this.sheets) {
+        const tab = byId.get(key);
+        if (!tab) this.sheets.delete(key);
+        else {
+          grid.name = tab.name;
+          grid.color = tab.color;
+        }
+      }
+      this._emitSync({status:'synced', pending:0, error:'', lastSyncedAt:Date.now()});
+    } catch (err) {
+      const raw = String(err?.message || err);
+      this.metadataUncertain = raw.startsWith('OUTCOME_UNKNOWN:');
+      const error = raw.replace(/^(STALE_TABS|OUTCOME_UNKNOWN):\s*/, '');
+      this._emitSync({status:'error', pending:0, error, metadataUncertain:this.metadataUncertain});
+      throw Error(error);
+    } finally {
+      this.structureVersion++;
+      this.structureBusy = false;
+    }
+  }
+
+  // Catalog tools read live ranges independently of the full-grid
+  // cache. Exclude polling, transient retries and normal edits during each pass.
+  async withCatalogBatch(run) {
+    this._assertCatalogReady();
+    const id = this.meta.spreadsheetId, touched = new Set();
+    this.structureBusy = true;
+    this.structureVersion++;
+    let result, live;
+    try {
+      live = await this.api.gsheetOpen(this.url);
+      if (this.closed || live.spreadsheetId !== id || !live.sheets.some(t => t.id === this.activeSheetId))
+        throw Error('Danh sách tab đã thay đổi. Hãy tải lại Google Sheet.');
+      if (live.readOnly || this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+      const submit = (batches, send) => {
+        if (this.closed) throw Error('Đã đóng bảng tính.');
+        for (const batch of batches) touched.add(batch.id);
+        this._emitSync({status:'syncing', pending:1, error:''});
+        return send();
+      };
+      result = await run({
+        liveSync: true,
+        tabs: live.sheets,
+        readSerials: tabs => this.api.gsheetReadSerials(id, tabs),
+        writeSerials: (batches, restore) => submit(batches, () => this.api.gsheetWriteSerials(id, batches, restore)),
+        readHighlights: tabs => this.api.gsheetReadHighlights(id, tabs),
+        writeHighlights: batches => submit(batches, () => this.api.gsheetWriteHighlights(id, batches))
+      });
+      return result;
+    } finally {
+      try {
+        if (touched.size && !this.closed) {
+          // Even when the write response was lost, never reuse a stale grid or
+          // allow an older Ctrl+Z to overwrite the newly updated cells.
+          this.undos = this.undos.filter(item => !touched.has(item.sheetId));
+          this.redos = [];
+          this.lastRevision = null;
+          const names = new Map(live.sheets.map(t => [t.id, t.name]));
+          for (const tab of this.meta.sheets) {
+            if (names.get(tab.id) !== tab.name && tab.id !== this.activeSheetId) this.sheets.delete(tab.id);
+          }
+          this.meta = live;
+          for (const tabId of touched) this.sheets.delete(tabId);
+          const active = this.activeSheetId;
+          if (touched.has(active) || this.sheets.get(active)?.name !== names.get(active)) {
+            try {
+              const tab = this._sheetMeta(active);
+              this.sheets.set(active, await this.api.gsheetReadSheet(id, active, tab.name));
+            } catch (e) {
+              this.metadataUncertain = true;
+              if (result) result.message = [result.message, 'Hãy tải lại Google Sheet (F5) để cập nhật tab đang mở.'].filter(Boolean).join(' ');
+            }
+          }
+          const problem = result?.rows.find(r => touched.has(r.id) && r.status !== 'applied');
+          const error = this.metadataUncertain ? 'Hãy tải lại Google Sheet (F5).' :
+            !result ? 'Hãy kiểm tra kết quả xử lý hồ sơ.' : problem?.reason || '';
+          this._emitSync({status:error ? 'error' : 'synced', pending:0, error,
+            metadataUncertain:this.metadataUncertain, lastSyncedAt:Date.now()});
+        }
+      } finally {
+        this.structureVersion++;
+        this.structureBusy = false;
+      }
+    }
   }
 
   async exportBytes() {

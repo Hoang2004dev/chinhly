@@ -1,4 +1,5 @@
 import {plainNumberDisplay, decimalDisplay} from './number-display.js';
+import {tabColor} from './tab-colors.js';
 import {clone, kids, one, val, local, ensure, element, insert, remove} from './workbook-xml.js';
 
 const colorHex = n => /^([a-f\d]{6}|[a-f\d]{8})$/i.test(val(n,'rgb','')) ? '#'+n.attrs.rgb.slice(-6) : '';
@@ -30,9 +31,10 @@ export class Styles {
     if (this.views.has(index)) return this.views.get(index);
     const xf=this.xfs[index], font=this.fonts[+val(xf,'fontId',0)], align=one(xf,'alignment');
     const fill=one(this.fills[+val(xf,'fillId',0)],'patternFill');
+    const fg=one(fill,'fgColor');
     const result={font:val(one(font,'name'),'val','Calibri'),size:+val(one(font,'sz'),'val',11),
       bold:on(one(font,'b')),italic:on(one(font,'i')),underline:on(one(font,'u')),
-      color:colorHex(one(font,'color')),fill:val(fill,'patternType')==='solid'?colorHex(one(fill,'fgColor')):'',
+      color:colorHex(one(font,'color')),fill:val(fill,'patternType')==='solid'?(this.palette?tabColor(fg?.attrs,this.palette):colorHex(fg)):'',
       align:val(align,'horizontal','general'),valign:val(align,'vertical','bottom'),wrap:on(align) && ['true','1'].includes(val(align,'wrapText','0'))};
     this.views.set(index,result);return result;
   }

@@ -6,9 +6,9 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
-  import { auditDocumentKey } from './catalog-audit-ignore.js';
-  let AuditDialog=null;
-  async function loadAuditDialog(){if(!AuditDialog)AuditDialog=(await import('./excel/CatalogAuditDialog.svelte')).default;}
+  let ToolDialog=null, catalogTask=null, catalogDocked=false;
+  let SortTabsDialog=null;
+  let MissingVolumesDialog=null;
   let overlayEditing=false;
   export function setOverlayEditing(v){overlayEditing=!!v;}
   import { countSheetComments, isRedCellColor, cellCommentSummary, applyReviewerPrefix } from './cell-comments.js';
@@ -17,6 +17,7 @@
   import { editorMove, dragSize } from './interaction.js';
   import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
   import { googleCellBorders } from './gsheet-borders.js';
+  import { cellEditValue } from './cell-edit-value.js';
   import { rangeTSV } from './clipboard-range.js';
   import CatalogFormatDialog from './CatalogFormatDialog.svelte';
   let catalogDialog;
@@ -35,6 +36,7 @@
   export let overlayCols = [];
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
+  export let oncheckcatalog = () => {}, onshowexcel = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
@@ -58,7 +60,6 @@
   $: tabReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi thao tác sheet.':info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':info.structLocked?'Cấu trúc workbook đang được bảo vệ.':'';
   let rowError='', axisMenu=null;
   let commentModal='', noteTarget=null, noteDraft='', noteError='', hoverNote=null;
-  let auditOpen=false;
   let reviewerName=(()=>{try{return localStorage.getItem('doi-chieu.reviewerName')||'';}catch{return '';}})();
   function setReviewerName(val){reviewerName=String(val||'');try{localStorage.setItem('doi-chieu.reviewerName',reviewerName);}catch{}}
   $: if(!model||frozen)axisMenu=null;
@@ -91,7 +92,7 @@
     : (cell.r===anchor.r&&cell.c===anchor.c ? box(anchor,cell) : expandMergedRange(box(anchor,cell),mergeTable,nr,nc));
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
   $: selected=queuedCells.get(sheetId+':'+addr(cell.r,cell.c))||model?.cells[addr(cell.r,cell.c)]||{};
-  $: if(!editMode) draft=String(selected.raw??'');
+  $: if(!editMode) draft=cellEditValue(selected,info.liveSync);
   $: selectedStyle={...defaultStyle,...selected.style};
   $: fontChoice=selectedStyle.font||'Times New Roman';
   $: fontSize=String(selectedStyle.size||15);
@@ -106,8 +107,8 @@
   $: xs=offsets(nc,model?.widths,defaultColWidth,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
-  let pendingOverlayRow;
-  $: pendingOverlayRow=overlayRow;
+  let pendingRevealRow;
+  $: pendingRevealRow=overlayRow;
   $: configureHeights(model,nr,scale,info.liveSync);
   $: mergeTable=mergeIndex(model?.merges);
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
@@ -122,7 +123,7 @@
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: doneSheetCount=countDoneSheets(info.sheets);
   $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
-  $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==String(selected.raw??'');
+  $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==cellEditValue(selected,info.liveSync);
   $: onstate({dirty:hasChanges,sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
@@ -191,16 +192,16 @@
         return;
       }
     }
-    if(!pendingOverlayRow || frozen || editMode || port.clientHeight<=TOP) return;
+    if(!pendingRevealRow || frozen || editMode || port.clientHeight<=TOP) return;
     const previous=port.scrollTop;
-    const next=scrollTopForRow(ys,pendingOverlayRow,previous,port.clientHeight-TOP);
+    const next=scrollTopForRow(ys,pendingRevealRow,previous,port.clientHeight-TOP);
     if(Math.abs(next-previous)>0.5) {
       port.scrollTop=next;
       sy=port.scrollTop;
       // A newly visible wrapped row may be measured on the next render.
       if(sy!==previous) return;
     }
-    pendingOverlayRow=0;
+    pendingRevealRow=0;
   });
 
   function editRect(p,mt,xx,yy){
@@ -259,7 +260,7 @@
     cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
     selectionMode=v.selectionMode||'cells';
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
-    if(switchingSheet)pendingOverlayRow=overlayRow;
+    if(switchingSheet)pendingRevealRow=overlayRow;
   }
   export async function load(bytes,name) {
     return loadProvider(assertSheetProvider(providerFactory()),name,bytes);
@@ -273,6 +274,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
+      clearCatalogTool();
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};state({});
       await setSheet(id,first,false);old?.close();hits=[];return true;
     }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
@@ -334,6 +336,7 @@
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Google Sheet không có tab hiển thị.');
       const first=await candidate.sheet(id);
+      clearCatalogTool();
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=data.name||'Google Sheet';syncState=candidate.getSyncState();state({});
       await setSheet(id,first,false);old?.close();hits=[];
       if(first.truncated)status='Đã mở '+fileName+' (giới hạn hiển thị 100.000 hàng × 512 cột).';
@@ -407,7 +410,7 @@
   }
   export async function markSaved(keepHistory=false,name=fileName){state(await book.markSaved(keepHistory));fileName=name;status='Đã lưu '+fileName;}
   export function finishExport(){frozen=false;}
-  export function hasPendingChanges(){return (info.liveSync?syncState.pending>0:dirty)||!!pending||!!editMode&&draft!==String(selected.raw??'');}
+  export function hasPendingChanges(){return (info.liveSync?syncState.pending>0:dirty)||!!pending||!!editMode&&draft!==cellEditValue(selected,info.liveSync);}
   export async function editOverlayCell(target,value){
     // Never retarget an overlay edit to the current selection or a different sheet.
     await tail;
@@ -431,10 +434,24 @@
     const p=position(String(location?.cell||'')),id=location?.sheetId;
     if(!book||!p||!info.sheets.some(s=>s.id===id))throw Error('Sheet hoặc địa chỉ của mốc không còn trong workbook.');
     if(frozen)throw Error('Đang lưu Excel. Thử lại sau khi lưu.');
-    await syncDraft();await serial(async()=>{
-      if(id!==sheetId){remember();await setSheet(id);}
+    const request=++navigationId,source=book;
+    const current=()=>request===navigationId&&source===book&&!editMode;
+    await syncDraft();
+    return serial(async()=>{
+      if(!current())return false;
+      if(id!==sheetId){
+        const next=await source.sheet(id);
+        if(!current())return false;
+        remember();await setSheet(id,next);
+      }
       if(p.r>model.maxRow||p.c>model.maxCol)throw Error('Địa chỉ mốc nằm ngoài phạm vi sheet.');
-      select(canonical(p.r,p.c));await tick();reveal(cell);focusGrid();
+      select(canonical(p.r,p.c));
+      // Follow the destination through any height changes from newly visible wrapped cells.
+      revealColumn(cell.c);
+      sx=port.scrollLeft;
+      pendingRevealRow=cell.r;
+      await tick();focusGrid();
+      return true;
     });
   }
   export function focusGrid(){port?.focus({preventScroll:true});}
@@ -506,7 +523,7 @@
     if(!editMode||!editingAt)return Promise.resolve();
     const id=sheetId,p=editingAt,v=draft,old=cellOf(p.r,p.c);
     editMode='';editingAt=null;
-    if(String(old.raw??'')===v)return committing||Promise.resolve();
+    if(cellEditValue(old,info.liveSync)===v)return committing||Promise.resolve();
     const key=id+':'+addr(p.r,p.c),raw=v.startsWith("'")?v.slice(1):v;
     const preview={...old,raw,text:raw,formula:v.startsWith('=')&&v.length>1};
     queuedCells.set(key,preview);queuedCells=queuedCells;
@@ -526,7 +543,7 @@
     if(!ready())return;
     navigationId++;
     if(status.startsWith('Đang mở tab '))status=model.name;
-    editingAt={...cell};draft=value??String(cellOf(cell.r,cell.c).raw??'');editMode=where;
+    editingAt={...cell};draft=value??cellEditValue(cellOf(cell.r,cell.c),info.liveSync);editMode=where;
     if(where==='cell')tick().then(()=>{if(input){input.focus();input.selectionStart=input.selectionEnd=input.value.length;}});
   }
   function canonical(r,c){const m=intersectMerges(mergeTable,r,r,c,c)[0];return m?{r:m.r1,c:m.c1}:{r,c};}
@@ -569,7 +586,7 @@
   }
   function editorKey(e){
     if(e.isComposing)return;
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=String(selected.raw??'');focusGrid();}
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=cellEditValue(selected,info.liveSync);focusGrid();}
     else if(e.key==='Enter'&&e.altKey&&editMode==='cell'){e.preventDefault();const t=e.currentTarget;t.setRangeText('\n',t.selectionStart,t.selectionEnd,'end');draft=t.value;}
     else if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();e.stopPropagation();const [dr,dc]=editorMove(e.key,e.shiftKey,enterDown);
       fire(commitEdit());
@@ -1179,49 +1196,142 @@
     await tick();reveal(cell);focusGrid();
     status='Ô '+item.address+(item.preview?' · '+item.preview:'');
   }
-  export async function openCatalogAudit(){
-    if(!book||frozen)return;
-    axisMenu=null;hoverNote=null;
-    await syncDraft();
-    await loadAuditDialog();
-    auditOpen=true;
+  export async function openCatalogTool(kind,fileKey){
+    if(!book||working||frozen)return;
+    if(!['serials','highlights','sortTabs','missingVolumes'].includes(kind))
+      throw Error('Không nhận diện được công cụ hồ sơ. Hãy tải lại ứng dụng.');
+    const source=book;
+    const key=info.liveSync?info.spreadsheetId:fileKey;
+    if(!key)throw Error('Không xác định được bảng. Hãy mở lại tệp.');
+    // Opening the preview must never submit a draft or retry a failed write.
+    await committing;
+    await tail;
+    if(book!==source||working||frozen)return;
+    if(pending||editMode||overlayEditing)throw Error('Hãy hoàn tất ô đang sửa trước khi xử lý hồ sơ.');
+    if(kind==='catalogFormat'){
+      openCatalogFormat();
+      return;
+    }
+    if(kind==='duplexPrint'){
+      openDuplexPrint();
+      return;
+    }
+    if(kind==='sortTabs'&&(!info.liveSync||tabReason))throw Error(tabReason||'Chỉ sắp xếp tab trên Google Sheets.');
+    working=true;frozen=true;axisMenu=null;hoverNote=null;
+    if(kind==='highlights'&&catalogDocked){
+      catalogDocked=false;
+      return;
+    }
+    try{
+      if(kind==='missingVolumes'){
+        const {default:Dialog}=await import('./excel/MissingVolumesDialog.svelte');
+        if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+        MissingVolumesDialog=Dialog;
+        return;
+      }
+      if(kind==='sortTabs'){
+        const {default:Dialog}=await import('./excel/SortTabsDialog.svelte');
+        if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+        SortTabsDialog=Dialog;
+        return;
+      }
+      const docKey=(info.liveSync?'google:':'excel:')+key;
+      const [{default:Dialog},tool]=kind==='highlights'
+        ? await Promise.all([import('./excel/HighlightIssuesDialog.svelte'),import('./catalog-highlights.js')])
+        : await Promise.all([import('./excel/SerialNumberDialog.svelte'),import('./serial-numbers.js')]);
+      if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+      catalogTask=kind==='highlights'
+        ? tool.createHighlightTask(source,docKey,()=>sheetId)
+        : tool.createSerialTask(source,docKey);
+      catalogDocked=false;
+      ToolDialog=Dialog;
+    }catch(e){working=false;frozen=false;throw e;}
   }
-  async function readAuditSheet(id){
-    if(!book)return null;
-    return id===sheetId&&model?model:await book.sheet(id);
-  }
-  async function jumpToAuditIssue(target){
-    if(!book||!target)return;
-    auditOpen=false;
-    await syncDraft();
-    await serial(async()=>{
-      if(target.sheetId&&target.sheetId!==sheetId){remember();await setSheet(target.sheetId);}
-      if(!model)return;
-      const r=clamp(target.r,1,model.maxRow), c=clamp(target.c,1,model.maxCol);
-      select(canonical(r,c));
-      await tick();reveal(cell);focusGrid();
-      status=target.sheetName+' · '+target.address+': '+target.message;
+  function applyTabSort(report){
+    return serial(async()=>{
+      const count=await book.applyTabSort(report);
+      info=await book.info();
+      state(info);hits=[];queryVersion++;
+      model=await book.sheet(sheetId);
+      status='Đã sắp xếp và xác minh thứ tự tab trên Google Sheets. '+count+' tab đổi vị trí.';
     });
   }
-  async function highlightAuditTargets(targets,markTabRed){
-    if(!ready()||!targets?.length)return;
-    working=true;pending++;frozen=true;
-    try{
-      await syncDraft();
-      await serial(async()=>{
-        let touchedActive=false;
-        for(const t of targets){
-          if(!t.changes?.length)continue;
-          state(await book.edit(t.sheetId,t.changes));
-          if(markTabRed&&!tabReason){
-            state(await book.sheetAction(t.sheetId,'color','#EA3323'));
-          }
-          if(t.sheetId===sheetId)touchedActive=true;
+  function closeTabSort(){
+    SortTabsDialog=null;working=false;frozen=false;
+    tick().then(focusGrid);
+  }
+  function closeMissingVolumes(){
+    MissingVolumesDialog=null;working=false;frozen=false;
+    tick().then(focusGrid);
+  }
+  function createIssueReport(){
+    return serial(async()=>{
+      const created=await catalogTask.createReport();
+      info=await book.info();
+      state(info);hits=[];queryVersion++;
+      status='Đã tạo tab '+created.name+' trên Google Sheets.';
+      return created;
+    });
+  }
+  function openIssueReport(id){
+    closeCatalogTool();
+    onshowexcel();
+    changeSheet(id);
+  }
+  async function applyCatalogTool(report,options){
+    return serial(async()=>{
+      try{
+        const result=await catalogTask.apply(report,options);
+        const applied=result.rows.filter(t=>t.status==='applied');
+        const count=applied.reduce((sum,t)=>sum+t.changes.length,0);
+        const summary=catalogTask.restorePreview
+          ? (report.restore?'Đã khôi phục ':'Đã đánh lại ')+count+' ô STT'
+          : (report.mode==='clear'?'Đã bỏ nền đỏ ':'Đã bôi đỏ ')+count+' ô';
+        status=summary+' trên '+applied.length+' tab.'+
+          (!info.liveSync&&count?' Nhấn Ctrl+S để lưu Excel.':'');
+        return result;
+      }finally{
+        info=await book.info();
+        state(info);hits=[];queryVersion++;
+        if(!syncState.metadataUncertain){
+          model=await book.sheet(sheetId);
+          modelGen++;
         }
-        if(markTabRed&&!tabReason)info=await book.info();
-        if(touchedActive)model=await book.sheet(sheetId);
-      });
-    }finally{working=false;pending--;frozen=false;}
+      }
+    });
+  }
+  async function clearCatalogBackgrounds(options){
+    return serial(async()=>{
+      try {
+        const result=await catalogTask.clearAll(options);
+        status=result.message;
+        return result;
+      } finally {
+        info=await book.info(); state(info); hits=[]; queryVersion++;
+        if(!syncState.metadataUncertain){model=await book.sheet(sheetId); modelGen++;}
+      }
+    });
+  }
+  function clearCatalogTool(){
+    ToolDialog=null;catalogTask=null;catalogDocked=false;SortTabsDialog=null;MissingVolumesDialog=null;
+  }
+  function closeCatalogTool(){
+    if(!catalogDocked){working=false;frozen=false;}
+    clearCatalogTool();
+    tick().then(focusGrid);
+  }
+  async function jumpToAuditIssue(target){
+    if(!book||!target||catalogDocked&&(working||frozen||overlayEditing))return false;
+    if(!info.sheets.some(t=>t.id===target.sheetId&&t.name===target.sheetName))
+      throw Error('Tab đã đổi tên hoặc không còn trong danh sách. Hãy tải lại bảng.');
+    if(!catalogDocked){
+      catalogDocked=true;working=false;frozen=false;
+      onshowexcel();
+      await tick();
+    }
+    if(!await goToLocation({sheetId:target.sheetId,cell:target.address}))return false;
+    status=target.sheetName+' · '+target.address+' · '+target.message;
+    return true;
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -1301,7 +1411,7 @@
       onaxismenu={(kind,e)=>fire(showAxisMenu(kind,e))}
       oncomment={()=>fire(openNoteEditor(cell.r,cell.c))}
       oncommentlist={()=>fire(openNoteList())}
-      oncheckcatalog={()=>fire(openCatalogAudit())}
+      {oncheckcatalog}
       canFormatCatalog={!editDisabled&&!!info.liveSync}
       formatCatalogTitle={info.liveSync?'Chuẩn hóa theo mẫu mục lục 01-01: sheet đang mở hoặc từ tab … đến tab …':'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
       onformatcatalog={openCatalogFormat}
@@ -1372,6 +1482,24 @@
       {/if}
     </div>
   </div>
+  {#if SortTabsDialog}
+    <svelte:component this={SortTabsDialog} {fileName} onscan={()=>book.previewTabSort()}
+      onapply={applyTabSort} onclose={closeTabSort}/>
+  {/if}
+  {#if MissingVolumesDialog}
+    <svelte:component this={MissingVolumesDialog} {fileName} liveSync={!!info.liveSync}
+      onscan={async()=>info.liveSync ? (await book.previewTabSort()).before : (await book.info()).sheets}
+      onclose={closeMissingVolumes}/>
+  {/if}
+  {#if ToolDialog && catalogTask}
+    <svelte:component this={ToolDialog}
+      {fileName} liveSync={!!info.liveSync}
+      {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
+        : {activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
+          onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
+      onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
+    />
+  {/if}
   <div class="tabline">
     <button title={doneSheetCount>0?'Tìm tab · Đã xong '+doneSheetCount+'/'+info.sheets.length+' (tab đen)':'Tìm tab'} class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{doneSheetCount>0?doneSheetCount+'/'+info.sheets.length+' xong':info.sheets.length+' sheet'}</button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
@@ -1419,22 +1547,6 @@
   onjump={item=>fire(jumpToComment(item))}
   oneditcell={item=>fire(openNoteEditor(item.r,item.c))}
 />
-
-{#if AuditDialog}
-<svelte:component this={AuditDialog}
-  open={auditOpen}
-  documentKey={auditDocumentKey({ spreadsheetId: info.spreadsheetId, fileName })}
-  sheets={info.sheets}
-  activeSheetId={sheetId}
-  activeSheetName={model?.name||''}
-  {editDisabled}
-  isLiveSync={!!info.liveSync}
-  onreadsheet={readAuditSheet}
-  onjump={target=>fire(jumpToAuditIssue(target))}
-  onhighlight={highlightAuditTargets}
-  onclose={()=>{auditOpen=false;focusGrid();}}
-/>
-{/if}
 
 {#if hoverNote}
   <div class="note-preview" role="tooltip" style:left={hoverNote.x+'px'} style:top={hoverNote.y+'px'}>
