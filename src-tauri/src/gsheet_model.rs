@@ -329,6 +329,82 @@ fn tab_color_hex(props: &Value, palette: &HashMap<&str, String>) -> String {
     display_color(props, "tabColorStyle", "tabColor", palette).unwrap_or_default()
 }
 
+/// Mọi tab (kể cả tab ẩn) theo đúng thứ tự trong Google Sheets, dùng cho In 2 mặt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrintTabInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub hidden: bool,
+    pub index: u64,
+}
+
+pub fn map_print_tabs(json: &Value) -> Vec<PrintTabInfo> {
+    let palette = theme_palette(json);
+    let mut tabs: Vec<PrintTabInfo> = json
+        .get("sheets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("properties"))
+        .map(|props| PrintTabInfo {
+            id: props.get("sheetId").and_then(Value::as_i64).unwrap_or(0).to_string(),
+            name: props.get("title").and_then(Value::as_str).unwrap_or("Sheet").to_string(),
+            color: tab_color_hex(props, &palette),
+            hidden: props.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+            index: props.get("index").and_then(Value::as_u64).unwrap_or(0),
+        })
+        .collect();
+    tabs.sort_by_key(|t| t.index);
+    tabs
+}
+
+/// Tab đã xuất PDF và màu tab ghi nhận lúc xuất.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabColorExpectation {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TabColorResult {
+    pub cleared: Vec<String>,
+    pub kept: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// Chỉ xóa màu tab khi tab còn đúng tên và vẫn giữ đúng màu lúc xuất PDF.
+pub fn plan_clear_tab_colors(json: &Value, items: &[TabColorExpectation]) -> (Vec<Value>, TabColorResult) {
+    let current = map_print_tabs(json);
+    let mut result = TabColorResult::default();
+    let mut requests = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        if !seen.insert(item.id.as_str()) {
+            continue;
+        }
+        let Some(tab) = current.iter().find(|t| t.id == item.id && t.name == item.name) else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        if item.color.is_empty() || !tab.color.eq_ignore_ascii_case(&item.color) {
+            result.kept.push(item.name.clone());
+            continue;
+        }
+        let Ok(sheet_id) = tab.id.parse::<i64>() else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        requests.push(serde_json::json!({"updateSheetProperties": {"properties": {"sheetId": sheet_id}, "fields": "tabColorStyle,tabColor"}}));
+        result.cleared.push(item.name.clone());
+    }
+    (requests, result)
+}
+
 fn collect_visible_tabs(raw_sheets: &[Value], palette: &HashMap<&str, String>) -> Vec<SheetTabInfo> {
     let mut sheets = Vec::new();
     for s in raw_sheets {
@@ -1187,5 +1263,51 @@ mod tests {
         assert_eq!(cell.comments[0].comment_id, "c1");
         assert_eq!(cell.comments[0].head_post.author.as_ref().unwrap().display_name, "Lan");
         assert_eq!(cell.comments[0].replies[0].comment_action.as_deref(), Some("RESOLVE"));
+    }
+}
+
+#[cfg(test)]
+mod print_tab_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn print_tabs_include_hidden_sheets_in_sheet_order_with_theme_colors() {
+        let body = json!({
+            "properties": {"spreadsheetTheme": {"themeColors": [
+                {"colorType": "ACCENT2", "color": {"rgbColor": {"red": 0.91764706, "green": 0.2, "blue": 0.13725491}}}
+            ]}},
+            "sheets": [
+                {"properties": {"sheetId": 9, "title": "2-15", "index": 2, "hidden": true, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+                {"properties": {"title": "1-01", "index": 0, "tabColorStyle": {"themeColor": "ACCENT2"}}},
+                {"properties": {"sheetId": 4, "title": "Mẫu", "index": 1}}
+            ]
+        });
+        let tabs = map_print_tabs(&body);
+        let names: Vec<_> = tabs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["1-01", "Mẫu", "2-15"]);
+        assert_eq!(tabs[0].id, "0");
+        assert_eq!(tabs[0].color, "#EA3323");
+        assert_eq!(tabs[1].color, "");
+        assert!(tabs[2].hidden);
+        assert_eq!(tabs[2].color, "#FF0000");
+    }
+
+    #[test]
+    fn clears_only_tabs_that_kept_their_name_and_export_color() {
+        let body = json!({"sheets": [
+            {"properties": {"sheetId": 1, "title": "1-01", "index": 0, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 2, "title": "1-02", "index": 1, "tabColorStyle": {"rgbColor": {"green": 1.0}}}},
+            {"properties": {"sheetId": 3, "title": "1-03 moi", "index": 2, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 4, "title": "1-04", "index": 3, "hidden": true, "tabColorStyle": {"rgbColor": {"red": 1.0}}}}
+        ]});
+        let item = |id: &str, name: &str| TabColorExpectation { id: id.into(), name: name.into(), color: "#ff0000".into() };
+        let items = [item("1", "1-01"), item("1", "1-01"), item("2", "1-02"), item("3", "1-03"), item("4", "1-04")];
+        let (requests, result) = plan_clear_tab_colors(&body, &items);
+        assert_eq!(result.cleared, ["1-01", "1-04"]);
+        assert_eq!(result.kept, ["1-02"]);
+        assert_eq!(result.skipped, ["1-03"]);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1], json!({"updateSheetProperties": {"properties": {"sheetId": 4}, "fields": "tabColorStyle,tabColor"}}));
     }
 }

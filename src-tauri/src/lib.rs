@@ -3,6 +3,8 @@ mod recent_files;
 mod gsheet_model;
 #[cfg(any(feature = "desktop", test))]
 mod gsheet_grid;
+#[cfg(any(feature = "desktop", test))]
+mod gsheet_catalog;
 mod google_auth;
 mod pdf_folder;
 mod pdf_progress;

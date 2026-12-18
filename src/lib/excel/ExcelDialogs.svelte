@@ -25,6 +25,7 @@
 
   export let askLabel = '';
   export let askKind = 'text';
+  export let askDetail = '';
   export let askValue = '';
 
   export let oncloselookup = () => {};
@@ -244,6 +245,9 @@
   aria-label="Xác nhận thao tác Excel"
 >
   <h3>{askLabel}</h3>
+  {#if askDetail}
+    <p class="ask-detail">{askDetail}</p>
+  {/if}
   <form on:submit|preventDefault={() => onresolveask(true)}>
     {#if askKind === 'text'}
       <input class="search" aria-label={askLabel} bind:this={askInput} bind:value={askValue} />
@@ -369,6 +373,18 @@
   dialog h3 {
     margin: 0 0 13px;
     font-size: 16px;
+  }
+
+  .ask-detail {
+    margin: -4px 0 12px;
+    max-width: 560px;
+    max-height: 52vh;
+    overflow: auto;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: #34495e;
   }
 
   .search {

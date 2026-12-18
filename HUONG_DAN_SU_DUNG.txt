@@ -54,3 +54,16 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
+
+GOOGLE SHEET – CHUẨN HÓA VÀ IN 2 MẶT
+7. Nút “Chuẩn hóa”: định dạng lại tab mục lục theo mẫu 01-01 (Times New Roman 15,
+   cột A–G 46/140/100/310/110/75/70 px, viền, gộp tiêu đề hàng 1–3, chống lỗi
+   ngày/số tờ). Chọn “Sheet đang mở” hoặc “Từ tab … đến tab …” (gõ tên tab, có nút
+   Đầu/Đang mở/Cuối). Bấm “1. Kiểm tra” xem kết quả từng sheet, rồi “2. Chuẩn hóa”.
+   Sheet sai mẫu được bỏ qua; mỗi sheet ghi một lần, app tự giãn nhịp và tự chờ
+   khi Google giới hạn tốc độ; có nút Dừng.
+8. Nút “In 2 mặt”: lọc sheet theo màu tab (mặc định đỏ), chọn sheet tên bắt đầu
+   bằng số (kể cả sheet ẩn), xuất PDF A4 và ghép theo thứ tự sheet. Hồ sơ lẻ trang
+   được chèn 1 trang trắng để hồ sơ sau luôn bắt đầu ở mặt trước.
+   Chỉ sau khi lưu PDF thành công, tab đỏ mới được chuyển về không màu;
+   xuất lỗi hoặc hủy lưu thì không đổi màu.

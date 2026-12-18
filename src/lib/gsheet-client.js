@@ -1,4 +1,5 @@
 import { addr } from './grid-model.js';
+import { runCatalogBatch } from './catalog-batch.js';
 import {
   applyOptimisticGrid,
   canApplyOptimisticGrid,
@@ -564,6 +565,106 @@ export class GoogleSheetClient {
     }
   }
 
+  // Chuẩn hóa nhiều tab (kể cả tab ẩn) theo thứ tự. Khi áp dụng: tạm dừng đồng bộ/nhập liệu,
+  // mỗi tab một lần ghi nguyên tử, cuối cùng tải lại tab đang mở một lần duy nhất.
+  async formatCatalogTabs(tabs, { apply = false, options = {}, onProgress, isCancelled, sleep } = {}) {
+    if (!this.meta) throw Error('Chưa mở Google Sheet.');
+    if (typeof this.api.gsheetFormatCatalog !== 'function') throw Error('Phiên bản này chưa hỗ trợ chuẩn hóa Google Sheet.');
+    const spreadsheetId = this.meta.spreadsheetId;
+    const call = tab => this.api.gsheetFormatCatalog(spreadsheetId, tab.id, tab.name, options, apply);
+    const batch = { tabs, call, apply, onProgress, isCancelled };
+    if (sleep) batch.sleep = sleep;
+    if (!apply) return { results: await runCatalogBatch(batch) };
+    if (this.writeDebounceMs > 0) await this.flushWrites();
+    if (this.structureBusy || this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi chuẩn hóa.');
+    this.structureBusy = true;
+    this.structureVersion++;
+    let results = [];
+    try {
+      this._emitSync({ status: 'syncing', pending: 1, error: '' });
+      results = await runCatalogBatch(batch);
+      if (results.some(r => r.code === 'OUTCOME_UNKNOWN')) this.metadataUncertain = true;
+      if (!results.some(r => r.status === 'ok' || r.code === 'OUTCOME_UNKNOWN')) {
+        this._emitSync({ status: 'synced', pending: 0, error: '' });
+        return { results };
+      }
+      this.undos = [];
+      this.redos = [];
+      this.sheets.clear();
+      this.cellWriteEpoch.clear();
+      const activeId = this.activeSheetId;
+      try {
+        const meta = await this.api.gsheetOpen(this.url);
+        const targetId = meta.sheets.some(s => s.id === activeId) ? activeId : meta.active;
+        const tab = meta.sheets.find(s => s.id === targetId);
+        const loaded = await this.api.gsheetReadSheet(meta.spreadsheetId, tab.id, tab.name);
+        this.meta = meta;
+        this.activeSheetId = targetId;
+        this._cacheSheet(targetId, loaded);
+        this.lastRevision = null;
+        if (!this.metadataUncertain) this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
+        else this._emitSync({ status: 'error', pending: 0, error: 'Hãy tải lại Google Sheet để kiểm tra tab cuối cùng.', metadataUncertain: true });
+        return { results, info: await this.info(), sheet: loaded };
+      } catch (err) {
+        this.metadataUncertain = true;
+        this._emitSync({ status: 'error', pending: 0, error: 'Đã chuẩn hóa nhưng chưa tải lại được dữ liệu. Hãy tải lại Google Sheet.', metadataUncertain: true });
+        return { results };
+      }
+    } catch (err) {
+      this._emitSync({ status: 'error', pending: 0, error: String(err?.message || err), metadataUncertain: this.metadataUncertain });
+      throw err;
+    } finally {
+      this.structureVersion++;
+      this.structureBusy = false;
+    }
+  }
+
+  // Chuẩn hóa toàn bộ tab mục lục theo mẫu 01-01. apply=false chỉ trả về báo cáo kiểm tra.
+  async formatCatalog(id, { apply = false, options = {} } = {}) {
+    if (!this.meta) throw Error('Chưa mở Google Sheet.');
+    if (typeof this.api.gsheetFormatCatalog !== 'function') throw Error('Phiên bản này chưa hỗ trợ chuẩn hóa Google Sheet.');
+    const tab = this._sheetMeta(id);
+    if (!apply) return this.api.gsheetFormatCatalog(this.meta.spreadsheetId, tab.id, tab.name, options, false);
+    if (this.writeDebounceMs > 0) await this.flushWrites();
+    if (this.structureBusy || this.activeEdits || this._pendingCount()) throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi chuẩn hóa sheet.');
+    this.structureBusy = true;
+    this.structureVersion++;
+    try {
+      this._emitSync({ status: 'syncing', pending: 1, error: '' });
+      let report;
+      try {
+        report = await this.api.gsheetFormatCatalog(this.meta.spreadsheetId, tab.id, tab.name, options, true);
+      } catch (err) {
+        if (String(err?.message || err).startsWith('OUTCOME_UNKNOWN:')) this.metadataUncertain = true;
+        throw err;
+      }
+      // Rows may have been deleted and the grid trimmed: absolute undo keys and cached tabs are stale.
+      this.undos = [];
+      this.redos = [];
+      this.sheets.clear();
+      this.cellWriteEpoch.clear();
+      let loaded;
+      try {
+        const meta = await this.api.gsheetOpen(this.url);
+        loaded = await this.api.gsheetReadSheet(meta.spreadsheetId, tab.id, tab.name);
+        this.meta = meta;
+      } catch (err) {
+        this.metadataUncertain = true;
+        throw Error('Google đã chuẩn hóa sheet. Hãy tải lại Google Sheet để xem dữ liệu mới. ' + String(err?.message || err));
+      }
+      this._cacheSheet(id, loaded);
+      this.lastRevision = null;
+      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now(), metadataUncertain: false });
+      return { report, info: await this.info(), sheet: loaded };
+    } catch (err) {
+      this._emitSync({ status: 'error', pending: 0, error: String(err?.message || err), metadataUncertain: this.metadataUncertain });
+      throw err;
+    } finally {
+      this.structureVersion++;
+      this.structureBusy = false;
+    }
+  }
+
   async edit(id, changes) {
     if (changes?.some(change => change.format)) {
       return this._updateGrid(id, sheet => formatPlan(sheet, changes));
@@ -908,6 +1009,12 @@ export class GoogleSheetClient {
 
   async pollNow() {
     const result = await this._pollSheet({ fast: false, forceTabCheck: false });
+    return result.changed;
+  }
+
+  // Re-read tab names/colours after a change made outside the grid (e.g. In 2 mặt).
+  async refreshTabs() {
+    const result = await this._pollSheet({ fast: false, forceTabCheck: true });
     return result.changed;
   }
 

@@ -20,8 +20,9 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
-    "pdfjs-dist": "5.6.205",
     "jszip": "3.10.1",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.6.205",
     "sax": "1.6.1"
   },
   "devDependencies": {

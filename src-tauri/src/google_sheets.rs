@@ -1,9 +1,11 @@
 use crate::{
     google_auth::GoogleAuthManager,
+    gsheet_catalog::{plan_catalog_format, CatalogFormatOptions, CatalogFormatReport},
     gsheet_grid::GridOperation,
     gsheet_model::{
-        a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_spreadsheet_info,
-        parse_sheet_url, quote_sheet_title, CellUpdate, GSheetData, GSheetInfo, PollCell,
+        a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_print_tabs, map_spreadsheet_info,
+        parse_sheet_url, plan_clear_tab_colors, quote_sheet_title, CellUpdate, GSheetData, GSheetInfo,
+        PollCell, PrintTabInfo, TabColorExpectation, TabColorResult,
     },
 };
 use serde::Serialize;
@@ -18,6 +20,32 @@ use std::{
 };
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
+const SHEETS_EXPORT_BASE: &str = "https://docs.google.com/spreadsheets/d";
+// In 2 mặt: A4, khổ dọc, vừa chiều rộng, lề thường (inch); tắt đầu/chân trang và lưới.
+const PDF_EXPORT_PARAMS: [(&str, &str); 19] = [
+    ("format", "pdf"),
+    ("exportFormat", "pdf"),
+    ("size", "A4"),
+    ("portrait", "true"),
+    ("scale", "2"),
+    ("fitw", "true"),
+    ("top_margin", "0.75"),
+    ("bottom_margin", "0.75"),
+    ("left_margin", "0.7"),
+    ("right_margin", "0.7"),
+    ("gridlines", "false"),
+    ("sheetnames", "false"),
+    ("printtitle", "false"),
+    ("pagenum", "UNDEFINED"),
+    ("printdate", "false"),
+    ("printtime", "false"),
+    ("fzr", "false"),
+    ("fzc", "false"),
+    ("attachment", "false"),
+];
+const PDF_EXPORT_ATTEMPTS: u64 = 4;
+const PDF_EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
+const TAB_META_FIELDS: &str = "spreadsheetId,properties(title,spreadsheetTheme(themeColors(colorType,color))),sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor))";
 const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
@@ -364,6 +392,203 @@ impl GoogleSheetsApi {
             return Err("Không thể cập nhật bình luận trên Google Sheet. Hãy tải lại và kiểm tra quyền bình luận.".into());
         }
         Ok(())
+    }
+
+    /// Chuẩn hóa toàn bộ tab mục lục theo mẫu `01-01`. `apply=false` chỉ kiểm tra (dry-run).
+    pub async fn format_catalog(
+        &self,
+        spreadsheet_id: &str,
+        sheet_id: &str,
+        sheet_title: &str,
+        options: CatalogFormatOptions,
+        apply: bool,
+    ) -> Result<CatalogFormatReport, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let expected_id = sheet_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id >= 0)
+            .ok_or("Mã sheet không hợp lệ.")?;
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("ranges", &quote_sheet_title(sheet_title))
+            .append_pair("includeGridData", "true")
+            .append_pair(
+                "fields",
+                "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges,data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue))))",
+            );
+        let endpoint_str = endpoint.to_string();
+        let body = self.get_authed(&endpoint_str).await?;
+        let sheet = body
+            .pointer("/sheets/0")
+            .ok_or("Không đọc được sheet cần định dạng.")?;
+        let actual_id = sheet
+            .pointer("/properties/sheetId")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if actual_id != expected_id {
+            return Err("Tên sheet đã thay đổi. Hãy tải lại Google Sheet rồi thử lại.".into());
+        }
+        let plan = plan_catalog_format(sheet, options)?;
+        let mut report = plan.report;
+        if !apply {
+            return Ok(report);
+        }
+        let unknown = |e: String| {
+            if e.starts_with("NETWORK:") {
+                format!("OUTCOME_UNKNOWN: Chưa xác định Google đã áp dụng định dạng hay chưa. Hãy tải lại Google Sheet để kiểm tra. ({e})")
+            } else {
+                e
+            }
+        };
+        // Một lần ghi nguyên tử: chuỗi (stringValue) trước, rồi gộp, độ rộng cột, phông,
+        // viền, TEXT, tự giãn hàng, cắt hàng/cột thừa. Lỗi thì Google không áp dụng gì.
+        if !plan.requests.is_empty() {
+            let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+            let payload = json!({"requests": plan.requests});
+            self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&payload))
+                .await
+                .map_err(unknown)?;
+        }
+        report.applied = true;
+        Ok(report)
+    }
+
+    /// Tất cả tab (kể cả tab ẩn) theo thứ tự sheet, kèm màu tab.
+    pub async fn print_tabs(&self, spreadsheet_id: &str) -> Result<(String, Vec<PrintTabInfo>), String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint.query_pairs_mut().append_pair("fields", TAB_META_FIELDS);
+        let endpoint_str = endpoint.to_string();
+        let body = self.get_authed(&endpoint_str).await?;
+        let name = body
+            .pointer("/properties/title")
+            .and_then(Value::as_str)
+            .unwrap_or("Google Sheet")
+            .to_string();
+        Ok((name, map_print_tabs(&body)))
+    }
+
+    /// Xuất một tab ra PDF theo cấu hình in 2 mặt (thử lại tối đa 3 lần).
+    pub async fn export_sheet_pdf(&self, spreadsheet_id: &str, sheet_id: &str) -> Result<Vec<u8>, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let gid = sheet_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id >= 0)
+            .ok_or("Mã sheet không hợp lệ.")?;
+        let mut url = url::Url::parse(&format!("{SHEETS_EXPORT_BASE}/{spreadsheet_id}/export"))
+            .map_err(|e| format!("Đường dẫn xuất PDF không hợp lệ: {e}"))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in PDF_EXPORT_PARAMS {
+                pairs.append_pair(key, value);
+            }
+            pairs.append_pair("gid", &gid.to_string());
+        }
+        let mut token = self.auth.valid_access_token(false).await?;
+        let mut auth_retried = false;
+        let mut last_error = String::new();
+        let mut attempt = 0;
+        while attempt < PDF_EXPORT_ATTEMPTS {
+            attempt += 1;
+            let mut retry_after_secs: Option<u64> = None;
+            match self
+                .http
+                .get(url.clone())
+                .bearer_auth(&token)
+                .timeout(PDF_EXPORT_TIMEOUT)
+                .send()
+                .await
+            {
+                Err(e) => last_error = format!("không kết nối được Google ({e})"),
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    if status == 401 && !auth_retried {
+                        auth_retried = true;
+                        attempt -= 1;
+                        token = self.auth.valid_access_token(true).await?;
+                        continue;
+                    }
+                    if matches!(status, 429 | 503) {
+                        retry_after_secs = resp
+                            .headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .map(|s| s.clamp(1, 15));
+                    }
+                    let content_type = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if status == 200 && content_type.contains("pdf") {
+                        let bytes = resp
+                            .bytes()
+                            .await
+                            .map_err(|e| format!("Lỗi tải PDF từ Google ({e})."))?;
+                        if bytes.starts_with(b"%PDF") {
+                            return Ok(bytes.to_vec());
+                        }
+                        last_error = "Google không trả về PDF hợp lệ".into();
+                    } else {
+                        last_error = match status {
+                            200 => "Google trả về trang đăng nhập thay vì PDF (hãy chia sẻ bảng tính cho email tài khoản dịch vụ)".into(),
+                            401 | 403 => "tài khoản dịch vụ không có quyền xuất PDF bảng tính này".into(),
+                            404 => "không tìm thấy bảng tính hoặc sheet".into(),
+                            429 => "Google đang giới hạn tốc độ xuất PDF".into(),
+                            code => format!("HTTP {code}"),
+                        };
+                        if matches!(status, 401 | 403 | 404) {
+                            break;
+                        }
+                    }
+                }
+            }
+            if attempt < PDF_EXPORT_ATTEMPTS {
+                let wait_secs = retry_after_secs.unwrap_or_else(|| (2 * attempt).min(10));
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+            }
+        }
+        Err(format!("Không xuất được PDF: {last_error}."))
+    }
+
+    /// Xóa màu các tab đã xuất PDF nếu tab vẫn giữ đúng tên và màu lúc xuất.
+    pub async fn clear_tab_colors(
+        &self,
+        spreadsheet_id: &str,
+        items: &[TabColorExpectation],
+    ) -> Result<TabColorResult, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint.query_pairs_mut().append_pair("fields", TAB_META_FIELDS);
+        let endpoint_str = endpoint.to_string();
+        let body = self.get_authed(&endpoint_str).await?;
+        let (requests, result) = plan_clear_tab_colors(&body, items);
+        if !requests.is_empty() {
+            let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+            let payload = json!({"requests": requests});
+            self.send_authed(|client, token| client.post(&endpoint).bearer_auth(token).json(&payload))
+                .await
+                .map_err(|e| if e.starts_with("NETWORK:") {
+                    format!("OUTCOME_UNKNOWN: Chưa xác định màu tab đã được đổi hay chưa. Hãy tải lại danh sách để kiểm tra. ({e})")
+                } else { e })?;
+        }
+        Ok(result)
     }
 
     async fn fetch_sheet_with_fields(

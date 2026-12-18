@@ -1,7 +1,8 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::{GoogleSheetsApi, SheetActionResult};
+use crate::gsheet_catalog::{CatalogFormatOptions, CatalogFormatReport};
 use crate::gsheet_grid::GridOperation;
-use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell};
+use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
 use crate::pdf_folder::scan_pdf_folder;
 use crate::pdf_progress::{PdfProgress, PdfProgressStore};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
@@ -638,6 +639,102 @@ async fn gsheet_grid_update(
 }
 
 #[tauri::command]
+async fn gsheet_format_catalog(
+    spreadsheet_id: String,
+    sheet_id: String,
+    sheet_title: String,
+    options: Option<CatalogFormatOptions>,
+    apply: bool,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<CatalogFormatReport> {
+    api.format_catalog(&spreadsheet_id, &sheet_id, &sheet_title, options.unwrap_or_default(), apply)
+        .await
+}
+
+#[tauri::command]
+async fn gsheet_print_tabs(
+    spreadsheet_id: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<PrintTabs> {
+    let (name, tabs) = api.print_tabs(&spreadsheet_id).await?;
+    Ok(PrintTabs { name, tabs })
+}
+
+#[tauri::command]
+async fn gsheet_export_pdf(
+    spreadsheet_id: String,
+    sheet_id: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Response> {
+    Ok(Response::new(api.export_sheet_pdf(&spreadsheet_id, &sheet_id).await?))
+}
+
+#[tauri::command]
+async fn gsheet_clear_tab_colors(
+    spreadsheet_id: String,
+    items: Vec<TabColorExpectation>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<TabColorResult> {
+    api.clear_tab_colors(&spreadsheet_id, &items).await
+}
+
+const MAX_PDF: usize = 1 << 30;
+
+fn safe_pdf_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    let base = if trimmed.is_empty() { "IN_2_MAT" } else { trimmed };
+    let base: String = base.chars().take(180).collect();
+    if base.to_ascii_lowercase().ends_with(".pdf") { base } else { format!("{base}.pdf") }
+}
+
+/// Lưu PDF đã ghép ra vị trí người dùng chọn; trả về đường dẫn hoặc None nếu hủy.
+#[tauri::command]
+async fn save_pdf_file(window: WebviewWindow, request: Request<'_>) -> Res<Option<String>> {
+    let encoded = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("IN_2_MAT.pdf");
+    let decoded = url::form_urlencoded::parse(format!("n={encoded}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    let InvokeBody::Raw(raw) = request.body() else {
+        return Err("Thiếu dữ liệu PDF.".into());
+    };
+    if raw.len() > MAX_PDF || !raw.starts_with(b"%PDF") {
+        return Err("Dữ liệu PDF không hợp lệ.".into());
+    }
+    let chosen = AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Lưu PDF in hai mặt")
+        .set_file_name(safe_pdf_name(&decoded))
+        .add_filter("PDF", &["pdf"])
+        .save_file()
+        .await;
+    let Some(chosen) = chosen else {
+        return Ok(None);
+    };
+    let path = chosen.path().to_owned();
+    let bytes = raw.to_vec();
+    blocking(move || {
+        std::fs::write(&path, &bytes).map_err(|e| format!("Không ghi được file PDF: {e}"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct PrintTabs {
+    name: String,
+    tabs: Vec<PrintTabInfo>,
+}
+
+#[tauri::command]
 async fn gsheet_update_cells(
     spreadsheet_id: String,
     sheet_title: String,
@@ -700,6 +797,11 @@ pub fn run() {
             gsheet_sheet_action,
             gsheet_grid_update,
             gsheet_update_cells,
+            gsheet_format_catalog,
+            gsheet_print_tabs,
+            gsheet_export_pdf,
+            gsheet_clear_tab_colors,
+            save_pdf_file,
         ])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Đối chiếu Excel · PDF");

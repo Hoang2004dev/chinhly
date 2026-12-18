@@ -18,11 +18,15 @@
   import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
   import { googleCellBorders } from './gsheet-borders.js';
   import { rangeTSV } from './clipboard-range.js';
+  import CatalogFormatDialog from './CatalogFormatDialog.svelte';
+  let catalogDialog;
+  import DuplexPrintDialog from './DuplexPrintDialog.svelte';
+  let duplexDialog;
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
   import { isBlackTabColor, isSheetDone, countDoneSheets, filterSheetTabs } from './sheet-done.js';
   import {
-    LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
+    LEFT as EXCEL_LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
     mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
   } from './grid-model.js';
 
@@ -45,7 +49,7 @@
   $: currentWrapMode=selected.style?.wrapMode||(selected.style?.wrap?'wrap':wrapModes.get(sheetId+':'+addr(cell.r,cell.c)))||defaultWrap||'clip';
   let fontChoice='Times New Roman', fontSize='15';
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
-  let askLabel='', askValue='', askKind='', settle, modal='', query='', replacement='', scope='sheet';
+  let askLabel='', askValue='', askKind='', askDetail='', settle, modal='', query='', replacement='', scope='sheet';
   let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,sheetStatusFilter='all',working=false,queryVersion=0;
   let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
@@ -94,7 +98,12 @@
   $: nr=Math.min(100000,Math.max(1,model?.maxRow||1));
   $: nc=Math.min(512,Math.max(1,model?.maxCol||1));
   $: scale=zoom;
-  $: xs=offsets(nc,model?.widths,80,scale);
+  // Google Sheets web: row headers 46px, default column 100px, default row 21px.
+  const GOOGLE_LEFT=46, GOOGLE_DEFAULT_COL_WIDTH=100;
+  let LEFT=EXCEL_LEFT;
+  $: LEFT=info.liveSync?GOOGLE_LEFT:EXCEL_LEFT;
+  $: defaultColWidth=info.liveSync?GOOGLE_DEFAULT_COL_WIDTH:80;
+  $: xs=offsets(nc,model?.widths,defaultColWidth,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
   let pendingOverlayRow;
@@ -202,10 +211,11 @@
     return 'left:'+(LEFT+xx[c-1])+'px;top:'+(TOP+yy[r-1])+'px;width:'+(xx[Math.min(xx.length-1,c2)]-xx[c-1])+'px;height:'+(yy[Math.min(yy.length-1,r2)]-yy[r-1])+'px;';
   }
   const EMPTY_STYLE=Object.freeze({});
-  let styleCacheScale=-1, styleCacheDefaults=null, styleCacheGen=-1, styleCache=new Map();
+  let styleCacheScale=-1, styleCacheDefaults=null, styleCacheGen=-1, styleCacheLive=false, styleCache=new Map();
   function styles(cellStyle=EMPTY_STYLE,factor=1,mode='',hasText=false,defaults=EMPTY_STYLE){
-    if(styleCacheScale!==factor || styleCacheDefaults!==defaults || styleCacheGen!==modelGen){
-      styleCacheScale=factor;styleCacheDefaults=defaults;styleCacheGen=modelGen;styleCache=new Map();
+    const live=!!info.liveSync;
+    if(styleCacheScale!==factor || styleCacheDefaults!==defaults || styleCacheGen!==modelGen || styleCacheLive!==live){
+      styleCacheScale=factor;styleCacheDefaults=defaults;styleCacheGen=modelGen;styleCacheLive=live;styleCache=new Map();
     }
     let byStyle=styleCache.get(cellStyle);
     if(!byStyle){
@@ -218,14 +228,15 @@
     if(cached!==undefined) return cached;
     const s={...defaults,...cellStyle};
     const hex=x=>/^#[0-9a-f]{6}$/i.test(x||'')?x:'';
-    const family=String(s.font||'Calibri').replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
+    // Google Sheets defaults: Arial 10, black text, bottom aligned (Excel view keeps Calibri 11, centred).
+    const family=String(s.font||(live?'Arial':'Calibri')).replace(/[^\p{L}\p{N} _-]/gu,'').slice(0,100);
     const align=['left','center','right'].includes(s.align)?s.align:'left';
     const bg=hex(cellStyle.fill)||(hasText?hex(defaults.fill)||'white':'transparent');
     const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
-    const css='font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||11)*4/3*factor,4,200)+'px;'+
+    const css='font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||(live?10:11))*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
-      'color:'+(hex(s.color)||'#222e3c')+';background-color:'+bg+';text-align:'+align+';'+
-      'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||'center')+';'+wrapCss;
+      'color:'+(hex(s.color)||(live?'#000000':'#222e3c'))+';background-color:'+bg+';text-align:'+align+';'+
+      'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||(live?'flex-end':'center'))+';'+wrapCss;
     byStyle.set(variant,css);
     return css;
   }
@@ -830,7 +841,7 @@
     askLabel=label;askKind=kind;askValue=String(value);dialogs?.showAsker();
     return new Promise(resolve=>settle=resolve);
   }
-  function resolveAsk(ok){const f=settle;settle=null;dialogs?.closeAsker();f?.(ok?askValue:null);}
+  function resolveAsk(ok){const f=settle;settle=null;askDetail='';dialogs?.closeAsker();f?.(ok?askValue:null);}
   export async function findSheet(){if(!book||frozen)return;await syncDraft();modal='sheets';query='';sheetStatusFilter='all';matchSheet=0;await dialogs?.showLookup(true);}
   export async function find(replace=false){if(!book||frozen)return;await syncDraft();searchRegion={...region};searchId=sheetId;
     modal=replace?'replace':'find';query='';replacement='';hits=[];hitIndex=-1;findInfo='';await dialogs?.showLookup(true);}
@@ -970,10 +981,55 @@
     }
     if(Object.keys(sizes).length)await applyLayout(id,{rows:sizes});
   }
+  // Chuẩn hóa mục lục 01-01: sheet đang mở hoặc "từ tab … đến tab …" (kiểm tra trước, rồi mới ghi).
+  function openCatalogFormat(){
+    if(!ready())return;
+    if(!info.liveSync||typeof book?.formatCatalogTabs!=='function'){
+      status='Chuẩn hóa định dạng hiện chỉ hỗ trợ Google Sheet. Hãy mở bảng bằng “Mở Google Sheet…”.';
+      return;
+    }
+    fire(catalogDialog?.show());
+  }
+  async function runCatalogFormat(tabs,{apply,options,onProgress,isCancelled}){
+    const target=book;
+    if(!target?.formatCatalogTabs)throw Error('Chưa mở Google Sheet.');
+    if(!apply)return target.formatCatalogTabs(tabs,{apply:false,options,onProgress,isCancelled});
+    await syncDraft();
+    frozen=true;pending++;
+    try{
+      return await serial(async()=>{
+        remember();
+        const out=await target.formatCatalogTabs(tabs,{apply:true,options,onProgress,isCancelled});
+        if(target===book&&out.info&&out.sheet){
+          info=out.info;
+          fixedRows.clear();
+          await setSheet(out.sheet.id||sheetId,out.sheet,true);
+          hits=[];queryVersion++;
+        }
+        const ok=out.results.filter(r=>r.status==='ok').length;
+        status='Đã chuẩn hóa '+ok+'/'+out.results.length+' sheet mục lục.';
+        return out;
+      });
+    }finally{pending--;frozen=false;}
+  }
+  // In 2 mặt: mở hộp thoại lọc tab theo màu, xuất PDF và chèn trang trắng cho hồ sơ lẻ trang.
+  function openDuplexPrint(){
+    if(!info.liveSync){status='In 2 mặt chỉ hỗ trợ Google Sheet. Hãy mở bảng bằng “Mở Google Sheet…”.';return;}
+    fire(duplexDialog?.show());
+  }
+  async function prepareDuplexPrint(){
+    await syncDraft();
+    await tail;
+    await book?.flushWrites?.();
+    if(hasPendingChanges())throw Error('Còn nội dung chưa đồng bộ lên Google Sheet. Hãy đồng bộ xong rồi xuất PDF.');
+  }
+  async function afterDuplexPrint(){
+    await book?.refreshTabs?.();
+  }
   async function resizeDim(kind){
     if(!ready())return;
     const id=sheetId, indices=selectedDimensions(kind);
-    const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??80));
+    const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??defaultColWidth));
     if(!Number.isFinite(n)||n<=0)return;
     const vals=Object.fromEntries(indices.map(i=>[i,info.liveSync?Math.max(1,Math.round(n)):n]));
     await applyLayout(id,{[kind]:vals},info.liveSync&&kind==='rows');
@@ -1246,6 +1302,11 @@
       oncomment={()=>fire(openNoteEditor(cell.r,cell.c))}
       oncommentlist={()=>fire(openNoteList())}
       oncheckcatalog={()=>fire(openCatalogAudit())}
+      canFormatCatalog={!editDisabled&&!!info.liveSync}
+      formatCatalogTitle={info.liveSync?'Chuẩn hóa theo mẫu mục lục 01-01: sheet đang mở hoặc từ tab … đến tab …':'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
+      onformatcatalog={openCatalogFormat}
+      canDuplexPrint={!!model&&!frozen&&!!info.liveSync}
+      onduplexprint={openDuplexPrint}
       onzoompercent={pct=>setZoomPercent(pct)}
       onfocusgrid={focusGrid}
     />
@@ -1272,7 +1333,7 @@
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
       on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
       {#if model}
-        <div class="space" class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
+        <div class="space" class:gsheet={!!info.liveSync} class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
           {#each view.cells as p (p.r+':'+p.c)}
             {@const key=addr(p.r,p.c)}
             {@const value=queuedCells.get(sheetId+':'+key)||model.cells[key]}
@@ -1396,6 +1457,23 @@
   </div>
 {/if}
 
+{#if info.liveSync}
+  <CatalogFormatDialog
+    bind:this={catalogDialog}
+    spreadsheetId={info.spreadsheetId||''}
+    api={gsheetApi}
+    currentSheetId={sheetId}
+    run={runCatalogFormat}
+  />
+  <DuplexPrintDialog
+    bind:this={duplexDialog}
+    spreadsheetId={info.spreadsheetId||''}
+    api={gsheetApi}
+    prepare={prepareDuplexPrint}
+    onchanged={afterDuplexPrint}
+  />
+{/if}
+
 <ExcelDialogs
   bind:this={dialogs}
   {modal}
@@ -1417,6 +1495,7 @@
   {tabError}
   {tabReason}
   {askLabel}
+  {askDetail}
   {askKind}
   bind:askValue
   oncloselookup={closeLookup}
@@ -1456,6 +1535,14 @@
   .note-preview-foot{margin-top:3px;margin-bottom:0}
   .note-preview p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
   .hide-gridlines .data{border-color:transparent}
+  /* Google Sheets web look: light gridlines, 3px side padding, grey headers, blue selection. */
+  .space.gsheet .data{border-color:#e2e3e3;padding:2px 3px;line-height:1.15}
+  .space.gsheet.hide-gridlines .data{border-color:transparent}
+  .space.gsheet .rowhead,.space.gsheet .colhead,.space.gsheet .corner{background:#f8f9fa;color:#444746;border-color:#c4c7c5;font:11px Roboto,Arial,sans-serif}
+  .space.gsheet .rowhead.hilite,.space.gsheet .colhead.hilite{background:#d3e3fd;color:#041e49;font-weight:600}
+  .space.gsheet .selection-outline{border-color:#1a73e8;background:#1a73e81a;box-shadow:none}
+  .space.gsheet .knob{background:#1a73e8}
+  .space.gsheet textarea{border-color:#1a73e8;padding:2px 3px;line-height:1.15}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{background-image:linear-gradient(0deg,#3b82f618,#3b82f618)}.data.overlay-row{background-image:linear-gradient(0deg,#ff7a2614,#ff7a2614)}.data.extra{background-image:linear-gradient(0deg,#2173461c,#2173461c)}
   @keyframes overlay-glow-in{0%{box-shadow:0 0 0 2px #fb923c99,0 0 16px #f97316aa}100%{box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666}}

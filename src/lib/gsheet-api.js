@@ -40,3 +40,25 @@ export function gsheetGridUpdate(spreadsheetId, sheetId, operations) {
 export async function gsheetSheetAction(spreadsheetId, sheetId, action, value, targetSheetId = null) {
   return invoke('gsheet_sheet_action', { spreadsheetId, sheetId, action, value, targetSheetId });
 }
+
+export async function gsheetFormatCatalog(spreadsheetId, sheetId, sheetTitle, options, apply) {
+  return invoke('gsheet_format_catalog', { spreadsheetId, sheetId, sheetTitle, options, apply });
+}
+
+// In 2 mặt: tất cả tab (kể cả tab ẩn), xuất PDF từng tab, xóa màu tab đỏ đã in, lưu PDF đã ghép.
+export async function gsheetPrintTabs(spreadsheetId) {
+  return invoke('gsheet_print_tabs', { spreadsheetId });
+}
+
+export async function gsheetExportPdf(spreadsheetId, sheetId) {
+  const data = await invoke('gsheet_export_pdf', { spreadsheetId, sheetId });
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+export async function gsheetClearTabColors(spreadsheetId, items) {
+  return invoke('gsheet_clear_tab_colors', { spreadsheetId, items });
+}
+
+export async function savePdfFile(bytes, fileName) {
+  return invoke('save_pdf_file', bytes, { headers: { 'x-file-name': encodeURIComponent(fileName) } });
+}

@@ -34,6 +34,11 @@
   export let oncommentlist = () => {};
   export let canCheckCatalog = false;
   export let oncheckcatalog = () => {};
+  export let canFormatCatalog = false;
+  export let formatCatalogTitle = 'Chuẩn hóa định dạng mục lục';
+  export let onformatcatalog = () => {};
+  export let canDuplexPrint = false;
+  export let onduplexprint = () => {};
   export let onzoompercent = () => {};
   export let onfocusgrid = () => {};
 
@@ -448,6 +453,39 @@
       <path d="M6.5 8.5 8.5 10.5 14 4.5" />
     </svg>
     <span>Kiểm tra</span>
+  </button>
+
+  <button
+    type="button"
+    class="audit-btn"
+    title={formatCatalogTitle}
+    aria-label="Chuẩn hóa định dạng mục lục"
+    disabled={!canFormatCatalog}
+    on:click={onformatcatalog}
+  >
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="1" />
+      <line x1="2" y1="6" x2="14" y2="6" />
+      <line x1="5.5" y1="6" x2="5.5" y2="13.5" />
+      <line x1="9.5" y1="6" x2="9.5" y2="13.5" />
+    </svg>
+    <span>Chuẩn hóa</span>
+  </button>
+
+  <button
+    type="button"
+    class="audit-btn"
+    title={canDuplexPrint ? 'In 2 mặt: lọc sheet theo màu tab, xuất PDF A4 và chèn trang trắng sau hồ sơ lẻ trang' : 'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
+    aria-label="In 2 mặt"
+    disabled={!canDuplexPrint}
+    on:click={onduplexprint}
+  >
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4.5 5.5V2h7v3.5" />
+      <rect x="2" y="5.5" width="12" height="6" rx="1" />
+      <path d="M4.5 9.5h7V14h-7z" />
+    </svg>
+    <span>In 2 mặt</span>
   </button>
 
   <ZoomCombo
