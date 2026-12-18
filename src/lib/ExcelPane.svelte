@@ -25,6 +25,7 @@
   let duplexDialog;
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
+  import { exportLocalExcelPdfs, cancelLocalExcelPdf } from './files.js';
   import { isBlackTabColor, isSheetDone, countDoneSheets, filterSheetTabs } from './sheet-done.js';
   import {
     LEFT as EXCEL_LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
@@ -35,6 +36,7 @@
   export let overlayRow = 0;
   export let overlayCols = [];
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
+  export let localDocId = '';
   export let providerFactory = createLocalSheetProvider;
   export let oncheckcatalog = () => {}, onshowexcel = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
@@ -1029,20 +1031,44 @@
       });
     }finally{pending--;frozen=false;}
   }
-  // In 2 mặt: mở hộp thoại lọc tab theo màu, xuất PDF và chèn trang trắng cho hồ sơ lẻ trang.
+  // In 2 mặt: mở hộp thoại lọc tab theo màu, xuất PDF và chèn trang trắng cho hồ sơ lẻ trang (Google Sheet & Excel cục bộ).
   function openDuplexPrint(){
-    if(!info.liveSync){status='In 2 mặt chỉ hỗ trợ Google Sheet. Hãy mở bảng bằng “Mở Google Sheet…”.';return;}
+    if(!model){status='Hãy mở tệp Excel hoặc Google Sheet trước khi in 2 mặt.';return;}
+    if(!info.liveSync&&!localDocId){status='Không xác định được tệp Excel cục bộ đang mở.';return;}
     fire(duplexDialog?.show());
   }
   async function prepareDuplexPrint(){
     await syncDraft();
     await tail;
-    await book?.flushWrites?.();
-    if(hasPendingChanges())throw Error('Còn nội dung chưa đồng bộ lên Google Sheet. Hãy đồng bộ xong rồi xuất PDF.');
+    if(info.liveSync){
+      await book?.flushWrites?.();
+      if(hasPendingChanges())throw Error('Còn nội dung chưa đồng bộ lên Google Sheet. Hãy đồng bộ xong rồi xuất PDF.');
+    }
   }
   async function afterDuplexPrint(){
-    await book?.refreshTabs?.();
+    if(info.liveSync){
+      await book?.refreshTabs?.();
+    }else if(book){
+      info=await book.info();
+      state(info);
+    }
   }
+  $: duplexApi = info.liveSync ? gsheetApi : {
+    gsheetPrintTabs: async () => ({
+      name: fileName.replace(/\.(xlsx|xlsm)$/i, '') || 'Excel',
+      tabs: await book.printTabs(),
+    }),
+    exportLocalBatch: async (selected, onProgress) => {
+      const overrideBytes = dirty ? await book.exportBytes(sheetId) : null;
+      return exportLocalExcelPdfs(localDocId, selected.map(t => t.name), overrideBytes, onProgress);
+    },
+    cancelLocalExport: () => cancelLocalExcelPdf(),
+    gsheetClearTabColors: async (_id, items) => {
+      if (info.readOnly) return { cleared: [], kept: items.map(i => i.name), skipped: [] };
+      return book.clearTabColors(items);
+    },
+    savePdfFile: (bytes, name) => gsheetApi.savePdfFile(bytes, name),
+  };
   async function resizeDim(kind){
     if(!ready())return;
     const id=sheetId, indices=selectedDimensions(kind);
@@ -1415,7 +1441,7 @@
       canFormatCatalog={!editDisabled&&!!info.liveSync}
       formatCatalogTitle={info.liveSync?'Chuẩn hóa theo mẫu mục lục 01-01: sheet đang mở hoặc từ tab … đến tab …':'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
       onformatcatalog={openCatalogFormat}
-      canDuplexPrint={!!model&&!frozen&&!!info.liveSync}
+      canDuplexPrint={!!model&&!frozen}
       onduplexprint={openDuplexPrint}
       onzoompercent={pct=>setZoomPercent(pct)}
       onfocusgrid={focusGrid}
@@ -1577,10 +1603,14 @@
     currentSheetId={sheetId}
     run={runCatalogFormat}
   />
+{/if}
+{#if model}
   <DuplexPrintDialog
     bind:this={duplexDialog}
-    spreadsheetId={info.spreadsheetId||''}
-    api={gsheetApi}
+    spreadsheetId={info.liveSync?(info.spreadsheetId||''):localDocId}
+    liveSync={!!info.liveSync}
+    readOnly={!!info.readOnly}
+    api={duplexApi}
     prepare={prepareDuplexPrint}
     onchanged={afterDuplexPrint}
   />

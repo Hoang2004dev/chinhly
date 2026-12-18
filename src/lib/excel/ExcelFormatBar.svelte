@@ -475,7 +475,7 @@
   <button
     type="button"
     class="audit-btn"
-    title={canDuplexPrint ? 'In 2 mặt: lọc sheet theo màu tab, xuất PDF A4 và chèn trang trắng sau hồ sơ lẻ trang' : 'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
+    title={canDuplexPrint ? 'In 2 mặt: lọc sheet theo màu tab, xuất PDF A4 và chèn trang trắng sau hồ sơ lẻ trang (Google Sheet & Excel cục bộ)' : 'Mở tệp Excel hoặc Google Sheet để sử dụng In 2 mặt'}
     aria-label="In 2 mặt"
     disabled={!canDuplexPrint}
     on:click={onduplexprint}

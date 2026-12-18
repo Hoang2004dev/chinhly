@@ -614,11 +614,11 @@
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('serials'))}>Đánh lại STT hàng loạt…</button>
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('highlights'))}>Kiểm tra lỗi hồ sơ…</button>
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('missingVolumes'))}>Báo cáo tập bị thiếu…</button>
+          <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('duplexPrint'))}>In sheet hai mặt…</button>
           {#if excelFile?.liveSync}
             <hr>
             <button disabled={busy||state.frozen||!state.canReorderSheets} on:click={()=>menuAction(()=>openCatalogTool('sortTabs'))}>Sắp xếp tất cả tab…</button>
             <button disabled={busy||state.frozen||state.readOnly} on:click={()=>menuAction(()=>openCatalogTool('catalogFormat'))}>Chuẩn hóa định dạng mục lục…</button>
-            <button disabled={busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('duplexPrint'))}>In sheet hai mặt…</button>
           {/if}
         </div>
       {/if}
@@ -684,7 +684,7 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} localDocId={excelFile&&!excelFile.liveSync?excelFile.id:''} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}
         oncheckcatalog={()=>openCatalogTool('highlights')} onshowexcel={()=>revealPane('excel')}/></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"

@@ -6,10 +6,12 @@ use crate::google_sheets::{
 use crate::gsheet_catalog::{CatalogFormatOptions, CatalogFormatReport};
 use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
+use crate::local_excel_pdf::{export_workbook_sheets_pdf, pack_pdf_parts, LocalExportControl};
 use crate::pdf_folder::scan_pdf_folder;
 use crate::pdf_progress::{PdfProgress, PdfProgressStore};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
+use base64::Engine as _;
 use rfd::AsyncFileDialog;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -23,7 +25,7 @@ use std::{
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response},
-    Manager, State, WebviewWindow,
+    Emitter, Manager, State, WebviewWindow,
 };
 use uuid::Uuid;
 
@@ -790,6 +792,114 @@ async fn save_pdf_file(window: WebviewWindow, request: Request<'_>) -> Res<Optio
     .await
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalDuplexProgress {
+    done: usize,
+    total: usize,
+    name: String,
+}
+
+/// Xuất danh sách sheet của tệp Excel cục bộ ra PDF (trả về buffer nhị phân gồm từng PDF theo đúng thứ tự).
+#[tauri::command]
+async fn export_local_excel_pdfs(
+    window: WebviewWindow,
+    request: Request<'_>,
+    sessions: Sessions<'_>,
+    control: State<'_, Arc<LocalExportControl>>,
+) -> Res<Response> {
+    let doc_id = request
+        .headers()
+        .get("x-document-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Thiếu mã tệp Excel đang mở.")?
+        .to_string();
+    let encoded_names = request
+        .headers()
+        .get("x-sheet-names")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("Thiếu danh sách sheet cần xuất PDF.")?;
+    let names_bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded_names)
+        .map_err(|_| "Danh sách sheet không hợp lệ.".to_string())?;
+    let sheet_names: Vec<String> =
+        serde_json::from_slice(&names_bytes).map_err(|_| "Danh sách sheet không hợp lệ.".to_string())?;
+    if sheet_names.is_empty() {
+        return Err("Chưa chọn sheet nào để xuất PDF.".into());
+    }
+
+    let doc = {
+        let guard = sessions
+            .0
+            .lock()
+            .map_err(|_| "Không thể truy cập phiên tài liệu.".to_string())?;
+        guard
+            .get(&doc_id)
+            .cloned()
+            .ok_or("Tệp Excel chưa được mở hoặc đã đóng.")?
+    };
+    let disk_path = match &doc.source {
+        Source::Excel(_) => doc.path.clone(),
+        Source::Pdf(_) => return Err("Tài liệu đang chọn không phải tệp Excel.".into()),
+    };
+
+    let override_bytes: Option<Vec<u8>> = match request.body() {
+        InvokeBody::Raw(raw) if !raw.is_empty() => {
+            if raw.len() as u64 > MAX_BOOK {
+                return Err("Dữ liệu Excel vượt quá dung lượng cho phép.".into());
+            }
+            Some(raw.to_vec())
+        }
+        _ => None,
+    };
+
+    let ctrl = Arc::clone(&control);
+    ctrl.reset();
+    let total = sheet_names.len();
+
+    let packed = blocking(move || {
+        let _override_dir;
+        let source_path = if let Some(bytes) = override_bytes {
+            let dir = tempfile::tempdir().map_err(|e| format!("Không tạo được thư mục tạm: {e}"))?;
+            let ext = disk_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|s| s.eq_ignore_ascii_case("xlsx") || s.eq_ignore_ascii_case("xlsm"))
+                .unwrap_or("xlsx");
+            let temp_book = dir.path().join(format!("unsaved.{ext}"));
+            std::fs::write(&temp_book, &bytes)
+                .map_err(|e| format!("Không ghi được bản Excel tạm: {e}"))?;
+            _override_dir = Some(dir);
+            temp_book
+        } else {
+            _override_dir = None;
+            disk_path
+        };
+
+        let parts = export_workbook_sheets_pdf(&source_path, &sheet_names, &ctrl, |idx, name| {
+            let _ = window.emit(
+                "local-duplex-progress",
+                LocalDuplexProgress {
+                    done: idx + 1,
+                    total,
+                    name: name.to_string(),
+                },
+            );
+        })?;
+        pack_pdf_parts(&parts)
+    })
+    .await?;
+
+    Ok(Response::new(packed))
+}
+
+#[tauri::command]
+fn cancel_local_excel_pdf(control: State<'_, Arc<LocalExportControl>>) {
+    control.cancel();
+}
+
 #[derive(Serialize)]
 struct PrintTabs {
     name: String,
@@ -811,6 +921,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
         .manage(PdfFolderRegistry::default())
+        .manage(Arc::new(LocalExportControl::default()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let path = data_dir.join("recent-documents.json");
@@ -869,6 +980,8 @@ pub fn run() {
             gsheet_print_tabs,
             gsheet_export_pdf,
             gsheet_clear_tab_colors,
+            export_local_excel_pdfs,
+            cancel_local_excel_pdf,
             save_pdf_file,
         ])
         .run(tauri::generate_context!())

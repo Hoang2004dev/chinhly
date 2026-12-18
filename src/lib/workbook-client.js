@@ -33,6 +33,8 @@ export class WorkbookClient {
   merge(id,range,mode='merge'){return this.call('merge',id,range,mode);}
   layout(id,options){return this.call('layout',id,options);}
   sheetAction(id,action,value){return this.call('sheetAction',id,action,value);}
+  printTabs(){return this.call('printTabs');}
+  clearTabColors(items){return this.call('clearTabColors',items);}
   undo(){return this.call('undo');}
   redo(){return this.call('redo');}
   markSaved(keepHistory=false){return this.call('markSaved',keepHistory);}

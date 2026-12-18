@@ -6,7 +6,9 @@
   } from './duplex-print.js';
 
   export let spreadsheetId = '';
-  /** { gsheetPrintTabs, gsheetExportPdf, gsheetClearTabColors, savePdfFile } */
+  export let liveSync = true;
+  export let readOnly = false;
+  /** { gsheetPrintTabs, gsheetExportPdf?, exportLocalBatch?, cancelLocalExport?, gsheetClearTabColors, savePdfFile } */
   export let api = {};
   /** Đồng bộ nội dung đang sửa lên Google trước khi xuất. */
   export let prepare = async () => {};
@@ -110,6 +112,13 @@
     return t.color;
   };
 
+  function stopExport() {
+    cancelled = true;
+    if (!liveSync) {
+      try { api.cancelLocalExport?.(); } catch {}
+    }
+  }
+
   async function start() {
     if (running || !chosen.size) return;
     running = true;
@@ -122,11 +131,11 @@
     pending = null;
     savedPath = '';
     try {
-      setStatus('Đang đồng bộ nội dung đang sửa…');
+      setStatus(liveSync ? 'Đang đồng bộ nội dung đang sửa…' : 'Đang chuẩn bị dữ liệu tệp Excel cục bộ…');
       await prepare();
       setStatus('Đang kiểm tra danh sách sheet…');
       const fresh = await api.gsheetPrintTabs(spreadsheetId);
-      // Giữ đúng thứ tự sheet trong Google Sheets.
+      // Giữ đúng thứ tự sheet trong bảng tính.
       const ordered = printableTabs(fresh.tabs).filter(t => chosen.has(t.id));
       const wanted = tabs.filter(t => chosen.has(t.id));
       if (ordered.length !== wanted.length) throw Error('Một số sheet đã bị xóa hoặc đổi tên. Hãy tải lại danh sách.');
@@ -134,29 +143,41 @@
       const order = new Map(ordered.map((t, i) => [t.id, i]));
       selected.sort((a, b) => order.get(a.id) - order.get(b.id));
 
-      // Tải trước thư viện pdf-lib song song với quá trình xuất PDF từ Google.
+      // Tải trước thư viện pdf-lib song song với quá trình xuất PDF.
       const pdfLibPromise = import('pdf-lib');
 
       const startedAt = Date.now();
-      setStatus(`Đang xuất 0/${selected.length} sheet (${speed} luồng)…`);
-      const parts = await exportDuplexBatch(
-        selected,
-        tab => api.gsheetExportPdf(spreadsheetId, tab.id),
-        {
-          concurrency: speed,
-          isCancelled: () => cancelled,
-          onProgress: ev => {
-            progress = Math.round((ev.done / ev.total) * 90);
-            throttled = ev.throttled;
-            etaText = formatEta(ev.etaMs);
-            if (ev.throttled && ev.done < ev.total) {
-              setStatus(`Google đang giới hạn tốc độ – tự giảm còn 1 luồng (${ev.done}/${ev.total}): ${ev.tab.name}`);
-            } else {
-              setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.tab.name}`);
-            }
-          },
-        }
-      );
+      let parts;
+      if (liveSync) {
+        setStatus(`Đang xuất 0/${selected.length} sheet (${speed} luồng)…`);
+        parts = await exportDuplexBatch(
+          selected,
+          tab => api.gsheetExportPdf(spreadsheetId, tab.id),
+          {
+            concurrency: speed,
+            isCancelled: () => cancelled,
+            onProgress: ev => {
+              progress = Math.round((ev.done / ev.total) * 90);
+              throttled = ev.throttled;
+              etaText = formatEta(ev.etaMs);
+              if (ev.throttled && ev.done < ev.total) {
+                setStatus(`Google đang giới hạn tốc độ – tự giảm còn 1 luồng (${ev.done}/${ev.total}): ${ev.tab.name}`);
+              } else {
+                setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.tab.name}`);
+              }
+            },
+          }
+        );
+      } else {
+        setStatus(`Đang mở Excel cục bộ để xuất ${selected.length} sheet…`);
+        parts = await api.exportLocalBatch(selected, ev => {
+          progress = Math.round((ev.done / ev.total) * 90);
+          const elapsed = Date.now() - startedAt;
+          const etaMs = ev.done < ev.total ? (elapsed / ev.done) * (ev.total - ev.done) : 0;
+          etaText = formatEta(etaMs);
+          setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.name}`);
+        });
+      }
       if (cancelled) throw Error('Đã dừng theo yêu cầu.');
 
       etaText = '';
@@ -199,19 +220,25 @@
       const job = pending;
       pending = null;
       let colors = null, warning = '';
-      if (job.red.length) {
+      if (job.red.length && !( !liveSync && readOnly )) {
         try {
           setStatus('Đã lưu PDF. Đang cập nhật màu tab…');
           colors = await api.gsheetClearTabColors(spreadsheetId, job.red);
           addLog(`Đã chuyển trắng: ${colors.cleared.length} sheet.`);
           if (colors.kept.length) addLog('Giữ nguyên màu: ' + colors.kept.join('; '));
           if (colors.skipped.length) addLog('Bỏ qua: ' + colors.skipped.join('; '));
+          if (!liveSync && colors.cleared.length) {
+            warning = '\nNhấn Ctrl+S để lưu thay đổi màu tab vào tệp Excel cục bộ.';
+          }
         } catch (e) {
           warning = '\nChưa xác nhận được kết quả đổi màu: ' + (e?.message || e);
           addLog('PDF đã lưu nhưng lỗi đổi màu: ' + (e?.message || e));
         }
       } else {
-        colors = { cleared: [], kept: [], skipped: [] };
+        colors = { cleared: [], kept: job.red.map(r => r.name), skipped: [] };
+        if (!liveSync && readOnly && job.red.length) {
+          warning = '\nTệp Excel đang ở chế độ chỉ đọc nên không đổi màu tab.';
+        }
       }
       chosen = new Set();
       lastClickedIdx = -1;
@@ -241,6 +268,7 @@
           </svg>
         </span>
         <h2>In sheet hai mặt</h2>
+        <span class="source-badge" class:live={liveSync}>{liveSync ? 'Google Sheet' : 'Excel cục bộ'}</span>
         {#if bookName}
           <span class="book-badge" title={bookName}>{bookName}</span>
         {/if}
@@ -453,29 +481,39 @@
   </div>
 
   <footer class="dp-foot">
-    <div class="speed-group" role="group" aria-label="Tốc độ xuất PDF">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M8.8 2 3.5 9h4.2l-.5 5 5.3-7H8.3L8.8 2Z" />
-      </svg>
-      <span class="speed-lbl">Tốc độ:</span>
-      <div class="speed-pills">
-        {#each DUPLEX_SPEED_MODES as mode (mode.value)}
-          <button
-            type="button"
-            class:active={speed === mode.value}
-            disabled={running}
-            title={mode.hint}
-            on:click={() => (speed = mode.value)}
-          >
-            {mode.label}
-          </button>
-        {/each}
+    {#if liveSync}
+      <div class="speed-group" role="group" aria-label="Tốc độ xuất PDF">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8.8 2 3.5 9h4.2l-.5 5 5.3-7H8.3L8.8 2Z" />
+        </svg>
+        <span class="speed-lbl">Tốc độ:</span>
+        <div class="speed-pills">
+          {#each DUPLEX_SPEED_MODES as mode (mode.value)}
+            <button
+              type="button"
+              class:active={speed === mode.value}
+              disabled={running}
+              title={mode.hint}
+              on:click={() => (speed = mode.value)}
+            >
+              {mode.label}
+            </button>
+          {/each}
+        </div>
       </div>
-    </div>
+    {:else}
+      <div class="speed-group">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="3" width="12" height="10" rx="1.5" />
+          <path d="M5 7h6M5 10h4" />
+        </svg>
+        <span class="speed-lbl">Xuất trực tiếp bằng Excel cục bộ</span>
+      </div>
+    {/if}
 
     <div class="foot-actions">
       {#if running && !pending}
-        <button type="button" class="btn-stop" on:click={() => (cancelled = true)} disabled={cancelled}>
+        <button type="button" class="btn-stop" on:click={stopExport} disabled={cancelled}>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
           </svg>
@@ -570,6 +608,21 @@
     font-weight: 700;
     color: #0f172a;
     letter-spacing: -0.01em;
+  }
+
+  .source-badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: #e0f2fe;
+    color: #0369a1;
+    white-space: nowrap;
+  }
+
+  .source-badge.live {
+    background: #dcfce7;
+    color: #15803d;
   }
 
   .book-badge {

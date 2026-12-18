@@ -1,5 +1,7 @@
 // Desktop IPC only. File paths and write capabilities stay in Rust.
 import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
+import {unpackPdfParts} from './duplex-print.js';
 export async function choose(kind){
   if(kind!=='excel'&&kind!=='pdf')throw Error('Loại tệp không hợp lệ.');
   return invoke('select_'+kind);
@@ -21,4 +23,30 @@ export async function savePdfProgress(entryId,{lastPage,totalPages,done}={}){
     totalPages:totalPages??null,
     done:typeof done==='boolean'?done:null
   });
+}
+function utf8ToBase64(text){
+  const bytes=new TextEncoder().encode(text);
+  let bin='';
+  for(const b of bytes)bin+=String.fromCharCode(b);
+  return btoa(bin);
+}
+export async function exportLocalExcelPdfs(docId,sheetNames,overrideBytes=null,onProgress=()=>{}){
+  const unlisten=await listen('local-duplex-progress',ev=>{
+    if(ev?.payload)onProgress(ev.payload);
+  });
+  try{
+    const body=overrideBytes instanceof Uint8Array?overrideBytes:new Uint8Array(0);
+    const data=await invoke('export_local_excel_pdfs',body,{
+      headers:{
+        'x-document-id':String(docId||''),
+        'x-sheet-names':utf8ToBase64(JSON.stringify(sheetNames)),
+      },
+    });
+    return unpackPdfParts(data,sheetNames);
+  }finally{
+    unlisten();
+  }
+}
+export async function cancelLocalExcelPdf(){
+  return invoke('cancel_local_excel_pdf');
 }

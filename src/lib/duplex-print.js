@@ -212,6 +212,28 @@ export function duplexLogLine(entry) {
   return `${entry.name} | ${entry.pages} trang | ${entry.blank ? 'Thêm 1 trang trắng' : 'Không cần thêm trang trắng'}`;
 }
 
+/** Giải nén buffer nhị phân [count:u32LE]([len:u32LE][bytes])... từ Rust local_excel_pdf. */
+export function unpackPdfParts(buffer, names) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength < 4) throw Error('Dữ liệu PDF trả về không hợp lệ.');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = view.getUint32(0, true);
+  if (count !== names.length) {
+    throw Error(`Số lượng PDF trả về (${count}) không khớp số sheet đã chọn (${names.length}).`);
+  }
+  const parts = [];
+  let offset = 4;
+  for (let i = 0; i < count; i++) {
+    if (offset + 4 > bytes.byteLength) throw Error('Dữ liệu PDF trả về bị cắt cụt.');
+    const len = view.getUint32(offset, true);
+    offset += 4;
+    if (offset + len > bytes.byteLength) throw Error('Dữ liệu PDF trả về bị thiếu trang.');
+    parts.push({ name: names[i], bytes: bytes.subarray(offset, offset + len) });
+    offset += len;
+  }
+  return parts;
+}
+
 export function duplexFileName(bookName, count) {
   return `IN_2_MAT - ${bookName} - ${count} HO SO.pdf`;
 }

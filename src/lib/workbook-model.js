@@ -145,6 +145,41 @@ export class WorkbookModel {
   info() {
     return {...this.status(),active:this.active,readOnly:this.readOnly,structLocked:this.structLocked,sheets:this.sheets.filter(s=>s.visible && s.worksheet).map(s=>({id:s.id,name:s.name,color:s.color??s.base?.color??s.originalColor??''}))};
   }
+  async printTabs() {
+    const worksheets=this.sheets.filter(s=>s.worksheet);
+    const missing=worksheets.filter(s=>s.originalColor===undefined&&s.color===null&&!s.base);
+    if(missing.length)await loadTabColors(this.zip,missing,this.palette);
+    return worksheets.map(s=>({
+      id:s.id,
+      name:s.name,
+      color:s.color??s.base?.color??s.originalColor??'',
+      hidden:!s.visible,
+    }));
+  }
+  async clearTabColors(items) {
+    if(this.readOnly)throw Error('Workbook đang ở chế độ chỉ đọc.');
+    const worksheets=this.sheets.filter(s=>s.worksheet);
+    const missing=worksheets.filter(s=>s.originalColor===undefined&&s.color===null&&!s.base);
+    if(missing.length)await loadTabColors(this.zip,missing,this.palette);
+    const byId=new Map(worksheets.map(s=>[s.id,s]));
+    const cleared=[],kept=[],skipped=[],changes=[];
+    const norm=c=>String(c||'').trim().toUpperCase();
+    for(const item of items||[]){
+      const s=byId.get(item.id);
+      if(!s||s.name!==item.name){skipped.push(item.name);continue;}
+      const cur=norm(s.color??s.base?.color??s.originalColor??'');
+      if(cur!==norm(item.color)){kept.push(item.name);continue;}
+      changes.push({s,old:s.color});
+      cleared.push(item.name);
+    }
+    if(changes.length){
+      this.txn(
+        ()=>{for(const c of changes)c.s.color='';},
+        ()=>{for(const c of changes)c.s.color=c.old;}
+      );
+    }
+    return {cleared,kept,skipped};
+  }
   get(id) {const sheet=this.sheets.find(s=>s.id===id && s.worksheet && s.visible); if (!sheet) throw Error('Không tìm thấy sheet đã chọn.');return sheet;}
   async load(s) {
     if (s.base)return s.base;

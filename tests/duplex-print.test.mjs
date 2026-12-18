@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import {
   DUPLEX_FILTERS, colorType, isPrintableName, printableTabs, countByColor, filterTabs, verifySelection,
-  exportDuplexBatch, mergeDuplex, duplexLogLine, duplexFileName, duplexSummary, formatEta
+  exportDuplexBatch, mergeDuplex, duplexLogLine, duplexFileName, duplexSummary, formatEta, unpackPdfParts
 } from '../src/lib/duplex-print.js';
+import { WorkbookModel } from '../src/lib/workbook-model.js';
+import JSZip from 'jszip';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
@@ -175,4 +177,65 @@ test('duplex print UI and filters use clean icons without emojis and format ETA'
   assert.equal(formatEta(0), '');
   assert.equal(formatEta(12400), '~12 giây');
   assert.equal(formatEta(85000), '~1 phút 25 giây');
+});
+
+test('unpackPdfParts decodes framed local PDFs and rejects malformed buffers', () => {
+  const a = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x31]);
+  const b = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x32, 0x33]);
+  const buf = new Uint8Array(4 + 4 + a.length + 4 + b.length);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, 2, true);
+  dv.setUint32(4, a.length, true);
+  buf.set(a, 8);
+  dv.setUint32(8 + a.length, b.length, true);
+  buf.set(b, 12 + a.length);
+
+  const parts = unpackPdfParts(buf, ['1-01', '1-02']);
+  assert.deepEqual(parts.map(p => p.name), ['1-01', '1-02']);
+  assert.deepEqual([...parts[0].bytes], [...a]);
+  assert.deepEqual([...parts[1].bytes], [...b]);
+  assert.throws(() => unpackPdfParts(buf, ['1-01']), /không khớp số sheet/);
+  assert.throws(() => unpackPdfParts(buf.subarray(0, 10), ['1-01', '1-02']), /thiếu trang/);
+});
+
+test('WorkbookModel printTabs and clearTabColors support hidden tabs and undoable red clearing', async () => {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+  zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  zip.file('xl/workbook.xml', '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="1-01" sheetId="1" r:id="rId1"/><sheet name="1-02" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>');
+  zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  zip.file('xl/styles.xml', '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs></styleSheet>');
+  zip.file('xl/worksheets/sheet1.xml', '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FFFF0000"/></sheetPr><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>STT</t></is></c></row></sheetData></worksheet>');
+  zip.file('xl/worksheets/sheet2.xml', '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FFEA3323"/></sheetPr><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>STT</t></is></c></row></sheetData></worksheet>');
+
+  const model = new WorkbookModel();
+  await model.open(await zip.generateAsync({ type: 'uint8array' }));
+  const listed = await model.printTabs();
+  assert.deepEqual(listed, [
+    { id: 'rId1', name: '1-01', color: '#FF0000', hidden: false },
+    { id: 'rId2', name: '1-02', color: '#EA3323', hidden: true },
+  ]);
+
+  const res = await model.clearTabColors([
+    { id: 'rId1', name: '1-01', color: '#FF0000' },
+    { id: 'rId2', name: '1-02', color: '#00FF00' },
+    { id: 'rId9', name: '9-99', color: '#FF0000' },
+  ]);
+  assert.deepEqual(res, { cleared: ['1-01'], kept: ['1-02'], skipped: ['9-99'] });
+  assert.equal((await model.printTabs())[0].color, '');
+  model.undo();
+  assert.equal((await model.printTabs())[0].color, '#FF0000');
+});
+
+test('local Excel duplex print commands are registered and wired', () => {
+  const desktop = read('src-tauri/src/desktop.rs');
+  for (const cmd of ['export_local_excel_pdfs', 'cancel_local_excel_pdf']) {
+    assert.match(desktop, new RegExp('tauri::generate_handler!\\[[^\\]]*\\b' + cmd + '\\b'));
+  }
+  const files = read('src/lib/files.js');
+  assert.ok(files.includes("invoke('export_local_excel_pdfs'"));
+  assert.ok(files.includes("invoke('cancel_local_excel_pdf')"));
+  const pane = read('src/lib/ExcelPane.svelte');
+  assert.ok(pane.includes('canDuplexPrint={!!model&&!frozen}'));
+  assert.ok(pane.includes('exportLocalExcelPdfs'));
 });
