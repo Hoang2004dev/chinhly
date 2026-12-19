@@ -9,6 +9,17 @@ export function position(ref) {
   const m = /^([A-Z]+)([1-9]\d*)$/.exec(ref);
   return m ? {r:Number(m[2]), c:[...m[1]].reduce((n,k)=>26*n+k.charCodeAt(0)-64,0)} : null;
 }
+export function pdfPageFromRow(cells, address) {
+  const location = position(String(address ?? '').trim().toUpperCase());
+  const numberCell = location && cells?.[addr(location.r, 1)];
+  for (const value of [numberCell?.text, numberCell?.raw]) {
+    const text = String(value ?? '').trim();
+    if (!/^\d+(?:\.0+)?$/.test(text)) continue;
+    const page = Number(text);
+    if (Number.isSafeInteger(page) && page > 0) return page;
+  }
+  return null;
+}
 export function matchCellText(pattern, address, raw, formula, range) {
   if (formula || !raw) return null;
   const value = String(raw);

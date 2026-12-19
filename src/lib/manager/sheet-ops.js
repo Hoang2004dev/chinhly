@@ -635,7 +635,7 @@ export function attachmentCodeUpdate(data) {
   }
 
   const codes = [];
-  const tokenRegex = /[0-9]+(?:[a-z](?![^\W\d_]))?|[^0-9]+/gu;
+  const tokenRegex = /[0-9]+(?:[A-Za-z](?!\p{L}))?|[^0-9]+/gu;
   for (const part of parts) {
     const matches = part.match(tokenRegex) || [];
     for (const rawTok of matches) {

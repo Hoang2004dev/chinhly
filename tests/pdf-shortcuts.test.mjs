@@ -1,8 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chord,defaultScroll,defaultPdfPages,defaultPdfRotate,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
+import {chord,defaultScroll,defaultPdfPages,defaultPdfRotate,defaultOverlayRow,defaultKeys,normalizeKeymap,shortcutAction,validScroll,validShortcut,toolbarKeys} from '../src/lib/keys.js';
 
 const event=(key,extra={})=>({key,altKey:true,...extra});
+
+test('toolbar shortcuts are reserved for Excel and PDF',()=>{
+  for(const [letter,pane] of [['E','excel'],['P','pdf']]){
+    const key=chord(event(letter,{shiftKey:true}));
+    assert.equal(key,toolbarKeys[pane]);
+    assert.equal(validShortcut('pdfNext',key),false);
+    assert.equal(normalizeKeymap({pdfNext:key}).pdfNext,defaultKeys.pdfNext);
+  }
+});
 
 test('PDF page shortcuts are distinct from scrolling and Excel sheet navigation',()=>{
   assert.equal(new Set(Object.values(defaultKeys)).size,Object.keys(defaultKeys).length);

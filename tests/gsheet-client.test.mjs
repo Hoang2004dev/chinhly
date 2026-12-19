@@ -634,7 +634,7 @@ test('newer succeeded edit supersedes older failedQueue entry; poll error with 0
   client.close();
 });
 
-test('manual save persists local contents across reopening and merges unrelated remote cells before Ctrl+S', async () => {
+test('manual save keeps drafts across reopening and blocks a conflicting remote edit', async () => {
   const api = makeFakeApi();
   const draftStore = draftStorage();
   const first = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
@@ -652,6 +652,7 @@ test('manual save persists local contents across reopening and merges unrelated 
   await reopened.open('1AbC_dEf-1234567890');
   assert.deepEqual([reopened.getSyncState().manual, reopened.getSyncState().drafts], [true, 1]);
   assert.equal((await reopened.sheet('10')).cells.B2.raw, '=1+2');
+  const originalB2 = structuredClone(api.sheetData['10'].cells.B2);
   api.sheetData['10'].cells.B2.raw = 'Another remote edit';
   api.sheetData['10'].cells.C3 = { raw: 'New remote', text: 'New remote', style: {} };
   await reopened.pollNow();
@@ -659,6 +660,10 @@ test('manual save persists local contents across reopening and merges unrelated 
   assert.equal((await reopened.sheet('10')).cells.C3.raw, 'New remote');
   assert.equal(api.calls.update.length, 0);
 
+  await assert.rejects(() => reopened.retryFailed(), /Ô B2.*đã thay đổi/);
+  assert.equal(api.calls.update.length, 0);
+  assert.equal((await draftStore.load('1AbC_dEf-1234567890')).get('10').changes.size, 1);
+  api.sheetData['10'].cells.B2 = originalB2;
   await reopened.retryFailed();
   assert.deepEqual(api.calls.update[0].changes, [{ r: 2, c: 2, value: '=1+2' }]);
   assert.equal((await reopened.sheet('10')).cells.B2.text, '3');

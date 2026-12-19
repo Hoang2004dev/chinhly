@@ -665,9 +665,10 @@ async fn gsheet_update_cells(
 #[tauri::command]
 async fn gsheet_manager_metadata(
     spreadsheet_id: String,
+    include_merges: Option<bool>,
     api: State<'_, Arc<GoogleSheetsApi>>,
 ) -> Res<serde_json::Value> {
-    api.manager_metadata(&spreadsheet_id).await
+    api.manager_metadata(&spreadsheet_id, include_merges.unwrap_or(false)).await
 }
 
 #[tauri::command]

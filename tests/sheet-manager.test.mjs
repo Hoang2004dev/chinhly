@@ -30,7 +30,7 @@ import {
   planSymbolNumbers,
 } from '../src/lib/manager/record-checks.js';
 import { cleanName, planRenames, sequenceRequest, tabStatistics } from '../src/lib/manager/project-tools.js';
-import { buildAuditJobXlsx } from '../src/lib/manager/excel-reports.js';
+import { buildAuditJobXlsx, readAuditReportXlsx } from '../src/lib/manager/excel-reports.js';
 import {
   buildHyperlinkFormula,
   formulaArgSeparator,
@@ -142,6 +142,9 @@ test('planFolios, planAttachmentCodes, planClearColumn, planAuthors and planForm
   assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '1,3,4,7,11' } }), '1, 3, 4, 7, 11');
   assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '1 3 4 7 11' } }), '1, 3, 4, 7, 11');
   assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '11' } }), null);
+  assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '1A, 2, 3' } }), null);
+  assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '1A 2 3' } }), '1A, 2, 3');
+  assert.equal(attachmentCodeUpdate({ userEnteredValue: { stringValue: '1Giấy trích lục 5' } }), '1, Giấy trích lục, 5');
 
   const [cGrid] = makeGrid(['khuyết tên', 'xóa dòng'], 'G5');
   const cPlan = planClearColumn(TAB, cGrid, { cell: 'G5', keep_khuyet: true });
@@ -183,8 +186,10 @@ test('project tools cleanName, tabStatistics, planRenames, sequenceRequest and s
 test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Excel report', async () => {
   const [symGrid, raw] = makeGrid(['600/2013', '602/2013', '601/2013'], 'B5');
   const [dateGrid] = makeGrid(['10/05/2020', '05/05/2020', '06/05/2020'], 'C5');
-  const [folioGrid] = makeGrid(['1-2', '2-5', '5-8'], 'F5');
-  const [attGrid] = makeGrid(['1, 2', '3', '4'], 'H5');
+  const [folioGrid] = makeGrid(['1A, 2, 3', '3-5', '5-8'], 'F5');
+  const [attGrid] = makeGrid(['1A, 2, 3', '3', '4'], 'H5');
+  const [invalidListGrid, invalidListRaw] = makeGrid(['1A, 501'], 'F5');
+  assert.match(planFolios(TAB, invalidListGrid, { cell: 'F5' }, invalidListRaw).issues[0].reason, /vượt quá 500/);
   const [authGrid] = makeGrid([
     { formattedValue: 'UBND xã Trung Dũng' },
     { formattedValue: 'UBND xã Khác' },
@@ -237,6 +242,8 @@ test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Exc
   const result = await runner.run(job, null, true);
   assert.equal(result.index, 1);
   assert.equal(result.duplicateGroups.length, 1);
+  assert.match(result.results['10'].detail, /Số tờ: .*chuẩn hóa 0 ô, phát hiện 0 ô lỗi/);
+  assert.match(result.results['10'].detail, /Mã kèm theo: .*chuẩn hóa 0 ô/);
 
   const bytes = await buildAuditJobXlsx(result);
   const zip = await JSZip.loadAsync(bytes);
@@ -251,6 +258,29 @@ test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Exc
   assert.match(rels1Xml, /https:\/\/docs\.google\.com\/spreadsheets\/d\/sid-test\/edit#gid=10&amp;range=B6/);
 });
 
+test('local report import restores issues and duplicate links from an exported Excel file', async () => {
+  const sid = '1AbC_dEf-1234567890';
+  const bytes = await buildAuditJobXlsx({
+    sid,
+    results: { 10: { name: '1-1', issues: [
+      { category: 'Số tờ', cell: 'F6', value: '2 & 3', reason: 'Thiếu số cuối' },
+    ] } },
+    options: { checks: { duplicates: { columns: ['B', 'D'] } } },
+    duplicateGroups: [[[11, '2-2', 7, 'A/1', 'Quyết định']]],
+    duplicateSkipped: [['3-3', 'Tab chưa kiểm tra']],
+  });
+  assert.deepEqual(await readAuditReportXlsx(bytes), [
+    { stt: 1, sid, gid: '10', category: 'Số tờ', tabName: '1-1', cell: 'F6',
+      value: '2 & 3', reason: 'Thiếu số cuối', solved: false, notIt: false },
+    { stt: 2, sid, gid: '11', category: 'Trùng thừa', tabName: '2-2', cell: 'B7',
+      value: 'A/1 | Quyết định', reason: 'Nhóm trùng #1', solved: false, notIt: false },
+  ]);
+  assert.deepEqual(await readAuditReportXlsx(await buildAuditJobXlsx({ sid })), []);
+  const unrelated = new JSZip();
+  unrelated.file('xl/workbook.xml', '<workbook><sheets><sheet name="Data"/></sheets></workbook>');
+  await assert.rejects(readAuditReportXlsx(await unrelated.generateAsync({ type: 'uint8array' })), /đã xuất từ ứng dụng/);
+});
+
 test('App.svelte and desktop.rs wire SheetManagerPane and manager commands cleanly', () => {
   const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
   const app = read('src/App.svelte');
@@ -262,6 +292,10 @@ test('App.svelte and desktop.rs wire SheetManagerPane and manager commands clean
   assert.match(app, />Quản lý Sheet<\/button>/);
   assert.match(app, /onjumptoerror=\{jumpToAuditError\}/);
   assert.match(app, /manager\?\.handleShortcut\?\.\(code,e\)/);
+  assert.doesNotMatch(pane, /setInterval\s*\(/);
+  assert.match(excelPane, /pollMs:\s*0/);
+  assert.match(pane, /loadReport = false/);
+  assert.match(pane, /gsheetManagerMetadata\(sid, true\)/);
   assert.match(pane, /'Kiểm tra và chuẩn hóa số tờ'/);
   assert.match(pane, /'Kiểm tra ký tự 3 chấm \(\.\.\.\)'/);
   assert.match(pane, /Ký tự 3 chấm \(\.\.\.\)/);
@@ -316,6 +350,7 @@ test('renumber mode and audit report tab creation/update preserve checkboxes and
     }),
     valuesGet: async (_sid, ranges, render) => {
       if (ranges[0].includes('BAO_CAO_KIEM_TRA')) {
+        assert.deepEqual(ranges, ["'BAO_CAO_KIEM_TRA'!A:I"]);
         if (render === 'FORMULA') {
           return {
             valueRanges: [{
@@ -359,6 +394,35 @@ test('renumber mode and audit report tab creation/update preserve checkboxes and
   }, null, false);
   assert.equal(renumberRes.results['10'].status, 'OK');
   assert.equal(batches[0][0].updateCells.rows.length, 3);
+
+  const originalMetadata = api.metadata;
+  const originalValues = api.valuesGet;
+  for (const hasReport of [false, true]) {
+    api.metadata = async () => hasReport ? originalMetadata() : { sheets: [{ properties: TAB, merges: [] }] };
+    api.valuesGet = async (sid, ranges, render) => {
+      assert.ok(ranges.every(range => !range.includes('BAO_CAO_KIEM_TRA')));
+      return originalValues(sid, ranges, render);
+    };
+    const start = batches.length;
+    const result = await runner.run({
+      sid: 'sid-test',
+      mode: 'audit',
+      options: { batch: 100, checks: { symbols: { cell: 'B5' } }, publish_report: false },
+      ids: [10],
+      index: 0,
+      pending: [],
+      results: {},
+    }, null, false);
+    assert.equal(result.reportSheetId, null);
+    assert.equal(result.reportTabItems.length, 2);
+    assert.ok(result.reportTabItems.every(item => item.reportRow === undefined));
+    assert.ok(batches.length > start);
+    assert.ok(batches.slice(start).flat().every(request =>
+      request.repeatCell?.range?.sheetId === 10));
+    assert.ok((await buildAuditJobXlsx(result)).length > 0);
+  }
+  api.metadata = originalMetadata;
+  api.valuesGet = originalValues;
 
   const auditRes = await runner.run({
     sid: 'sid-test',

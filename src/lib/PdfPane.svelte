@@ -17,6 +17,7 @@
   import { shouldAlignRight } from './ui/popover.js';
   import { defaultKeys } from './keys.js';
   export let scrollStep=160, paneActive=true;
+  export let toolsCollapsed = false, ontoggletools = () => {};
   export let pageKeys=defaultKeys;
   export let pdfDark=false, ontoggledark=()=>{};
   export let pdfFast=true;
@@ -53,6 +54,13 @@
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   let positionOpen=false, positionButton;
+  $: if(toolsCollapsed){
+    settingsOpen=false;
+    colorMenu=false;
+    positionOpen=false;
+    zoomMenu=false;
+    colMenu=false;
+  }
   const zoomPresets=[25,50,75,100,125,150,200,300];
   function toggleSettings(e){
     if(settingsOpen){settingsOpen=false;return;}
@@ -386,6 +394,11 @@
 <section class="pdf-pane" aria-label="Khung PDF">
   <header aria-label="Thanh công cụ PDF" inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
+    <button class="tools-toggle" type="button" aria-expanded={!toolsCollapsed}
+      title={(toolsCollapsed?'Hiện':'Thu gọn')+' tiện ích PDF (Alt+Shift+P)'}
+      aria-label={(toolsCollapsed?'Hiện':'Thu gọn')+' tiện ích PDF'}
+      on:click={ontoggletools}>{toolsCollapsed?'Hiện tiện ích':'Thu gọn'}</button>
+    {#if !toolsCollapsed}
     <div class="pdf-tools">
       <button class="rotate-btn" disabled={!pdf||overlayBusy} title={'Xoay PDF theo chiều kim đồng hồ 90° (Phím tắt xoay 180°: '+(pageKeys.pdfRotate||defaultKeys.pdfRotate).replace('Mod','Ctrl')+')'} aria-label="Xoay PDF theo chiều kim đồng hồ 90°" on:click={()=>rotate(90)}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -460,7 +473,9 @@
         </button>
       </div>
     </div>
+    {/if}
   </header>
+  {#if !toolsCollapsed}
   <div class="overlay-bar" aria-label="Cấu hình chữ nổi PDF" inert={!!editTarget||overlayBusy}>
     <div class="bar-group" role="group" aria-label="Nguồn chữ nổi">
       <button type="button" class="overlay-toggle-btn" aria-pressed={overlayOn} disabled={overlayBusy||!canOverlay} title={canOverlay?'Hiện/ẩn chữ Excel trên ảnh PDF':'Mở cả Excel và PDF để bật chữ nổi'} on:click={ontoggleoverlay}>
@@ -538,6 +553,7 @@
       {/if}
     </div>
   {/if}
+  {/if}
   <div class="pdf-stage" class:overlay-active={overlayOn} class:dark-pages={pdfDark&&!!pdf} bind:this={stage} use:wheel>
   <div class="viewport" inert={!!editTarget} bind:this={host} use:resize on:scroll={onScroll} tabindex="0" role="region" aria-label="Trang PDF">
     {#if pdf}
@@ -600,6 +616,7 @@
 header{position:relative;z-index:7;display:flex;flex-wrap:wrap;gap:5px 7px;align-items:center;padding:6px 8px;background:var(--bg-bar-alt);border-bottom:1px solid var(--border-bar);min-height:36px;box-sizing:border-box}
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-heading);flex:1;min-width:0}
 header strong{flex-basis:44px}
+.tools-toggle{flex:none;margin-left:auto;font-size:12px}
 .pdf-tools{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:5px 6px;max-width:100%}
 .pdf-dark-toggle{height:26px;font-size:12px;font-weight:600}
 .pdf-dark-toggle[aria-pressed="true"]{background:var(--blue-soft-bg);border-color:var(--blue-soft-border);color:var(--blue-soft-text)}

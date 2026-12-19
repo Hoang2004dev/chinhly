@@ -14,7 +14,7 @@
   import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,stepPdfFile,openPairedDocument} from './lib/files.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
   import {defaultOverlay,normalizeOverlay,overlayTarget,assertOverlayEdit} from './lib/text-overlay.js';
-  import {chord,defaultKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
+  import {chord,defaultKeys,toolbarKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
   import {normalizePaneMode,paneVisible,showPaneMode,hidePaneMode,paneColumn,paneSize,normalizeWorkspaceLayout,activeWorkspacePanes,toggleWorkspacePane,revealWorkspacePane,paneGridColumns,workspacePaneColumn} from './lib/pane-layout.js';
   import {normalizePagePosition} from './lib/pdf-view.js';
   import {applyDocumentTheme,normalizeTheme} from './lib/theme.js';
@@ -139,6 +139,7 @@
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy,true));}
   let enterDown=true;
   let manualGoogleSave=false, discardGoogleDialog;
+  let pdfToolsCollapsed=false;
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
   $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget||(liveSyncState.manual&&!!state.dirty)):(!!state.dirty||!!overlayEditTarget);
   let container, prefs, leave, help, about, gsheetDialog, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false, draggingKind='';
@@ -213,7 +214,11 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,showCompare,managerVisible,managerSplit,pdfPagePosition,pdfPageDirection,pdfDark,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave,autoPairFiles,theme}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,showCompare,managerVisible,managerSplit,pdfPagePosition,pdfPageDirection,pdfDark,continuousPdf,excelZoom,focusBoxes,focusProgress,manualGoogleSave,autoPairFiles,pdfToolsCollapsed,theme}));return true;}catch{return false;}}
+  function togglePdfTools(){
+    pdfToolsCollapsed=!pdfToolsCollapsed;
+    remember();
+  }
   function setTheme(next){
     const normalized=normalizeTheme(next);
     if(normalized===theme)return;
@@ -538,23 +543,39 @@
     if(busy||overlayEditTarget)return;
     const targetGid=String(gid);
     const sameLive=excelFile?.liveSync&&excelFile?.spreadsheetId===sid;
-    if(sameLive&&state.sheets?.some(s=>s.id===targetGid)){
+    if(!sameLive||!state.sheets?.some(s=>s.id===targetGid)){
+      const url=`https://docs.google.com/spreadsheets/d/${sid}/edit#gid=${targetGid}`;
+      try{if(!await openGoogleSheet(url))return;}catch{return;}
+    }
+    await run(async()=>{
       revealPane('excel');
       await tick();
-      try{
-        await excel.goToLocation({sheetId:targetGid,cell});
-        tell('Đã đến '+(state.sheets.find(s=>s.id===targetGid)?.name||targetGid)+' · '+cell);
-      }catch(e){error(e);}
-      return;
-    }
-    const url=`https://docs.google.com/spreadsheets/d/${sid}/edit#gid=${targetGid}`;
-    try{
-      if(await openGoogleSheet(url)){
-        await tick();
-        await excel.goToLocation({sheetId:targetGid,cell});
-        tell('Đã mở và đến ô '+cell);
+      await excel.goToLocation({sheetId:targetGid,cell});
+      const location=excel.getLocation();
+      const notice='Đã đến '+(location?.sheet||targetGid)+' · '+cell;
+      const page=excel.getPdfPageForCell(cell);
+      if(page==null){
+        tell(notice+' · Cột A của hàng này chưa có STT hợp lệ cho trang PDF.');
+        return;
       }
-    }catch(e){error(e);}
+      const sheet={id:targetGid,name:location?.sheet||targetGid};
+      const linkedPdf=findSheetPdf(sheet);
+      if(!pdfFile || (linkedPdf&&linkedPdf.id!==activePdfEntryId)){
+        if(!await openLinkedSheetPdf(sheet)){
+          tell(notice+' · Chưa chọn tệp PDF.');
+          return;
+        }
+      }
+      revealPane('pdf');
+      await tick();
+      const total=pdf.getSnapshot().total;
+      if(page>total){
+        tell(notice+' · STT '+page+' vượt số trang của PDF ('+total+').');
+        return;
+      }
+      pdf.goPage(page);
+      tell(notice+' · Trang PDF '+page);
+    });
   }
   async function open(kind,reload=false) {
     let focusExcel=false;
@@ -643,13 +664,19 @@
       return;
     }
     if(dialogOpen())return;
-    if(managerVisible&&(e.target?.closest?.('.manager-slot')||!showCompare)&&manager?.handleShortcut?.(code,e)){
+    if(managerVisible&&(e.target?.closest?.('.manager-slot')||!showCompare||(code==='Mod+S'&&!excelFile))&&manager?.handleShortcut?.(code,e)){
       e.preventDefault();e.stopPropagation();return;
     }
-    if(code==='Mod+S'&&liveSyncState.manual){
+    if(code==='Mod+S'&&excelFile?.liveSync){
       e.preventDefault();e.stopPropagation();void run(()=>save(false,true));return;
     }
     const input=inputFocus(e.target);
+    const toolsPane=code===toolbarKeys.excel&&excelVisible?'excel':code===toolbarKeys.pdf&&pdfVisible?'pdf':null;
+    if(toolsPane&&!input&&!busy&&!state.editing){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)(toolsPane==='excel'?toggleTools:togglePdfTools)();
+      return;
+    }
     if(!input&&!busy&&!state.editing&&!e.defaultPrevented&&pdfVisible&&e.target?.closest?.('.pdf-slot')
       &&pdf?.handleFocusShortcut(code,e.repeat)){
       e.preventDefault();e.stopPropagation();return;
@@ -706,6 +733,7 @@
       focusBoxes=normalizeFocusBoxes(s.focusBoxes);
       focusProgress=normalizeFocusProgress(s.focusProgress);
       manualGoogleSave=s.manualGoogleSave===true;
+      pdfToolsCollapsed=s.pdfToolsCollapsed===true;
       excelZoom=typeof s.excelZoom==='number'&&Number.isFinite(s.excelZoom)&&s.excelZoom>=0.25&&s.excelZoom<=5?s.excelZoom:1;
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
@@ -906,13 +934,13 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={panesColumns}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={workspacePaneColumn(activePanes,'excel')} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} {enterDown} {overlayRow} dark={theme==='dark'} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
+      style:grid-column={workspacePaneColumn(activePanes,'excel')} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} ontoggletools={toggleTools} scrollStep={steps.excel} {enterDown} {overlayRow} dark={theme==='dark'} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}/></div>
     {#if paneMode==='both'}<div class="splitter" class:parked={!showCompare} style:grid-column="2" inert={!!overlayEditTarget||!showCompare} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true;draggingKind='compare'}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={workspacePaneColumn(activePanes,'pdf')} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} {pdfDark} ontoggledark={togglePdfDark} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} {focusProgress} {canJumpFocusProgress} {canMarkFocusProgress} onfocuschange={v=>{focusActive=v;}} onjumpprogress={jumpToFocusProgress} onmarkprogress={markFocusProgress} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
+      style:grid-column={workspacePaneColumn(activePanes,'pdf')} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane toolsCollapsed={pdfToolsCollapsed} ontoggletools={togglePdfTools} onpresets={showPositionPresets} pageKeys={keymap} {pdfDark} ontoggledark={togglePdfDark} {pdfPagePosition} onpositionchange={changePdfPagePosition} onpagedirection={rememberPdfPageDirection} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} overlaySnapshot={pairingSheet?null:overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onstepfile={switchPdfFile} {focusBoxes} {focusProgress} {canJumpFocusProgress} {canMarkFocusProgress} onfocuschange={v=>{focusActive=v;}} onjumpprogress={jumpToFocusProgress} onmarkprogress={markFocusProgress} onfocussettings={showFocusSettings} {continuousPdf} sheetPairAvailable={!!excelFile&&!!state.sheetId} ontogglecontinuous={toggleContinuousPdf} onpairpdf={chooseSheetPdf} onturnpage={turnPdfPage}/></div>
     {#if managerVisible && showCompare}<div class="splitter" style:grid-column={String(activePanes.indexOf('manager')*2)} inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng khung Quản lý Sheet" aria-orientation="vertical" aria-valuemin={22} aria-valuemax={75} aria-valuenow={Math.round(managerSplit)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true;draggingKind='manager'}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}

@@ -30,10 +30,12 @@ export function readFolio(data = {}, nextStart = null) {
     return { text, start: null, end: null, writable: false, error: 'Ô số tờ trống.', repaired: false };
   }
   const match = /^([0-9]+)(?:\s*[-–—−‑‒]\s*([0-9]+))?$/.exec(source.trim());
-  if (!match) {
-    return { text, start: null, end: null, writable: false, error: 'Sai định dạng. Cần số nguyên hoặc khoảng như 2-5.', repaired: false };
+  const list = /^[0-9]+[A-Za-z]?(?:\s*,\s*[0-9]+[A-Za-z]?)+$/.test(source.trim());
+  if (!match && !list) {
+    return { text, start: null, end: null, writable: false, error: 'Sai định dạng. Cần số nguyên, khoảng như 2-5 hoặc danh sách như 1A, 2, 3.', repaired: false };
   }
-  const rawGroups = [match[1], match[2]].filter(g => g !== undefined);
+  const rawGroups = list ? source.trim().split(/\s*,\s*/).map(page => page.replace(/[A-Za-z]$/, ''))
+    : [match[1], match[2]].filter(g => g !== undefined);
   const digits = rawGroups.map(n => n.replace(/^0+/, '') || '0');
   if (digits.some(n => n.length > 3 || Number(n) > 500)) {
     return { text, start: null, end: null, writable: false, error: 'Số tờ vượt quá 500.', repaired: false };
@@ -41,8 +43,12 @@ export function readFolio(data = {}, nextStart = null) {
   if (digits.includes('0')) {
     return { text, start: null, end: null, writable: false, error: 'Số tờ phải bắt đầu từ 1.', repaired: false };
   }
-  const start = Number(digits[0]);
-  const end = digits.length === 2 ? Number(digits[1]) : null;
+  const numbers = digits.map(Number);
+  const start = numbers[0];
+  const end = numbers.length > 1 ? numbers.at(-1) : null;
+  if (list && numbers.some((number, i) => i > 0 && number < numbers[i - 1])) {
+    return { text, start: null, end: null, writable: false, error: 'Số tờ trong danh sách phải theo thứ tự tăng dần.', repaired: false };
+  }
   const writable = 'stringValue' in entered || 'numberValue' in entered;
   if (end !== null && end < start) {
     if (writable && nextStart !== null && nextStart > start) {

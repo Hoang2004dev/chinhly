@@ -523,6 +523,12 @@ export class GoogleSheetClient {
         if (!sameGridValue(draft.grid, gridShape(remote))) {
           throw Error('Hàng, cột hoặc vùng gộp của “' + tab.name + '” đã thay đổi. Bản nháp vẫn được lưu trên máy.');
         }
+        for (const [key, change] of draft.changes) {
+          const current = cellValue(remote.cells[key]);
+          if (change.base != null && current !== change.base && current !== change.value) {
+            throw Error('Ô ' + key + ' trong “' + tab.name + '” đã thay đổi trên Google Sheet. Bản nháp vẫn được lưu trên máy.');
+          }
+        }
         targets.push({ tab, changes: [...draft.changes.values()] });
       }
       for (const { tab, changes } of targets) {

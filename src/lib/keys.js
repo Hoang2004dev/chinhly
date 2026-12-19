@@ -5,6 +5,7 @@ export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+
 export const defaultPdfRotate = {pdfRotate:'Alt+R'};
 export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
 export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfFiles,...defaultPdfRotate,...defaultOverlayRow};
+export const toolbarKeys = { excel: 'Alt+Shift+E', pdf: 'Alt+Shift+P' };
 export const reservedKeys = new Set(['Mod+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+H',
   'Mod+C','Mod+X','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z','Mod+D','Mod+A','Mod+PageUp','Mod+PageDown',
   'Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
@@ -32,7 +33,7 @@ function validRecordedKey(value){
   return Boolean(key)&&key.trim()===key&&!/[+\u0000-\u001f\u007f]/.test(key)&&!ignoredKeys.has(key);
 }
 export function validShortcut(action,key){
-  return validRecordedKey(key);
+  return validRecordedKey(key) && key !== toolbarKeys.excel && key !== toolbarKeys.pdf;
 }
 // Retain valid saved bindings, including the original four-key settings.
 export function normalizeKeymap(saved={}) {

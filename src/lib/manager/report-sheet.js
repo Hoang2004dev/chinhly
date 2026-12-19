@@ -83,8 +83,8 @@ export async function readReportTabIssues(api, sid, reportTab) {
   if (!reportTab) return { reportSheetId: null, items: [] };
   const quoted = `'${String(reportTab.title).replaceAll("'", "''")}'`;
   const [formulaRes, shownRes] = await Promise.all([
-    api.valuesGet(sid, [quoted], 'FORMULA'),
-    api.valuesGet(sid, [quoted], 'FORMATTED_VALUE'),
+    api.valuesGet(sid, [`${quoted}!A:I`], 'FORMULA'),
+    api.valuesGet(sid, [`${quoted}!A:I`], 'FORMATTED_VALUE'),
   ]);
   const fRows = formulaRes.valueRanges?.[0]?.values || [];
   const sRows = shownRes.valueRanges?.[0]?.values || [];

@@ -19,7 +19,8 @@
   import * as gsheetApi from './gsheet-api.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt, scrollTopForRow,
-    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches, matchCellText
+    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches, matchCellText,
+    pdfPageFromRow,
   } from './grid-model.js';
 
   export let enterDown = true;
@@ -27,6 +28,7 @@
   export let dark = false;
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let providerFactory = createLocalSheetProvider;
+  export let ontoggletools = () => {};
   let book, model=null, info={sheets:[]}, fileName='', workbookKey='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
@@ -212,7 +214,7 @@
   export async function loadGoogleSheet(url,{onSyncState,manualSave=false}={}) {
     await tail;
     const candidate=new GoogleSheetClient(gsheetApi,{
-      pollMs:4000,
+      pollMs:0,
       manualSave,
       draftStore:googleSheetDraftStore,
       onSyncState:s=>{if(candidate===book)syncState=s;onSyncState?.(s);},
@@ -258,7 +260,13 @@
     if(!book?.liveSync)return false;
     await syncDraft();
     return serial(async()=>{
-      try{return await book.retryFailed();}
+      try{
+        await book.retryFailed();
+        await book.pollNow();
+        const result=book.getSyncState();
+        if(result.status==='error')throw Error(result.error);
+        return true;
+      }
       finally{state(await book.info());}
     });
   }
@@ -336,6 +344,7 @@
     status='Đã sửa '+target.address+' · '+model.name;
   }
   export function getLocation(){return model?{sheetId,sheet:model.name,cell:addr(cell.r,cell.c)}:null;}
+  export function getPdfPageForCell(address){return pdfPageFromRow(model?.cells,address);}
   export async function goToLocation(location){
     const p=position(String(location?.cell||'')),id=location?.sheetId;
     if(!book||!p||!info.sheets.some(s=>s.id===id))throw Error('Sheet hoặc địa chỉ của mốc không còn trong workbook.');
@@ -945,6 +954,10 @@
 <section class="excel-pane" aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
     <strong title={fileName}>{fileName||'EXCEL'}</strong>
+    <button class="tools-toggle" type="button" aria-expanded={tools}
+      title={(tools?'Thu gọn':'Hiện')+' tiện ích Excel (Alt+Shift+E)'}
+      aria-label={(tools?'Thu gọn':'Hiện')+' tiện ích Excel'}
+      disabled={!!editMode} on:click={ontoggletools}>{tools?'Thu gọn':'Hiện tiện ích'}</button>
   </header>
   {#if tools}
     <ExcelFormatBar
@@ -1090,6 +1103,7 @@
   .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text-strong);background:var(--bg-pane);font:13px system-ui,sans-serif}
   .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:5px 7px;border-bottom:1px solid var(--border-subtle);background:var(--bg-bar);flex:none}
   .pane-head strong{font:700 12px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-excel-heading)}
+  .tools-toggle{margin-left:auto;flex:none;font-size:12px}
   button,input,textarea{font:inherit;color:inherit;box-sizing:border-box}
   button,.formula input{min-width:0;background:var(--bg-elevated);border:1px solid var(--border-control);border-radius:4px;padding:3px 7px;height:27px}
   .formula input{background:var(--bg-input)}

@@ -180,7 +180,7 @@ impl GoogleSheetsApi {
                     if api_msg.is_empty() { String::new() } else { format!(" ({api_msg})") }
                 ),
                 404 => "Không tìm thấy Google Sheet. Kiểm tra lại đường link hoặc quyền chia sẻ.".into(),
-                429 => "RATE_LIMIT: Đang vượt giới hạn tốc độ tạm thời của Google Sheets. Thử lại sau vài giây.".into(),
+                429 => "RATE_LIMIT: Google Sheets đang giới hạn tốc độ (HTTP 429).".into(),
                 code if code >= 500 => format!("NETWORK: Máy chủ Google Sheets tạm thời gặp lỗi ({code})."),
                 code => format!(
                     "Lỗi Google Sheets ({code}){}",
@@ -192,6 +192,25 @@ impl GoogleSheetsApi {
             "AUTH: Không xác thực được tài khoản dịch vụ Google. Hãy kiểm tra khóa và cấu hình."
                 .into(),
         )
+    }
+
+    async fn read_authed<F>(&self, build_req: F) -> Result<Value, String>
+    where
+        F: Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
+    {
+        let delays = [1, 2, 4];
+        for delay in delays {
+            match self.send_authed(&build_req).await {
+                Err(error) if error.starts_with("NETWORK:") || error.starts_with("RATE_LIMIT:") => {
+                    let jitter = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default().subsec_millis() as u64;
+                    tokio::time::sleep(Duration::from_millis(delay * 1000 + jitter)).await;
+                }
+                result => return result,
+            }
+        }
+        self.send_authed(build_req).await
     }
 
     pub async fn open(&self, url: &str) -> Result<GSheetInfo, String> {
@@ -303,7 +322,7 @@ impl GoogleSheetsApi {
             .append_pair("fields", &sheet_read_fields());
         let endpoint_str = endpoint.to_string();
         let body = self
-            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .read_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
             .await?;
         map_grid_sheet(&body, sheet_id)
     }
@@ -463,17 +482,16 @@ impl GoogleSheetsApi {
         body.pointer("/capabilities/canEdit").and_then(Value::as_bool)
     }
 
-    pub async fn manager_metadata(&self, spreadsheet_id: &str) -> Result<Value, String> {
+    pub async fn manager_metadata(&self, spreadsheet_id: &str, include_merges: bool) -> Result<Value, String> {
         Self::check_spreadsheet_id(spreadsheet_id)?;
         let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
-        endpoint.query_pairs_mut().append_pair(
-            "fields",
-            "spreadsheetId,properties(title,locale),sheets(properties(sheetId,title,index,sheetType,hidden,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges)",
-        );
+        let merges = if include_merges { ",merges" } else { "" };
+        let fields = format!("spreadsheetId,properties(title,locale),sheets(properties(sheetId,title,index,sheetType,hidden,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)){merges})");
+        endpoint.query_pairs_mut().append_pair("fields", &fields);
         let endpoint_str = endpoint.to_string();
         let mut body = self
-            .send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+            .read_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
             .await?;
         let can_edit = self.check_drive_can_edit(spreadsheet_id).await.unwrap_or(true);
         if let Some(obj) = body.as_object_mut() {
@@ -503,7 +521,7 @@ impl GoogleSheetsApi {
             pairs.append_pair("valueRenderOption", render);
         }
         let endpoint_str = endpoint.to_string();
-        self.send_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
+        self.read_authed(|client, token| client.get(&endpoint_str).bearer_auth(token))
             .await
     }
 

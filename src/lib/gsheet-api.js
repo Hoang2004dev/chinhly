@@ -33,8 +33,8 @@ export async function gsheetSheetAction(spreadsheetId, sheetId, action, value, t
   return invoke('gsheet_sheet_action', { spreadsheetId, sheetId, action, value, targetSheetId });
 }
 
-export async function gsheetManagerMetadata(spreadsheetId) {
-  return invoke('gsheet_manager_metadata', { spreadsheetId });
+export async function gsheetManagerMetadata(spreadsheetId, includeMerges = false) {
+  return invoke('gsheet_manager_metadata', { spreadsheetId, includeMerges });
 }
 
 export async function gsheetManagerValuesGet(spreadsheetId, ranges, render = 'FORMULA') {

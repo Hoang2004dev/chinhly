@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {addr,position,selectedPoints,offsets,indexAt,scrollTopForRow,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,sheetMatches} from '../src/lib/grid-model.js';
+import {addr,position,selectedPoints,offsets,indexAt,scrollTopForRow,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,sheetMatches,pdfPageFromRow} from '../src/lib/grid-model.js';
+
+test('PDF page comes from column A in the error row',()=>{
+  const cells={A6:{raw:'=ROW()-4',text:'02'}, C6:{text:'6'}, A7:{text:'',raw:'3'}, A8:{raw:'2.5'}, A9:{raw:'0'}, A10:{raw:'#REF!'}, A11:{raw:'9999999999999999999999'}};
+  assert.equal(pdfPageFromRow(cells,'C6'),2);
+  assert.equal(pdfPageFromRow(cells,'h7'),3);
+  for(const address of ['C5','C8','C9','C10','C11','C0',''])assert.equal(pdfPageFromRow(cells,address),null);
+});
 
 test('1-based addresses and native scroll skip zero-height rows',()=>{
   for(const c of [1,26,27,52,255,512])assert.deepEqual(position(addr(193,c)),{r:193,c});

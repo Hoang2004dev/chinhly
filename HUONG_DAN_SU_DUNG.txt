@@ -38,6 +38,8 @@ Tệp Excel và PDF cục bộ được xử lý trên máy. Xem HUONG_DAN_GOOGL
    Shift+Enter xuống dòng, Esc hủy.
    Kiểm tra cảnh báo khi số dòng và số trang không khớp.
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
+   Bấm Thu gọn / Hiện tiện ích ở đầu mỗi khung. Alt+Shift+E bật tắt thanh
+   tiện ích Excel. Alt+Shift+P bật tắt thanh tiện ích và thanh chữ nổi PDF.
    App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
    F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
    Alt+PageUp / Alt+PageDown: trang PDF trước / sau.

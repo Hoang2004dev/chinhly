@@ -40,9 +40,22 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 
 4. LÀM VIỆC CÙNG ĐỒNG NGHIỆP
 
-- Khi sửa nội dung ô, dán vùng ô, xóa ô hoặc sửa Chữ nổi trên PDF, ứng dụng gửi
-  các ô vừa sửa lên Google Sheet. Ứng dụng kiểm tra thay đổi từ người khác mỗi
-  4 giây và giữ nội dung ô đang gõ dở.
+- Ứng dụng không kiểm tra thay đổi theo định kỳ. Dùng Ctrl+S để kiểm tra thay
+  đổi theo yêu cầu.
+- Ctrl+S (Cmd+S trên macOS) đồng bộ theo khung đang dùng. Khung bảng gửi các ô
+  đang chờ rồi cập nhật tab hiện tại. Khung Quản lý lấy danh sách tab hoặc lưu
+  đánh dấu báo cáo đang chờ. Nội dung báo cáo được đọc khi đồng bộ ở mục
+  Báo cáo lỗi hoặc bấm Tải từ trang tính.
+- Trong Kiểm tra tổng quát, bỏ chọn Đẩy báo cáo lỗi lên Google Sheets để xem
+  lỗi trong ứng dụng và xuất Excel mà không tạo hoặc cập nhật BAO_CAO_KIEM_TRA.
+- Trong Báo cáo lỗi, Đi tới mở ô lỗi và chuyển PDF đến trang theo STT ở cột A
+  của cùng hàng. Ví dụ, lỗi ở C6 và A6 bằng 2 sẽ mở trang 2. Ứng dụng ưu tiên
+  PDF đã ghép với tab, sau đó dùng PDF đang mở hoặc cho chọn tệp nếu cần.
+- Bấm Tải từ máy trong Báo cáo lỗi để mở lại tệp Excel báo cáo đã xuất từ
+  ứng dụng. Các liên kết vẫn dùng được với nút Đi tới.
+- Các thao tác sửa ô vẫn theo tùy chọn Lưu Google Sheet thủ công trong Cài đặt.
+  Khi gửi bản nháp, nếu ô đã thay đổi trên Google Sheet kể từ lúc bắt đầu sửa,
+  ứng dụng báo địa chỉ xung đột và giữ bản nháp trên máy.
 - Chấm xanh "Đã đồng bộ": các sửa đổi đã lên Google Sheet. Chấm vàng "Đang
   đồng bộ…": đang gửi dữ liệu. Chấm đỏ "Lỗi đồng bộ · Thử lại": bấm vào nút
   hoặc nhấn Ctrl+S để gửi lại các ô đang chờ sau khi xử lý lỗi.
@@ -54,7 +67,5 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
   chiều cao theo nội dung. Menu Hàng và Cột cho phép chèn hoặc xóa vùng đã chọn.
 - Khi gộp hoặc tách ô, chèn hoặc xóa hàng/cột, ứng dụng xóa lịch sử hoàn tác
   trong phiên để các lần hoàn tác sau đó không ghi vào địa chỉ ô cũ.
-- Khi tab đang mở, ứng dụng kiểm tra thay đổi từ Google mỗi 4 giây, gồm nội dung,
-  định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
-  hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
-  lại ngay cả dữ liệu và danh sách tab.
+- Chữ nhiều dòng được hiển thị đủ chiều cao ở các hàng có kích thước mặc định.
+  Nhấn F5 khi cần tải lại cả dữ liệu của tab đang mở và danh sách tab.

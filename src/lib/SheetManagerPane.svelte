@@ -34,7 +34,8 @@
     tabStatistics,
     tabsInScope,
   } from './manager/project-tools.js';
-  import { buildAuditJobXlsx } from './manager/excel-reports.js';
+  import { buildAuditJobXlsx, readAuditReportXlsx } from './manager/excel-reports.js';
+  import { choose, readExcel, closeFile } from './files.js';
   import { readReportTabIssues, updateReportRowsBatch } from './manager/report-sheet.js';
   import { DEFAULT_ELLIPSIS_COLUMNS, parseEllipsisColumns } from './manager/record-checks.js';
   import { SheetRunner } from './manager/sheet-runner.js';
@@ -67,7 +68,7 @@
   ];
 
   const apiAdapter = {
-    metadata: sid => gsheetManagerMetadata(sid),
+    metadata: sid => gsheetManagerMetadata(sid, true),
     valuesGet: (sid, ranges, render) => gsheetManagerValuesGet(sid, ranges, render),
     valuesFilter: (sid, filters, majorDimension, render) =>
       gsheetManagerValuesFilter(sid, filters, majorDimension, render),
@@ -112,6 +113,7 @@
   let descending = false;
 
   // Audit options
+  let publishAuditReport = true;
   let checkSymbols = true;
   let symbolCell = 'B5';
   let checkDates = true;
@@ -154,8 +156,7 @@
     return Math.round(Math.min(REPORT_ZOOM_MAX, Math.max(REPORT_ZOOM_MIN, num)) * 100) / 100;
   }
 
-  let autoSync = true;
-  let syncTimer = null;
+  let syncError = '';
   let toolsMenuOpen = false;
   let logs = [];
   let statsText = 'Chưa đếm dòng';
@@ -236,10 +237,10 @@
       if (typeof saved.widthsText === 'string') widthsText = saved.widthsText;
       if (typeof saved.formDeleteFrom === 'string') formDeleteFrom = saved.formDeleteFrom;
       if (typeof saved.formHideFrom === 'string') formHideFrom = saved.formHideFrom;
-      if (typeof saved.autoSync === 'boolean') autoSync = saved.autoSync;
       if (typeof saved.scope === 'string' && SCOPES.includes(saved.scope)) scope = saved.scope;
       if (typeof saved.activeSid === 'string') activeSid = saved.activeSid;
       if (typeof saved.reportZoom === 'number') reportZoom = clampReportZoom(saved.reportZoom);
+      if (typeof saved.publishAuditReport === 'boolean') publishAuditReport = saved.publishAuditReport;
     } catch {}
   }
 
@@ -249,10 +250,10 @@
         widthsText,
         formDeleteFrom,
         formHideFrom,
-        autoSync,
         scope,
         activeSid,
         reportZoom,
+        publishAuditReport,
       }));
     } catch {}
   }
@@ -366,21 +367,21 @@
     }
   }
 
-  export async function syncProject(quiet = false) {
+  export async function syncProject(quiet = false, loadReport = false, discardReportEdits = false) {
     if (!activeSid) {
       if (!quiet) showInfo('Đồng bộ', 'Hãy thêm hoặc chọn một dự án Google Sheets trước.');
       return;
     }
-    if (busy) return;
-    await refreshAuth();
-    if (!authSignedIn) {
-      if (!quiet) showInfo('Tài khoản', 'Chưa cấu hình tài khoản dịch vụ Google Sheets. Bấm Tài khoản / Liên kết… để cấu hình.');
-      return;
-    }
+    if (busy || savingReportFlags) return;
     busy = true;
+    syncError = '';
     progress = { value: 0, max: 1, text: 'Đang đồng bộ danh sách tab…' };
+    let phase = 'Đọc danh sách tab';
     try {
+      await refreshAuth();
+      if (!authSignedIn) throw Error('Chưa cấu hình tài khoản dịch vụ Google Sheets. Bấm Tài khoản… để cấu hình.');
       const data = await gsheetManagerMetadata(activeSid);
+      if (!Array.isArray(data?.sheets)) throw Error('Google Sheets trả về danh sách tab không hợp lệ.');
       projectTitle = data.properties?.title || activeProject?.name || activeSid;
       editable = data.canEdit !== false;
       const next = new Map();
@@ -394,17 +395,14 @@
       const validIds = new Set([...next.keys()].map(String));
       selectedIds = new Set([...selectedIds].filter(id => validIds.has(id)));
       const reportTab = [...next.values()].find(t => t.title === AUDIT_REPORT_TAB) || null;
-      if (reportTab) {
-        try {
-          const loadedReport = await readReportTabIssues(apiAdapter, activeSid, reportTab);
-          reportSheetId = loadedReport.reportSheetId;
-          applyLoadedReport(loadedReport.items, quiet);
-        } catch {
-          reportSheetId = reportTab.sheetId;
-        }
-      } else {
+      if (!reportTab && reportSheetId != null && (!pendingReportEdits.size || discardReportEdits)) {
         reportSheetId = null;
         applyLoadedReport([], false);
+      } else if (reportTab && loadReport && (!pendingReportEdits.size || discardReportEdits)) {
+        phase = 'Đọc tab báo cáo lỗi';
+        const loadedReport = await readReportTabIssues(apiAdapter, activeSid, reportTab);
+        applyLoadedReport(loadedReport.items, false);
+        reportSheetId = loadedReport.reportSheetId;
       }
       const stamp = new Date().toLocaleTimeString('vi-VN', { hour12: false });
       progress = { value: 1, max: 1, text: `Đã đồng bộ lúc ${stamp}` };
@@ -413,23 +411,24 @@
         tell(`Đã đồng bộ ${projectTitle}: ${next.size} tab.`);
       }
     } catch (e) {
-      const msg = String(e?.message || e);
+      const msg = `${phase}: ${String(e?.message || e)}`;
+      if (phase === 'Đọc danh sách tab') editable = false;
+      syncError = msg;
       progress = { value: 0, max: 1, text: 'Lỗi đồng bộ' };
-      if (!quiet) {
-        addLog(`Lỗi đồng bộ: ${msg}`);
-        showInfo('Lỗi đồng bộ', msg);
-      }
+      addLog(`Lỗi đồng bộ: ${msg}`);
+      if (!quiet) showInfo('Lỗi đồng bộ', msg);
     } finally {
       busy = false;
     }
   }
 
-  async function selectProjectBySid(sid) {
+  function selectProjectBySid(sid) {
     if (busy || !sid) return;
     activeSid = sid;
     const found = links.find(l => l.sid === sid);
     activeUrl = found?.url || `https://docs.google.com/spreadsheets/d/${sid}/edit`;
     remote = new Map();
+    editable = false;
     selectedIds = new Set();
     reportSheetId = null;
     applyLoadedReport([], false);
@@ -437,7 +436,7 @@
     counts = loadCounts(sid);
     updateRowStats();
     savePrefs();
-    await syncProject(true);
+    syncError = '';
   }
 
   function scopedTabs() {
@@ -566,6 +565,7 @@
       }
       if (!Object.keys(checks).length) throw Error('Chọn ít nhất một mục kiểm tra.');
       options.checks = checks;
+      options.publish_report = publishAuditReport;
     }
 
     return { sid: activeSid, mode: jobMode, options, ids, index: 0, pending: [], results: {} };
@@ -609,7 +609,11 @@
         lines.push(`• Ký tự 3 chấm (“...” / “…”): cột ${cols} từ hàng ${c.ellipsis.first_row || 5} (tô đỏ ô lỗi)`);
       }
       if (c.duplicates) lines.push(`• Trùng thừa cột ${c.duplicates.columns.join(' & ')} từ hàng ${c.duplicates.first_row}`);
-      lines.push(`• Tạo / cập nhật tab báo cáo "${AUDIT_REPORT_TAB}" trên Google Sheets với 2 ô tích chọn & link đi tới ô lỗi.`);
+      if (opt.publish_report !== false) {
+        lines.push(`• Tạo / cập nhật tab báo cáo "${AUDIT_REPORT_TAB}" trên Google Sheets.`);
+      } else {
+        lines.push('• Hiển thị báo cáo lỗi trong ứng dụng.');
+      }
       lines.push('• Xuất báo cáo Excel tổng hợp lỗi sau khi hoàn tất.');
       return lines.join('\n');
     }
@@ -654,7 +658,7 @@
 
       let exportedPath = null;
       if (['audit', 'ellipsis'].includes(result.mode) && result.reportTabItems) {
-        reportSheetId = preview ? null : (result.reportSheetId ?? reportSheetId);
+        reportSheetId = preview ? null : (result.reportSheetId ?? null);
         applyLoadedReport(result.reportTabItems, false);
         if (!preview && result.index === result.ids.length) {
           subtab = 'report';
@@ -683,6 +687,7 @@
       }
 
       if (!preview) {
+        busy = false;
         await syncProject(true);
         onreloadspreadsheet(job.sid);
       }
@@ -799,8 +804,35 @@
       );
       if (!ok) return;
     }
-    await syncProject(false);
+    await syncProject(false, true, true);
     if (auditIssues.length) subtab = 'report';
+  }
+
+  async function loadLocalReport() {
+    if (busy || savingReportFlags) return;
+    busy = true;
+    let file;
+    try {
+      file = await choose('excel');
+      if (!file) return;
+      const items = await readAuditReportXlsx(await readExcel(file.id));
+      if (pendingReportEdits.size && !await askConfirm(
+        'Chưa đồng bộ báo cáo',
+        'Mở báo cáo từ máy sẽ bỏ các đánh dấu trên bảng tính đang chờ lưu. Tiếp tục?',
+      )) return;
+      reportSheetId = null;
+      applyLoadedReport(items, false);
+      reportQuery = '';
+      reportFilter = 'all';
+      const message = `Đã tải ${file.name} · ${items.length} lỗi.`;
+      progress = { value: 1, max: 1, text: message };
+      tell(message);
+    } catch (e) {
+      showInfo('Tải báo cáo từ máy', String(e?.message || e));
+    } finally {
+      if (file) await closeFile(file).catch(() => {});
+      busy = false;
+    }
   }
 
   function toggleIssueFlag(item, field) {
@@ -837,6 +869,10 @@
       showInfo('Đồng bộ báo cáo', `Chưa có tab "${AUDIT_REPORT_TAB}" trên Google Sheets. Hãy chạy Kiểm tra tổng quát trước.`);
       return false;
     }
+    if (remote.get(reportSheetId)?.title !== AUDIT_REPORT_TAB) {
+      showInfo('Đồng bộ báo cáo', 'Tab báo cáo đã đổi. Hãy kiểm tra các thay đổi đang chờ trước khi tải lại báo cáo.');
+      return false;
+    }
     if (!editable) {
       showInfo('Quyền truy cập', 'Bảng tính đang ở chế độ chỉ đọc.');
       return false;
@@ -870,11 +906,12 @@
 
   export function handleShortcut(code, event) {
     if (code === 'Mod+S') {
-      if (subtab === 'report' || pendingReportEdits.size > 0) {
+      if (pendingReportEdits.size > 0) {
         void saveReportFlags();
-        return true;
+      } else {
+        void syncProject(false, subtab === 'report');
       }
-      return false;
+      return true;
     }
     if (subtab === 'report' && (event?.ctrlKey || event?.metaKey) && !event?.altKey) {
       const key = event.key;
@@ -896,16 +933,18 @@
   }
 
   function jumpToIssue(item) {
-    if (!activeSid) return;
-    const targetTab = item.gid
-      ? remote.get(Number(item.gid))
-      : allTabsSorted.find(t => t.title === item.tabName);
+    const sid = item.sid || activeSid;
+    if (!sid) {
+      showInfo('Đi tới ô lỗi', 'Báo cáo thiếu liên kết Google Sheets. Hãy chọn dự án chứa tab này.');
+      return;
+    }
+    const targetTab = !item.gid && sid === activeSid && allTabsSorted.find(t => t.title === item.tabName);
     const gid = item.gid || (targetTab ? String(targetTab.sheetId) : '');
     if (!gid) {
       showInfo('Đi tới ô lỗi', `Không tìm thấy tab “${item.tabName}” trong bảng tính.`);
       return;
     }
-    onjumptoerror({ sid: activeSid, gid, tabName: item.tabName, cell: item.cell });
+    onjumptoerror({ sid, gid, tabName: item.tabName, cell: item.cell });
   }
 
   async function resumeManage() {
@@ -1286,7 +1325,7 @@
       linkDialog?.close();
       refreshLinks();
       const parsed = parseGoogleSheetUrl(res.link.url);
-      await selectProjectBySid(parsed.spreadsheetId);
+      selectProjectBySid(parsed.spreadsheetId);
     } catch (e) {
       linkForm.error = String(e?.message || e);
     }
@@ -1299,11 +1338,15 @@
     if (item.sid === activeSid) {
       activeSid = '';
       remote = new Map();
+      selectedIds = new Set();
+      reportSheetId = null;
+      applyLoadedReport([], false);
+      editable = false;
+      syncError = '';
       counts = {};
       updateRowStats();
     }
     refreshLinks();
-    if (activeSid) await syncProject(true);
   }
 
   function handleRowMousedown(event) {
@@ -1378,22 +1421,13 @@
     if (saved) tell('Đã lưu nhật ký: ' + saved);
   }
 
-  onMount(async () => {
+  onMount(() => {
     loadPrefs();
     refreshLinks();
-    await refreshAuth();
-    if (activeSid && authSignedIn) {
-      void syncProject(true);
-    }
-    syncTimer = setInterval(() => {
-      if (autoSync && !busy && activeSid && authSignedIn) {
-        void syncProject(true);
-      }
-    }, 60000);
+    void refreshAuth();
   });
 
   onDestroy(() => {
-    if (syncTimer) clearInterval(syncTimer);
     abortController?.abort();
   });
 </script>
@@ -1413,7 +1447,8 @@
           {/each}
         {/if}
       </select>
-      <button type="button" disabled={busy || !activeSid} on:click={() => syncProject(false)}>Đồng bộ</button>
+      <button type="button" disabled={busy || !activeSid} on:click={() => syncProject(false, subtab === 'report')} title="Đồng bộ (Ctrl+S hoặc Cmd+S)">Đồng bộ</button>
+      {#if syncError}<button type="button" title={syncError} on:click={() => showInfo('Lỗi đồng bộ', syncError)}>Chi tiết lỗi…</button>{/if}
       <button type="button" disabled={busy} on:click={onopenaccount} title="Cấu hình Service Account & Liên kết">Tài khoản…</button>
     </div>
     <div class="mgr-meta-group">
@@ -1599,6 +1634,7 @@
               <label class="chk"><input type="checkbox" bind:checked={checkDuplicates} disabled={busy} /> Trùng thừa</label>
               <label>Cột <input class="xs" type="text" bind:value={duplicateLeft} disabled={busy} /> &amp; <input class="xs" type="text" bind:value={duplicateRight} disabled={busy} /></label>
               <label>Từ hàng <input class="xs" type="text" bind:value={duplicateFirstRow} disabled={busy} /></label>
+              <label class="chk"><input type="checkbox" bind:checked={publishAuditReport} on:change={savePrefs} disabled={busy} /> Đẩy báo cáo lỗi lên Google Sheets</label>
               <button type="button" class="right-btn" disabled={busy || !remote.size} on:click={() => exportCheckPreview('Kiểm tra tổng quát', 'Xuất báo cáo Excel')}>Xuất lỗi Excel…</button>
             </div>
           </div>
@@ -1669,6 +1705,7 @@
         >+</button>
       </div>
       <button type="button" disabled={busy || savingReportFlags || !activeSid} on:click={reloadReportTabFromSheet}>Tải từ trang tính</button>
+      <button type="button" disabled={busy || savingReportFlags} on:click={loadLocalReport}>Tải từ máy…</button>
       <button
         type="button"
         class="primary"
@@ -1693,7 +1730,7 @@
             <th>Mô tả lỗi</th>
             <th title="Đánh dấu lỗi đã giải quyết">Solved</th>
             <th title="Trường hợp khách quan (IT không thể sửa)">Khách quan</th>
-            <th class="col-goto-hdr" title="Đi tới ô lỗi">Đi tới</th>
+            <th class="col-goto-hdr" title="Đi tới ô lỗi và trang PDF theo STT ở cột A">Đi tới</th>
           </tr>
         </thead>
         <tbody>
@@ -1702,7 +1739,7 @@
               <td colspan="9" class="mgr-empty">
                 {auditIssues.length
                   ? 'Không có lỗi khớp bộ lọc.'
-                  : 'Chưa có dữ liệu báo cáo. Chạy Kiểm tra tổng quát hoặc Đồng bộ bảng tính có tab BAO_CAO_KIEM_TRA.'}
+                  : 'Chưa có dữ liệu báo cáo. Chạy Kiểm tra tổng quát, tải từ trang tính hoặc mở báo cáo Excel từ máy.'}
               </td>
             </tr>
           {:else}
@@ -1744,7 +1781,7 @@
                     type="button"
                     class="icon-btn primary"
                     on:click={() => jumpToIssue(item)}
-                    title={'Đi tới ô ' + item.cell + ' trong tab ' + item.tabName}
+                    title={'Đi tới ô ' + item.cell + ' trong tab ' + item.tabName + ' và trang PDF theo STT ở cột A'}
                     aria-label={'Đi tới ô ' + item.cell + ' trong tab ' + item.tabName}
                   >
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1809,10 +1846,6 @@
           <button type="button" disabled={!activeUrl} on:click={() => openGsheetInBrowser(activeUrl)}>Mở trình duyệt</button>
           <button type="button" disabled={busy || !activeSid || !authSignedIn} on:click={backupXlsx}>Tải bản sao XLSX…</button>
         </div>
-        <label class="chk">
-          <input type="checkbox" bind:checked={autoSync} on:change={savePrefs} />
-          Tự đồng bộ mỗi 60 giây
-        </label>
       </div>
     </div>
   {:else}

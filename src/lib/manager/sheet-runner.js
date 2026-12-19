@@ -615,11 +615,12 @@ export class SheetRunner {
           }
           this.log(`Trùng thừa: ${groups.length} nhóm trùng.`);
         }
-        if (!preview) {
+        if (!preview && (mode !== 'audit' || opt.publish_report !== false)) {
           const written = await writeAuditReportTab(this, job);
           job.reportSheetId = written.reportSheetId;
           job.reportTabItems = written.items;
         } else {
+          job.reportSheetId = null;
           job.reportTabItems = collectAuditIssues(job).map((item, idx) => ({ ...item, stt: idx + 1 }));
         }
         save();

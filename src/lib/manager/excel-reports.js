@@ -1,5 +1,87 @@
 import JSZip from 'jszip';
 import { colToLetters } from './sheet-ops.js';
+import { kids, one, parseXml, relFile, resolvePart, rich, text, val } from '../workbook-xml.js';
+import { parseGoogleSheetUrl } from '../gsheet-url.js';
+
+export async function readAuditReportXlsx(bytes) {
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = async path => {
+    const part = zip.file(path);
+    return part ? parseXml(await part.async('string')).root : null;
+  };
+  const bookPath = 'xl/workbook.xml';
+  const book = await xml(bookPath);
+  const bookRels = kids(await xml(relFile(bookPath)), 'Relationship');
+  const stringsRel = bookRels.find(rel => val(rel, 'Type', '').endsWith('/sharedStrings'));
+  const strings = stringsRel
+    ? kids(await xml(resolvePart(bookPath, val(stringsRel, 'Target'))), 'si').map(rich) : [];
+  const items = [];
+  let recognized = false;
+
+  for (const sheet of kids(one(book, 'sheets'), 'sheet')) {
+    const title = val(sheet, 'name', '');
+    const duplicates = /^Trùng thừa(?: \d+)?$/.test(title);
+    if (!duplicates && !/^Tổng hợp lỗi(?: \d+)?$/.test(title)) continue;
+    const sheetRel = bookRels.find(rel => val(rel, 'Id') === val(sheet, 'r:id'));
+    const path = resolvePart(bookPath, val(sheetRel, 'Target'));
+    const root = await xml(path);
+    const rows = kids(one(root, 'sheetData'), 'row');
+    const links = new Map(kids(one(root, 'hyperlinks'), 'hyperlink').map(link => [val(link, 'ref'), val(link, 'r:id')]));
+    const targets = new Map(kids(await xml(relFile(path)), 'Relationship')
+      .filter(rel => val(rel, 'Type', '').endsWith('/hyperlink'))
+      .map(rel => [val(rel, 'Id'), val(rel, 'Target')]));
+    const contents = row => new Map(kids(row, 'c').map(cell => {
+      const kind = val(cell, 't');
+      const raw = text(one(cell, 'v'));
+      const value = kind === 'inlineStr' ? rich(one(cell, 'is')) : kind === 's' ? strings[Number(raw)] ?? '' : raw;
+      return [val(cell, 'r', '').replace(/\d+$/, ''), value];
+    }));
+    const header = contents(rows[0]);
+    if (header.get('A') !== (duplicates ? 'Nhóm trùng' : 'Loại kiểm tra') ||
+        header.get('B') !== 'Tên tab' || header.get('C') !== (duplicates ? 'Hàng' : 'Ô')) {
+      throw Error('Tiêu đề cột trong tab báo cáo không đúng định dạng.');
+    }
+    recognized = true;
+    for (const row of rows.slice(1)) {
+      const cols = contents(row);
+      if (![...cols.values()].some(value => value.trim())) continue;
+      const target = targets.get(links.get('F' + val(row, 'r')));
+      let link = null;
+      let linkCell = '';
+      if (target) {
+        try {
+          link = parseGoogleSheetUrl(target);
+          const url = new URL(target);
+          const hash = new URLSearchParams(url.hash.slice(1));
+          linkCell = hash.get('range') || url.searchParams.get('range') || '';
+        } catch {
+          link = null;
+        }
+      }
+      const tabName = cols.get('B');
+      const duplicateCol = /^Cột ([A-Z]{1,3})$/.exec(header.get('D') ?? '')?.[1];
+      const cell = (duplicates ? linkCell || (duplicateCol ? duplicateCol + (cols.get('C') ?? '') : '')
+        : cols.get('C') ?? '').trim().toUpperCase();
+      if (!tabName?.trim() || !/^[A-Z]{1,3}[1-9]\d*$/.test(cell)) {
+        throw Error('Dòng ' + val(row, 'r', '?') + ' trong báo cáo thiếu tên tab hoặc địa chỉ ô hợp lệ.');
+      }
+      items.push({
+        stt: items.length + 1,
+        sid: link?.spreadsheetId ?? '',
+        gid: link?.gid ?? '',
+        category: duplicates ? 'Trùng thừa' : cols.get('A') ?? '',
+        tabName,
+        cell,
+        value: duplicates ? [cols.get('D'), cols.get('E')].filter(Boolean).join(' | ') : cols.get('D') ?? '',
+        reason: duplicates ? 'Nhóm trùng #' + (cols.get('A') ?? '') : cols.get('E') ?? '',
+        solved: false,
+        notIt: false,
+      });
+    }
+  }
+  if (!recognized) throw Error('Chọn tệp Excel báo cáo lỗi đã xuất từ ứng dụng.');
+  return items;
+}
 
 const ILLEGAL_XML_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
 
