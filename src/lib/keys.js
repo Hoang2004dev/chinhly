@@ -1,17 +1,18 @@
 export const defaultScroll = {excelUp:'Alt+ArrowUp', excelDown:'Alt+ArrowDown',
   pdfUp:'Mod+Alt+ArrowUp',pdfDown:'Mod+Alt+ArrowDown'};
 export const defaultPdfPages = {pdfPrev:'Alt+PageUp',pdfNext:'Alt+PageDown',pdfFirst:'Alt+Home',pdfLast:'Alt+End'};
-export const defaultPdfView = {pdfRotate:'Alt+Shift+R',pdfZoomIn:'Alt+Shift+I',pdfZoomOut:'Alt+Shift+O'};
+export const defaultPdfView = {pdfRotate:'Alt+Shift+R',pdfZoomIn:'Alt+Shift+I',pdfZoomOut:'Alt+Shift+O',pdfInvert:'Alt+N'};
 export const defaultPdfFiles = {pdfFilePrev:'Alt+Shift+PageUp',pdfFileNext:'Alt+Shift+PageDown',pdfFileMark:'Alt+M'};
 export const defaultExcelFiles = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
 export const defaultSheetTools = {sheetPrev:'Alt+Shift+ArrowLeft',sheetNext:'Alt+Shift+ArrowRight',tabColorMark:'Alt+C',tabColorClear:'Alt+Shift+C'};
 export const defaultCellFill = {cellFillMark:'Alt+H',cellFillClear:'Alt+Shift+H'};
 export const defaultDailyReport = {dailyReportOpen:'Alt+B',dailyCheckRaSoat:'Alt+R',dailyCheckDay:'Alt+D'};
-export const defaultPaneFocus = {focusExcel:'Alt+1',focusPdf:'Alt+2',focusToggle:'Alt+Z'};
+export const defaultPaneFocus = {focusExcel:'Alt+1',focusPdf:'Alt+2',focusToggle:'Alt+Z',toggleDarkMode:'Alt+Shift+T'};
 export const defaultOverlayRow = {overlayRowDec:'Alt+9',overlayRowInc:'Alt+0'};
+export const defaultPdfPins = {overlayPinPage:'Alt+P'};
 export const defaultPdfMagnifier = {pdfMagnifier:'Alt+L'};
 export const defaultGridNav = {cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'};
-export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfView,...defaultPdfFiles,...defaultExcelFiles,...defaultSheetTools,...defaultCellFill,...defaultDailyReport,...defaultPaneFocus,...defaultOverlayRow,...defaultPdfMagnifier};
+export const defaultKeys = {...defaultScroll,...defaultPdfPages,...defaultPdfView,...defaultPdfFiles,...defaultExcelFiles,...defaultSheetTools,...defaultCellFill,...defaultDailyReport,...defaultPaneFocus,...defaultOverlayRow,...defaultPdfPins,...defaultPdfMagnifier};
 export const reservedKeys = new Set(['Mod+O','Mod+Alt+O','Mod+Shift+O','Mod+S','Mod+Shift+S','Mod+F','Mod+G','Mod+Shift+G','Mod+H',
   'Mod+C','Mod+X','Mod+V','Mod+Z','Mod+Y','Mod+Shift+Z','Mod+D','Mod+A','Mod+PageUp','Mod+PageDown',
   'Mod+Shift+E','Mod+Shift+R','Mod+B','Mod+I','Mod+U','Mod+W','Mod+Q','Mod+N','Mod+P','Mod+R','Mod+T',
@@ -59,7 +60,7 @@ export function normalizeKeymap(saved={}) {
   }
   for(const id of ids){
     if(Object.hasOwn(result,id))continue;
-    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+ArrowLeft','Alt+Shift+ArrowRight','Alt+Shift+1','Alt+Shift+2','Alt+Shift+M','Alt+Shift+E','Alt+Shift+B','Alt+Shift+R','Alt+Shift+D','Alt+Shift+C','Alt+Shift+H','Alt+Shift+I','Alt+Shift+O','Alt+Shift+L','Alt+Shift+Z']
+    const key=[defaultKeys[id],...Object.values(defaultKeys),'Alt+Shift+PageUp','Alt+Shift+PageDown','Alt+Shift+Home','Alt+Shift+End','Alt+Shift+ArrowUp','Alt+Shift+ArrowDown','Alt+Shift+ArrowLeft','Alt+Shift+ArrowRight','Alt+Shift+1','Alt+Shift+2','Alt+Shift+M','Alt+Shift+E','Alt+Shift+B','Alt+Shift+R','Alt+Shift+D','Alt+Shift+C','Alt+Shift+H','Alt+Shift+I','Alt+Shift+O','Alt+Shift+L','Alt+Shift+P','Alt+Shift+Z','Alt+Shift+N']
       .find(value=>value&&!used.has(value));
     result[id]=key;used.add(key);
   }
@@ -71,12 +72,12 @@ export function shortcutAction(e,keymap,{input=false,busy=false,editing=false,di
   if(!code)return '';
   const action=Object.keys(defaultKeys).find(id=>keymap[id]&&keymap[id]===code)||'';
   if(!action)return '';
-  const allowCustomAlt=action.startsWith('tabColor')||action.startsWith('cellFill')||action.startsWith('sheet')||action.startsWith('focus')||action.startsWith('daily');
+  const allowCustomAlt=action.startsWith('tabColor')||action.startsWith('cellFill')||action.startsWith('sheet')||action.startsWith('focus')||action.startsWith('daily')||action==='toggleDarkMode';
   // Plain/reserved bindings still keep Excel grid, inputs and button actions intact when focused there.
   if(protectedFocus&&!validScroll(code)&&!(allowCustomAlt&&(code.includes('Alt+')||code.includes('Mod+'))&&!reservedKeys.has(code)))return '';
   if(action.startsWith('pdfFile')){if(!pdfVisible)return '';}
   else if(action.startsWith('excelFile')){if(!excelVisible)return '';}
-  else if(action.startsWith('daily')||action.startsWith('focus')||action.startsWith('sheet')||action.startsWith('tabColor')||action.startsWith('cellFill')){}
+  else if(action.startsWith('daily')||action.startsWith('focus')||action.startsWith('sheet')||action.startsWith('tabColor')||action.startsWith('cellFill')||action==='toggleDarkMode'){}
   else if(action.startsWith('pdf')&&(!pdfVisible||!pdfLoaded)||action.startsWith('excel')&&!excelVisible||action.startsWith('overlay')&&!pdfVisible)return '';
   return action;
 }

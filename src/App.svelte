@@ -12,7 +12,9 @@
   import {findMatchingPdfEntry,stepPdfEntry} from './lib/pdf/pdf-folder.js';
   import {createGoogleSheetProvider} from './lib/services/google-sheet-provider.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
-  import {defaultOverlay,normalizeOverlay,overlayTarget,assertOverlayEdit} from './lib/text-overlay.js';
+  import {defaultOverlay,normalizeOverlay,overlayTarget,overlayRowTarget,assertOverlayEdit} from './lib/text-overlay.js';
+  import PdfPinDialog from './lib/pdf/PdfPinDialog.svelte';
+  import {loadAllPdfPins,saveAllPdfPins,getPdfPins,upsertPdfPin,removePdfPin,clearPdfPins,resolvePinSegment,applyPinFirstRow,updateSegmentFirstRow} from './lib/pdf/pdf-pins.js';
   import {chord,defaultKeys,defaultGridNav,validShortcut,isPdfPageAction,normalizeKeymap,normalizeGridNav,shortcutAction,stepValue} from './lib/keys.js';
   import {normalizePaneMode,paneVisible,showPaneMode,hidePaneMode,paneColumn,paneSize} from './lib/pane-layout.js';
   import {shouldAlignRight} from './lib/ui/popover.js';
@@ -22,7 +24,8 @@
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', syncPdfWithSheet=false, pdfSwitchSerial=0, lastSyncedSheet='', excelFolder=null, activeExcelEntryId='', loadingExcelEntryId='', excelSwitchSerial=0, state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, gridNav={...defaultGridNav}, gsheetRealtime=true, editTools=true;
-  let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0};
+  let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0}, lastFollowKey='', lastPinJumpSig='';
+  let pdfPinsMap={}, pdfPinDialog;
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
   let paneMode='both', excelSlot, pdfSlot;
   let restoreNotice='';
@@ -53,11 +56,74 @@
     }
   }
   function revealPane(kind){setPaneMode(showPaneMode(paneMode,kind));}
-  $: overlay=overlayTarget(overlaySnapshot,pageInfo,overlaySettings);
-  function changeOverlay(patch){overlaySettings=normalizeOverlay({...overlaySettings,...patch});return remember();}
+  $: activePdfPins=(pdfPinsMap,pdfFile,getPdfPins(pdfPinsMap,pdfFile));
+  $: currentPinSegment=activePdfPins.length&&pageInfo.page>0
+    ?resolvePinSegment(activePdfPins,pageInfo.page,overlaySettings.firstRow)
+    :null;
+  $: effectiveOverlaySettings=activePdfPins.length&&pageInfo.page>0
+    ?applyPinFirstRow(overlaySettings,activePdfPins,pageInfo.page)
+    :overlaySettings;
+  $: overlay=overlayTarget(overlaySnapshot,pageInfo,effectiveOverlaySettings);
+  $: followTarget=overlayOn&&effectiveOverlaySettings.followRow&&!overlayEditTarget
+    ?overlayRowTarget(overlaySnapshot,pageInfo,effectiveOverlaySettings)
+    :null;
+  $: followKey=followTarget
+    ?`${excelFile?.id||''}|${followTarget.sheetId}|${pdfFile?.id||''}|${followTarget.row}|${followTarget.cols.join(',')}`
+    :'';
+  $: if(followKey!==lastFollowKey){
+    lastFollowKey=followKey;
+    if(followTarget&&excel)excel.followOverlayRow(followTarget);
+  }
+  $: {
+    const pinSig=pdfFile&&currentPinSegment&&overlayOn
+      ?`${pdfFile.id}|${currentPinSegment.firstRow}`
+      :'';
+    if(pinSig!==lastPinJumpSig){
+      const prev=lastPinJumpSig;
+      lastPinJumpSig=pinSig;
+      if(pinSig&&prev&&prev.startsWith(pdfFile.id+'|')){
+        tell(`📌 Trang ${pageInfo.page} (${currentPinSegment.exactPin?'đang ghim':'theo mốc ghim'}): Từ hàng nhảy → ${currentPinSegment.firstRow}`);
+      }
+    }
+  }
+  function persistPdfPins(nextMap){
+    try{pdfPinsMap=saveAllPdfPins(localStorage,nextMap);return true;}
+    catch{pdfPinsMap=nextMap;tell('Đã cập nhật mốc ghim nhưng chưa lưu được vào bộ nhớ máy.');return false;}
+  }
+  function openPdfPinDialog(){
+    menu=false;viewMenu=false;settingsMenu=false;
+    if(!pdfFile||busy||overlayEditTarget||state.editing)return;
+    pdfPinDialog?.open(pageInfo.page||1);
+  }
+  function handleSavePdfPin(pin){
+    if(!pdfFile)return;
+    const nextMap=upsertPdfPin(pdfPinsMap,pdfFile,pin);
+    persistPdfPins(nextMap);
+    tell(`📌 Đã ghim trang ${pin.page}: trước → Từ hàng ${pin.beforeFirstRow}, ${pin.mode==='after'?'sau':'từ'} trang ${pin.page} → Từ hàng ${pin.afterFirstRow}.`);
+  }
+  function handleDeletePdfPin(pinId){
+    if(!pdfFile)return;
+    persistPdfPins(removePdfPin(pdfPinsMap,pdfFile,pinId));
+    tell('Đã xóa mốc ghim trang PDF.');
+  }
+  function handleClearPdfPins(){
+    if(!pdfFile)return;
+    persistPdfPins(clearPdfPins(pdfPinsMap,pdfFile));
+    tell('Đã xóa toàn bộ mốc ghim trang của file PDF này.');
+  }
+  function changeOverlay(patch){
+    if(patch&&Object.keys(patch).length===1&&Object.hasOwn(patch,'firstRow')&&activePdfPins.length>0&&pdfFile){
+      const next=normalizeOverlay({...effectiveOverlaySettings,firstRow:patch.firstRow}).firstRow;
+      persistPdfPins(updateSegmentFirstRow(pdfPinsMap,pdfFile,pageInfo.page||1,next));
+      return true;
+    }
+    overlaySettings=normalizeOverlay({...overlaySettings,...patch});
+    return remember();
+  }
   function stepOverlayFirstRow(delta){
-    const next=normalizeOverlay({...overlaySettings,firstRow:overlaySettings.firstRow+delta}).firstRow;
-    if(next===overlaySettings.firstRow)return;
+    const base=effectiveOverlaySettings.firstRow;
+    const next=normalizeOverlay({...effectiveOverlaySettings,firstRow:base+delta}).firstRow;
+    if(next===base)return;
     changeOverlay({firstRow:next});
     tell('Từ hàng chữ nổi: '+next);
   }
@@ -85,11 +151,20 @@
   const quickTabPalette=[['Đen','#000000'],['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
   let quickTabColor='#000000', quickTabColorDraft='#000000';
   let quickCellColor='#FFFF00', quickCellColorDraft='#FFFF00';
-  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfRotate:'PDF: xoay 90°',pdfZoomIn:'PDF: phóng to',pdfZoomOut:'PDF: thu nhỏ',pdfMagnifier:'PDF: bật / tắt kính lúp',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',sheetPrev:'Excel/Sheets: tab trước',sheetNext:'Excel/Sheets: tab sau',tabColorMark:'Excel/Sheets: tô / bỏ màu tab nhanh',tabColorClear:'Excel/Sheets: xóa màu tab',cellFillMark:'Excel/Chữ nổi: tô / bỏ màu ô nhanh',cellFillClear:'Excel/Chữ nổi: xóa màu ô',dailyReportOpen:'Báo cáo: mở danh sách theo ngày',dailyCheckRaSoat:'Báo cáo: check Rà soát file đang xem',dailyCheckDay:'Báo cáo: check Đẩy file đang xem',focusExcel:'Focus: chỉ màn Excel / 2 màn',focusPdf:'Focus: chỉ màn PDF / 2 màn',focusToggle:'Focus: màn đang đứng / 2 màn',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
+  const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfRotate:'PDF: xoay 90°',pdfZoomIn:'PDF: phóng to',pdfZoomOut:'PDF: thu nhỏ',pdfInvert:'PDF: đảo màu âm bản',pdfMagnifier:'PDF: bật / tắt kính lúp',pdfFilePrev:'Thư mục PDF: file trước',pdfFileNext:'Thư mục PDF: file sau',pdfFileMark:'Thư mục PDF: đánh dấu tab đang xem',excelFilePrev:'Thư mục Excel: file trước',excelFileNext:'Thư mục Excel: file sau',excelFileMark:'Thư mục Excel: đánh dấu tab đang xem',sheetPrev:'Excel/Sheets: tab trước',sheetNext:'Excel/Sheets: tab sau',tabColorMark:'Excel/Sheets: tô / bỏ màu tab nhanh',tabColorClear:'Excel/Sheets: xóa màu tab',cellFillMark:'Excel/Chữ nổi: tô / bỏ màu ô nhanh',cellFillClear:'Excel/Chữ nổi: xóa màu ô',dailyReportOpen:'Báo cáo: mở danh sách theo ngày',dailyCheckRaSoat:'Báo cáo: check Rà soát file đang xem',dailyCheckDay:'Báo cáo: check Đẩy file đang xem',focusExcel:'Focus: chỉ màn Excel / 2 màn',focusPdf:'Focus: chỉ màn PDF / 2 màn',focusToggle:'Focus: màn đang đứng / 2 màn',toggleDarkMode:'Giao diện: bật / tắt Dark mode',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1',overlayPinPage:'Chữ nổi: ghim trang PDF bị trùng'};
   const navLabels={cellUp:'Ô lên',cellDown:'Ô xuống',cellLeft:'Ô trái',cellRight:'Ô phải'};
   const apple=/Mac|iPhone|iPad/.test(navigator.platform||'');
   const mod=apple?'⌘':'Ctrl';
-  let windowApi, closeListener, resizeListener, closing=false, alive=true, nativeFullscreen=false, chromeHidden=false;
+  let windowApi, closeListener, resizeListener, closing=false, alive=true, nativeFullscreen=false, chromeHidden=false, darkMode=false;
+  function setTheme(next){
+    darkMode=Boolean(next);
+    if(typeof document!=='undefined')document.documentElement.dataset.theme=darkMode?'dark':'light';
+    try{localStorage.setItem('doi-chieu.theme.v1',darkMode?'dark':'light');}catch{}
+  }
+  function toggleDarkMode(){
+    setTheme(!darkMode);
+    tell(darkMode?'Đã bật giao diện tối (Dark mode).':'Đã chuyển về giao diện sáng.');
+  }
   let marksDialog, marks=[];
   let positionPresets, gsheetsDialog, dailyReportDialog, newDayDialog;
   let dailyReport={}, dailyLogPath='', dailyLogWriteQueue=Promise.resolve(), newDayFromDate='';
@@ -810,6 +885,10 @@
         stepOverlayFirstRow(scrollKey==='overlayRowInc'?1:-1);
         return;
       }
+      if(scrollKey==='overlayPinPage'){
+        openPdfPinDialog();
+        return;
+      }
       if(scrollKey==='pdfFilePrev'||scrollKey==='pdfFileNext'){
         stepPdfFolder(scrollKey==='pdfFileNext'?1:-1);
         return;
@@ -832,6 +911,7 @@
       if(scrollKey==='dailyCheckRaSoat'){checkCurrentFile('ra_soat');return;}
       if(scrollKey==='dailyCheckDay'){checkCurrentFile('day');return;}
       if(scrollKey==='pdfMagnifier'){pdf?.toggleMagnifier();return;}
+      if(scrollKey==='pdfInvert'){pdf?.toggleInvertScan();return;}
       if(scrollKey==='pdfRotate'){pdf?.rotate();return;}
       if(scrollKey==='pdfZoomIn'){pdf?.zoomBy(1.15);return;}
       if(scrollKey==='pdfZoomOut'){pdf?.zoomBy(1/1.15);return;}
@@ -844,6 +924,7 @@
       if(scrollKey==='focusExcel'){focusPane('excel');return;}
       if(scrollKey==='focusPdf'){focusPane('pdf');return;}
       if(scrollKey==='focusToggle'){toggleActivePaneFocus();return;}
+      if(scrollKey==='toggleDarkMode'){toggleDarkMode();return;}
       const which=scrollKey.startsWith('pdf')?'pdf':'excel';
       const page={pdfPrev:pageInfo.page-1,pdfNext:pageInfo.page+1,pdfFirst:1,pdfLast:pageInfo.total}[scrollKey];
       if(page!==undefined)pdf?.goPage(page);
@@ -877,9 +958,11 @@
       syncPdfWithSheet=localStorage.getItem('doi-chieu.pdfSync.v1')==='1';
       gsheetRealtime=localStorage.getItem('doi-chieu.gsheetRealtime.v1')!=='0';
       try{dailyReport=normalizeDailyReport(JSON.parse(localStorage.getItem(DAILY_REPORT_STORAGE_KEY)||'null'));}catch{dailyReport={};}
+      try{pdfPinsMap=loadAllPdfPins(localStorage);}catch{pdfPinsMap={};}
       try{gridNav=normalizeGridNav(JSON.parse(localStorage.getItem('doi-chieu.gridNav.v1')||'null'));}catch{gridNav={...defaultGridNav};}
       try{const savedColor=localStorage.getItem('doi-chieu.quickTabColor.v1');if(savedColor)quickTabColor=savedColor;}catch{}
       try{const savedCellColor=localStorage.getItem('doi-chieu.quickCellColor.v1');if(savedCellColor)quickCellColor=savedCellColor;}catch{}
+      try{setTheme(localStorage.getItem('doi-chieu.theme.v1')==='dark');}catch{}
       overlaySettings=normalizeOverlay(s.overlaySettings);
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
@@ -1005,6 +1088,7 @@
         <button disabled={!excelFile||busy} on:click={()=>menuAction(()=>findExcel(true))}>Thay thế <kbd>{mod}+H</kbd></button>
         <button disabled={!excelFile||!pdfFile||busy} on:click={addMark}>Ghim ô và trang hiện tại</button>
         <button disabled={!marks.length} on:click={()=>{markError='';show(marksDialog)}}>Mốc đối chiếu ({marks.length})</button>
+        <button disabled={!pdfFile||busy} on:click={openPdfPinDialog}>Ghim trang PDF bị trùng… <kbd>{readable(keymap.overlayPinPage)}</kbd></button>
         <button disabled={busy||!!state.editing} on:click={showPositionPresets}>Vị trí chữ nổi đã lưu</button>
         <button on:click={toggleTools}>{editTools?'Ẩn':'Hiện'} thanh sửa Excel</button>
         {#if paneMode==='both'}
@@ -1021,6 +1105,20 @@
     <button class="report-btn" class:has-items={todayReportCount>0} on:click={openDailyReport} disabled={busy} title={'Báo cáo các file đã check theo ngày ('+readable(keymap.dailyReportOpen)+')'}>
       Báo cáo{todayReportCount?` (${todayReportCount})`:''}
     </button>
+    <button class="icon-tool" class:view-active={darkMode} on:click={toggleDarkMode}
+      title={(darkMode?'Tắt Dark mode (chuyển sáng)':'Bật giao diện tối (Dark mode)')+(keymap.toggleDarkMode?' ('+readable(keymap.toggleDarkMode)+')':'')}
+      aria-label={darkMode?'Chuyển giao diện sáng':'Bật giao diện tối'}
+      aria-pressed={darkMode}>
+      {#if darkMode}
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/>
+        </svg>
+      {:else}
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8 5.5 5.5 0 1 0 13.2 9.8Z"/>
+        </svg>
+      {/if}
+    </button>
     <div class="settings-menu-wrap">
       <button class="icon-tool" class:view-active={settingsMenu} title="Cài đặt" aria-label="Cài đặt" aria-haspopup="menu" aria-expanded={settingsMenu} on:click={toggleSettingsMenu}>
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1031,6 +1129,7 @@
       {#if settingsMenu}
         <div class="menulist settings-menulist" class:align-right={settingsMenuRight} role="group" aria-label="Cài đặt">
           <button on:click={showKeys}><span>Phím tắt</span></button>
+          <button aria-pressed={darkMode} on:click={()=>{settingsMenu=false;toggleDarkMode();}}><span>Giao diện tối (Dark mode)</span><span>{darkMode?'✓':''}</span></button>
           <hr/>
           <div class="setting-section">Tốc độ cuộn (px)</div>
           {#each ['excel','pdf'] as kind}
@@ -1073,7 +1172,7 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} focused={paneMode==='pdf'} onfocuspane={()=>focusPane('pdf')} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} {overlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet} onmarkchange={info=>handleTabMarkChange('day',info)}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} onopenpin={openPdfPinDialog} pdfPins={activePdfPins} {currentPinSegment} pageKeys={keymap} paneActive={pdfVisible} focused={paneMode==='pdf'} onfocuspane={()=>focusPane('pdf')} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} overlaySettings={effectiveOverlaySettings} {overlay} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>overlayDraft=v} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {syncPdfWithSheet} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} onsynctoggle={toggleSyncPdfWithSheet} onmarkchange={info=>handleTabMarkChange('day',info)}/></div>
   </div>
   <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
     <b>R5.5 · Desktop</b></footer>
@@ -1161,7 +1260,7 @@
   <p>Ứng dụng nhớ tệp Excel và PDF được mở thành công gần nhất, tự mở lại khi khởi động. Nếu tệp đã chuyển hoặc xóa, chọn lại tệp bằng nút Mở/Đổi.</p>
   <dl><dt>{mod}+O / {mod}+Alt+O / {mod}+Shift+O</dt><dd>Mở Excel / mở Google Sheets / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu trực tiếp (file gốc hoặc Google Sheets) / lưu bản sao .xlsx</dd><dt>F11 / Shift+F11</dt><dd>Bật/tắt toàn màn hình (Esc để thoát) / ẩn hoặc hiện thanh công cụ</dd></dl>
   <p>Google Sheets: bấm “Google Sheets” trên thanh công cụ để kết nối qua tệp khóa Service Account (.json), dán liên kết Google Sheets (hỗ trợ mở thẳng tab theo #gid=...), xem/sửa kèm Chữ nổi trên PDF, lưu trực tiếp bằng Ctrl+S hoặc đẩy sheet từ Excel đang mở lên Google Sheets.</p>
-  <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Cuộn PDF để đổi nội dung chữ; nhấp đúp chữ để sửa ô tương ứng.</p>
+  <p>Chữ nổi: mở cả hai tệp, chọn sheet đúng, chọn cột và hàng bắt đầu. Cuộn PDF để đổi nội dung chữ (khi bật “Trỏ hàng”, bảng tính bên trái tự trỏ và cuộn tới hàng đang kiểm tra); nhấp đúp chữ để sửa ô tương ứng. Bấm “📌 Ghim trang” ({readable(keymap.overlayPinPage)}) để ghim trang bị scan trùng tờ và tự nhảy Từ hàng khi xem trước/sau trang mốc.</p>
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn “Vị trí đã lưu” trên thanh chữ nổi hoặc trong Tùy chọn. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Thanh sheet hiển thị các tab, có thể cuộn ngang; nhấp để chuyển sheet, nhấp phải để mở thao tác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc trong Tùy chọn) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
@@ -1183,6 +1282,18 @@
 
 
 <OverlayPresets bind:this={positionPresets} onapply={changeOverlay} onmessage={tell}/>
+<PdfPinDialog
+  bind:this={pdfPinDialog}
+  pdfName={pdfFile?.name||''}
+  currentPage={pageInfo.page||1}
+  totalPages={pageInfo.total||0}
+  currentFirstRow={effectiveOverlaySettings.firstRow}
+  pins={activePdfPins}
+  onsavepin={handleSavePdfPin}
+  ondeletepin={handleDeletePdfPin}
+  onclearpins={handleClearPdfPins}
+  onjump={p=>pdf?.goPage?.(p)}
+/>
 <DailyReportDialog
   bind:this={dailyReportDialog}
   report={dailyReport}

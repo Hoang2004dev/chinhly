@@ -19,7 +19,8 @@
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{};
-  export let onpresets=()=>{};
+  export let onpresets=()=>{}, onopenpin=()=>{};
+  export let pdfPins=[], currentPinSegment=null;
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='', syncPdfWithSheet=false;
@@ -27,6 +28,13 @@
   let fileTabs;
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
+  let invertScan=false;
+  try{invertScan=typeof localStorage!=='undefined'&&localStorage.getItem('doi-chieu.pdfInvert.v1')==='1';}catch{}
+  export function toggleInvertScan(){
+    invertScan=!invertScan;
+    try{localStorage.setItem('doi-chieu.pdfInvert.v1',invertScan?'1':'0');}catch{}
+    onmessage(invertScan?'Đã bật chế độ âm bản PDF (chữ mờ rõ hơn).':'Đã tắt chế độ âm bản PDF.');
+  }
   const zoomPresets=[25,50,75,100,125,150,200,300];
   function toggleSettings(e){
     if(settingsOpen){settingsOpen=false;return;}
@@ -53,7 +61,7 @@
   let host, stage, lensCanvas, viewWidth=600, viewHeight=600, top=0;
   let magnifierOn=false, lensVisible=false, lensX=0, lensY=0, lensFrame=0, lensTask=null, lensVersion=0;
   let lensPending=Promise.resolve();
-  const lensSize=180, lensZoom=2.5;
+  const lensWidth=360, lensHeight=180, lensZoom=2.5;
   function hideLens(){lensVisible=false;lensVersion++;cancelAnimationFrame(lensFrame);lensFrame=0;lensTask?.cancel();lensTask=null;}
   export function toggleMagnifier(){
     if(!pdf||overlayBusy||editTarget)return;
@@ -83,8 +91,8 @@
       const angle=(page.rotate+point.angle)%360, base=page.getViewport({scale:1,rotation:angle});
       const dpr=Math.min(window.devicePixelRatio||1,2);
       const viewport=page.getViewport({scale:point.width/base.width*lensZoom*dpr,rotation:angle});
-      lensCanvas.width=Math.round(lensSize*dpr);lensCanvas.height=Math.round(lensSize*dpr);
-      const transform=[1,0,0,1,(lensSize/2-point.x*lensZoom)*dpr,(lensSize/2-point.y*lensZoom)*dpr];
+      lensCanvas.width=Math.round(lensWidth*dpr);lensCanvas.height=Math.round(lensHeight*dpr);
+      const transform=[1,0,0,1,(lensWidth/2-point.x*lensZoom)*dpr,(lensHeight/2-point.y*lensZoom)*dpr];
       const task=page.render({canvas:lensCanvas,viewport,transform});lensTask=task;
       lensPending=task.promise.catch(()=>{});
       await task.promise;
@@ -299,6 +307,7 @@
     {/if}
     <div class="pdf-tools">
       <button type="button" class="magnifier-toggle" aria-pressed={magnifierOn} disabled={!pdf||overlayBusy} title={'Bật/tắt kính lúp PDF'+(pageKeys.pdfMagnifier?' ('+pageKeys.pdfMagnifier.replace('Mod','Ctrl')+')':'')} on:click={toggleMagnifier}>🔍 Kính lúp</button>
+      <button type="button" class="invert-toggle" aria-pressed={invertScan} disabled={!pdf||overlayBusy} title={'Đảo màu âm bản trang PDF để nhìn nét chữ mờ rõ hơn'+(pageKeys.pdfInvert?' ('+pageKeys.pdfInvert.replace('Mod','Ctrl')+')':'')} on:click={toggleInvertScan}>◐ Âm bản</button>
       <button class="rotate-btn" disabled={!pdf||overlayBusy} title={'Xoay PDF theo chiều kim đồng hồ 90°'+(pageKeys.pdfRotate?' ('+pageKeys.pdfRotate.replace('Mod','Ctrl')+')':'')} aria-label="Xoay PDF theo chiều kim đồng hồ 90°" on:click={rotate}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M13 8a5 5 0 1 1-1.35-3.42"/>
@@ -345,6 +354,19 @@
         onchange={onoverlaychange}
       />
       <label title={'Hàng Excel tương ứng với trang 1 PDF (Giảm 1: '+(pageKeys.overlayRowDec||defaultKeys.overlayRowDec).replace('Mod','Ctrl')+' · Tăng 1: '+(pageKeys.overlayRowInc||defaultKeys.overlayRowInc).replace('Mod','Ctrl')+')'}><span>Từ hàng</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
+      <button
+        type="button"
+        class="pin-page-btn"
+        class:has-pins={pdfPins.length>0}
+        class:at-pin={!!currentPinSegment?.exactPin}
+        disabled={!pdf||overlayBusy}
+        aria-haspopup="dialog"
+        title={currentPinSegment?.exactPin
+          ? `Trang ${currentPage} đã ghim trùng: trước → Từ hàng ${currentPinSegment.exactPin.beforeFirstRow}, ${currentPinSegment.exactPin.mode==='after'?'sau':'từ'} trang này → Từ hàng ${currentPinSegment.exactPin.afterFirstRow} (${(pageKeys.overlayPinPage||defaultKeys.overlayPinPage).replace('Mod','Ctrl')})`
+          : `Ghim trang PDF bị scan/đẩy trùng để tự nhảy Từ hàng khi xem qua (${(pageKeys.overlayPinPage||defaultKeys.overlayPinPage).replace('Mod','Ctrl')})`}
+        on:click={onopenpin}
+      >📌 {currentPinSegment?.exactPin?`Ghim tr.${currentPage}`:pdfPins.length?`Ghim (${pdfPins.length})`:'Ghim trang'}</button>
+      <button type="button" class="follow-row-toggle" aria-pressed={overlaySettings.followRow} title="Khi chuyển trang PDF có Chữ nổi, tự động trỏ & cuộn tới hàng tương ứng bên Excel / Google Sheets" on:click={()=>onoverlaychange({followRow:!overlaySettings.followRow})}>Trỏ hàng</button>
     </div>
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
       <div class="color-picker-wrap">
@@ -389,7 +411,7 @@
     {#if pdf}
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
-          <div class="paper" data-page={p.n} aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
+          <div class="paper" class:inverted={invertScan} data-page={p.n} aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
             use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation}}></div>
           {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
@@ -417,7 +439,7 @@
       <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} {ondraft} {onapply} {oncancel}/>
     </div>
   {/if}
-  <canvas bind:this={lensCanvas} class="magnifier-lens" class:visible={lensVisible&&magnifierOn} style:left={lensX+'px'} style:top={lensY+'px'} aria-hidden="true"></canvas>
+  <canvas bind:this={lensCanvas} class="magnifier-lens" class:inverted={invertScan} class:visible={lensVisible&&magnifierOn} style:left={lensX+'px'} style:top={lensY+'px'} aria-hidden="true"></canvas>
   {#if loading||issue}<aside role="status">{issue||'Đang mở PDF…'}</aside>{/if}
   </div>
   <footer class="pdf-foot" aria-label="Phân trang và danh sách PDF" inert={!!editTarget||overlayBusy}>
@@ -454,7 +476,9 @@ strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
 .magnifier-toggle[aria-pressed="true"]{background:#dcefe4;border-color:#75a78b;color:#18583a}
-.magnifier-lens{position:absolute;z-index:5;display:none;pointer-events:none;width:180px;height:180px;transform:translate(-50%,-50%);border:2px solid #345d76;border-radius:50%;background:white;box-shadow:0 3px 12px #10293e66;box-sizing:border-box}
+.invert-toggle[aria-pressed="true"]{background:#1e293b;border-color:#475569;color:#f8fafc}
+.paper.inverted,.magnifier-lens.inverted{filter:invert(0.92) hue-rotate(180deg) contrast(1.18)}
+.magnifier-lens{position:absolute;z-index:5;display:none;pointer-events:none;width:360px;height:180px;transform:translate(-50%,-50%);border:2px solid #345d76;border-radius:8px;background:white;box-shadow:0 3px 12px #10293e66;box-sizing:border-box}
 .magnifier-lens.visible{display:block}
 .pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
 .pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
@@ -478,7 +502,9 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}
 .overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:#248a5b}
-.overlay-toggle-btn[aria-pressed="true"],.background-toggle[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
+.overlay-toggle-btn[aria-pressed="true"],.follow-row-toggle[aria-pressed="true"],.background-toggle[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
+.pin-page-btn.has-pins{background:#e9f2fb;border-color:#93bce0;color:#1b5583;font-weight:600}
+.pin-page-btn.at-pin{background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:700}
 .color-picker-wrap{position:relative;display:inline-flex;align-items:center}
 .overlay-bar .color-tool{width:27px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 .reset-pos-btn{display:inline-flex;align-items:center;gap:4px}

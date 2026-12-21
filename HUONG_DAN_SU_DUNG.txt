@@ -26,6 +26,8 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Chuyển sheet không tự đổi PDF đang mở.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
+   Bật “Trỏ hàng” (mặc định bật) để khi lật/cuộn trang PDF có Chữ nổi, con trỏ bảng tính bên trái tự trỏ và cuộn tới đúng hàng đang kiểm tra (hỗ trợ cả Excel và Google Sheets).
+   Bấm “📌 Ghim trang” (hoặc Alt+P) để ghim trang PDF bị scan/đẩy trùng tờ: cài đặt Từ hàng trước trang đó và từ/sau trang đó để khi xem qua trang mốc, Từ hàng tự động nhảy.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền.
    Kéo trực tiếp khung chữ nổi (từng ô hoặc cả hàng); tọa độ tự lưu theo cột, kéo được tới sát mọi góc trang.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.

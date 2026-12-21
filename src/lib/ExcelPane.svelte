@@ -1,6 +1,6 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
-  import { assertOverlayEdit } from './text-overlay.js';
+  import { assertOverlayEdit, overlayFollowColumn } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import { countSheetComments } from './comment-counts.js';
   import { COMMENT_PINS_KEY, readCommentPins, toggleCommentPin, pinnedCommentsByCell } from './comment-pins.js';
@@ -10,6 +10,8 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CellAnnotationUI from './excel/CellAnnotationUI.svelte';
+  import CatalogAuditDialog from './excel/CatalogAuditDialog.svelte';
+  import { auditDocumentKey } from './catalog-audit-ignore.js';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
   import { defaultGridNav, gridNavDirection } from './keys.js';
@@ -28,6 +30,19 @@
   export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {}, onmarkchange = () => {}, onsheetmark = () => {};
   export let providerFactory = createLocalSheetProvider;
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
+  let auditOpen=false;
+  async function openAudit(){
+    if(!book||frozen)return;
+    await syncDraft();
+    await tail;
+    auditOpen=true;
+  }
+  async function jumpToAuditIssue(target){
+    auditOpen=false;
+    await tick();
+    try{await goToLocation({sheetId:target.sheetId,cell:target.address});}
+    catch(error){brief(error);}
+  }
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let cell={r:1,c:1}, anchor=cell, extras=[], region=box(cell,cell), selected={}, draft='', editMode='';
   let selectionMode='cells';
@@ -360,6 +375,21 @@
       select(canonical(p.r,p.c));await tick();reveal(cell);focusGrid();
     });
   }
+  let followSerial=0;
+  export async function followOverlayRow(target){
+    const token=++followSerial;
+    await tail;
+    if(token!==followSerial||!target||!model||frozen||working||editMode||drag)return false;
+    if(target.sheetId&&target.sheetId!==sheetId)return false;
+    const r=clamp(target.row,1,nr);
+    const c=overlayFollowColumn(target.cols,cell.c,nc);
+    const p=canonical(r,c);
+    select(p);
+    await tick();
+    if(token!==followSerial||!model||sheetId!==(target.sheetId||sheetId))return false;
+    reveal(cell);
+    return true;
+  }
   export function focusGrid(){port?.focus({preventScroll:true});}
   export function openComments(){if(model&&!frozen)fire(openCommentsPanel());}
   export function openNote(){if(model&&!frozen)fire(openNoteEditor());}
@@ -554,6 +584,7 @@
     revealColumn(p.c);
     const t=ys[p.r-1],b=ys[p.r];
     if(t<port.scrollTop)port.scrollTop=t;else if(b>port.scrollTop+height-TOP)port.scrollTop=Math.max(t-height+TOP+1,b-height+TOP);
+    sx=port.scrollLeft;sy=port.scrollTop;
   }
   function move(dr,dc,extend=false){
     const m=intersectMerges(mergeTable,cell.r,cell.r,cell.c,cell.c)[0];
@@ -1165,6 +1196,7 @@
 <section class="excel-pane" aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
     <strong title={fileName}>{fileName||'EXCEL'}</strong>
+    <button type="button" disabled={!model||frozen} on:click={()=>fire(openAudit())}>Rà soát mục lục</button>
     {#if isGoogleBook}
       <div class="live-wrap">
         <button
@@ -1347,6 +1379,14 @@
   </div>
 </section>
 
+{#if auditOpen}
+  <CatalogAuditDialog open={auditOpen}
+    documentKey={auditDocumentKey({spreadsheetId:info.spreadsheetId,fileName})}
+    sheets={info.sheets} activeSheetId={sheetId} activeSheetName={model?.name||''}
+    editDisabled={true} isLiveSync={isGoogleBook}
+    onreadsheet={readSheetData} onjump={jumpToAuditIssue} onclose={()=>auditOpen=false}/>
+{/if}
+
 <AxisContextMenu
   {axisMenu}
   {region}
@@ -1473,7 +1513,7 @@
   .pinned-comments strong{display:block;font-size:11px;color:#805800}
   .pinned-comment{white-space:pre-wrap;overflow-wrap:anywhere}.pinned-comment+.pinned-comment{margin-top:4px;border-top:1px solid #ead8a4;padding-top:4px}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
-  .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea10}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
+  .data.selected-row{box-shadow:inset 0 0 0 100vmax #579cea18}.data.extra{box-shadow:inset 0 0 0 100vmax #2173461c}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
   .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}

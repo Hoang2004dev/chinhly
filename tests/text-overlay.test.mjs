@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayCells,assertOverlayEdit,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
+import {readFileSync} from 'node:fs';
+import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayRowTarget,overlayFollowColumn,overlayCells,assertOverlayEdit,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
 import {layoutPages,pageAt} from '../src/lib/pdf-view.js';
 function fixture(){const model={name:'188-713',maxRow:7,maxCol:8,cells:{H5:{text:'1,Giấy khai sinh,4',raw:'1,Giấy khai sinh,4'},H7:{text:'1,5,TLKS',raw:'1,5,TLKS'},D5:{text:'Trích yếu',raw:'Trích yếu'}},merges:[]};return {model,workbook:{},sheetId:'s1',editable:true};}
 const at=(s,page,settings=defaultOverlay,total=3)=>overlayTarget(s,{page,total},settings);
@@ -51,4 +52,32 @@ test('multi-select columns render and filter only selected columns such as BCDF'
   assert.equal(at(s,1,prefs).address,'B5, C5, D5, F5');
   assert.equal(at(s,1,{column:-2,columns:[]}).ready,false);
   assert.equal(at(s,1,{column:-2,columns:[4]}).editable,true);
+});
+
+test('followRow defaults on and resolves target row/columns for Excel and Google Sheets sync',()=>{
+  const s=fixture();
+  assert.equal(defaultOverlay.followRow,true);
+  assert.equal(normalizeOverlay({followRow:false}).followRow,false);
+  assert.equal(normalizeOverlay({}).followRow,true);
+
+  assert.deepEqual(overlayRowTarget(s,{page:2,total:3},defaultOverlay),{sheetId:'s1',row:6,col:8,cols:[8]});
+  assert.deepEqual(overlayRowTarget(s,{page:1,total:3},{column:-1}),{sheetId:'s1',row:5,col:-1,cols:[1,2,3,4,5,6,7,8]});
+  assert.deepEqual(overlayRowTarget(s,{page:3,total:3},{column:-2,columns:[6,2,99]}),{sheetId:'s1',row:7,col:-2,cols:[2,6]});
+  assert.equal(overlayRowTarget(s,{page:4,total:4},defaultOverlay),null);
+  assert.equal(overlayRowTarget(s,{page:1,total:3},{firstRow:0}),null);
+
+  assert.equal(overlayFollowColumn([8],2,8),8);
+  assert.equal(overlayFollowColumn([2,4,6],4,8),4);
+  assert.equal(overlayFollowColumn([2,4,6],1,8),2);
+  assert.equal(overlayFollowColumn([],3,8),3);
+
+  const read=f=>readFileSync(new URL('../src/'+f,import.meta.url),'utf8');
+  const app=read('App.svelte'), excel=read('lib/ExcelPane.svelte'), pdf=read('lib/PdfPane.svelte');
+  assert.match(app,/overlayRowTarget/);
+  assert.match(app,/excel\.followOverlayRow\(followTarget\)/);
+  assert.match(excel,/export async function followOverlayRow\(target\)/);
+  const fnMatch=excel.match(/export async function followOverlayRow\(target\)[\s\S]*?\n  \}/);
+  assert.ok(fnMatch);
+  assert.doesNotMatch(fnMatch[0],/focusGrid/);
+  assert.match(pdf,/class="follow-row-toggle"/);
 });

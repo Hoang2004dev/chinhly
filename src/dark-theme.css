@@ -1,0 +1,534 @@
+:root[data-theme="dark"] {
+  color: #e2e8f0;
+  background: #0f141b;
+  color-scheme: dark;
+  scrollbar-color: #3a4b61 transparent;
+}
+
+:root[data-theme="dark"] body ::-webkit-scrollbar-thumb {
+  background: #3a4b61;
+  border-radius: 4px;
+}
+
+:root[data-theme="dark"] body ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root[data-theme="dark"] body button:not(.value),
+:root[data-theme="dark"] body select,
+:root[data-theme="dark"] body input:not([type="color"]),
+:root[data-theme="dark"] body textarea {
+  background: #1e2733;
+  border-color: #324256;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body button:not(.value):hover:enabled {
+  background: #273445;
+  border-color: #4b627d;
+}
+
+:root[data-theme="dark"] body button:not(.value):active:enabled {
+  background: #2f3f54;
+}
+
+:root[data-theme="dark"] body button.primary,
+:root[data-theme="dark"] body .find-actions .find-primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] body button.primary:hover:enabled,
+:root[data-theme="dark"] body .find-actions .find-primary:hover:enabled {
+  background: #1d4ed8;
+}
+
+:root[data-theme="dark"] body .global,
+:root[data-theme="dark"] body footer {
+  background: #161d26;
+  border-color: #2a3748;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .global .open {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .global i,
+:root[data-theme="dark"] body .foot-sep {
+  border-color: #314054;
+  background: #314054;
+}
+
+:root[data-theme="dark"] body .global label,
+:root[data-theme="dark"] body footer {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body footer b {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] body .splitter {
+  background: #263242;
+}
+
+:root[data-theme="dark"] body .splitter:hover,
+:root[data-theme="dark"] body .splitter:focus-visible {
+  background: #3b82f6;
+}
+
+:root[data-theme="dark"] body .fullscreen-float {
+  background: rgba(22, 29, 38, 0.92);
+  border-color: #324256;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+/* Menus, Popovers, Context Menus & Dialogs */
+:root[data-theme="dark"] body .menulist,
+:root[data-theme="dark"] body dialog,
+:root[data-theme="dark"] body .overlay-settings,
+:root[data-theme="dark"] body .excel-tab-menu,
+:root[data-theme="dark"] body .pdf-tab-menu,
+:root[data-theme="dark"] body .note-preview,
+:root[data-theme="dark"] body .row-menu,
+:root[data-theme="dark"] body .color-menu,
+:root[data-theme="dark"] body .wrap-menu,
+:root[data-theme="dark"] body .col-menu,
+:root[data-theme="dark"] body .zoom-menu,
+:root[data-theme="dark"] body .note-card,
+:root[data-theme="dark"] body .comment-card {
+  background: #18202b;
+  border-color: #324256;
+  color: #e2e8f0;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+}
+
+:root[data-theme="dark"] body dialog::backdrop,
+:root[data-theme="dark"] body .ann-backdrop {
+  background: rgba(5, 8, 13, 0.65);
+}
+
+:root[data-theme="dark"] body hr,
+:root[data-theme="dark"] body .row-menu hr,
+:root[data-theme="dark"] body .col-menu hr,
+:root[data-theme="dark"] body .excel-tab-menu hr,
+:root[data-theme="dark"] body .pdf-tab-menu hr {
+  border-top-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body kbd,
+:root[data-theme="dark"] body .row-menu kbd {
+  background: #222d3b;
+  border-color: #38495e;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .row-menu button,
+:root[data-theme="dark"] body .menu-items > button,
+:root[data-theme="dark"] body .excel-tab-menu button,
+:root[data-theme="dark"] body .pdf-tab-menu button,
+:root[data-theme="dark"] body .wrap-menu button,
+:root[data-theme="dark"] body .col-menu button.col-opt,
+:root[data-theme="dark"] body .zoom-menu button {
+  background: transparent;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .row-menu button:hover:not(:disabled),
+:root[data-theme="dark"] body .menu-items > button:hover:not(:disabled),
+:root[data-theme="dark"] body .excel-tab-menu button:hover,
+:root[data-theme="dark"] body .pdf-tab-menu button:hover,
+:root[data-theme="dark"] body .wrap-menu button:hover,
+:root[data-theme="dark"] body .col-menu button.col-opt:hover,
+:root[data-theme="dark"] body .col-menu label.col-check:hover,
+:root[data-theme="dark"] body .zoom-menu button:hover:enabled {
+  background: #253345;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] body .wrap-menu button[aria-checked="true"],
+:root[data-theme="dark"] body .col-menu button.col-opt[aria-pressed="true"],
+:root[data-theme="dark"] body .col-menu label.col-check.active,
+:root[data-theme="dark"] body .zoom-menu button[aria-selected="true"] {
+  background: #1b3a5c;
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] body .row-menu-head,
+:root[data-theme="dark"] body .tab-menu-head,
+:root[data-theme="dark"] body .color-heading {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .row-menu button.danger:not(:disabled),
+:root[data-theme="dark"] body .excel-tab-menu button.danger,
+:root[data-theme="dark"] body .pdf-tab-menu button.danger {
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] body .row-menu button.danger:hover:not(:disabled) {
+  background: #451a1d;
+}
+
+:root[data-theme="dark"] body .view-active,
+:root[data-theme="dark"] body .report-btn.has-items,
+:root[data-theme="dark"] body .focus-pane-btn.active {
+  background: #1e3a5f;
+  border-color: #3b82f6;
+  color: #bfdbfe;
+}
+
+:root[data-theme="dark"] body .gsheets-btn {
+  color: #6ee7b7;
+  border-color: #2b5b49;
+}
+
+:root[data-theme="dark"] body .gsheets-active {
+  background: #143d2d;
+  border-color: #2f7d5d;
+  color: #a7f3d0;
+}
+
+:root[data-theme="dark"] body .restore-notice {
+  background: #3b2d14;
+  border-color: #785921;
+  color: #fde68a;
+}
+
+/* Excel & PDF Pane Chrome */
+:root[data-theme="dark"] body .excel-pane,
+:root[data-theme="dark"] body .pdf-pane {
+  background: #121820;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .excel-pane .pane-head,
+:root[data-theme="dark"] body .excel-pane .formula,
+:root[data-theme="dark"] body .excel-pane .formatbar,
+:root[data-theme="dark"] body .excel-pane .tabline,
+:root[data-theme="dark"] body .excel-pane .file-tabline,
+:root[data-theme="dark"] body .pdf-pane header,
+:root[data-theme="dark"] body .pdf-pane .overlay-bar,
+:root[data-theme="dark"] body .pdf-pane .pdf-foot,
+:root[data-theme="dark"] body .sheet-switch {
+  background: #161d26;
+  border-color: #2a3748;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .excel-pane .formatbar .group > button[aria-pressed="true"],
+:root[data-theme="dark"] body .excel-pane .formatbar .aligns button[aria-pressed="true"],
+:root[data-theme="dark"] body .excel-pane .formatbar .icon-group > button[aria-pressed="true"],
+:root[data-theme="dark"] body .excel-pane .formatbar .wrap-trigger.pressed {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .excel-pane .pane-head strong,
+:root[data-theme="dark"] body .pdf-pane header strong {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .excel-pane .formula output {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] body .pdf-pane .bar-group {
+  background: #1b232e;
+  border-color: #2d3b4d;
+}
+
+:root[data-theme="dark"] body .pdf-pane .bar-group label,
+:root[data-theme="dark"] body .pdf-pane .pdf-pager span,
+:root[data-theme="dark"] body .setting-section,
+:root[data-theme="dark"] body .pref-lead,
+:root[data-theme="dark"] body .preference-hint,
+:root[data-theme="dark"] body .quick-color-row,
+:root[data-theme="dark"] body .hint,
+:root[data-theme="dark"] body .find-heading p,
+:root[data-theme="dark"] body .find-status {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .excel-pane .body,
+:root[data-theme="dark"] body .pdf-pane .pdf-stage {
+  background: #0d1218;
+}
+
+:root[data-theme="dark"] body .pdf-pane .pdf-stage.overlay-active {
+  background: #121820;
+}
+
+/* Keep spreadsheet paper & PDF scan pages crisp and legible */
+:root[data-theme="dark"] body .excel-pane .space {
+  background: #edf1f5;
+  color: #1e293b;
+}
+
+:root[data-theme="dark"] body .excel-pane .rowhead,
+:root[data-theme="dark"] body .excel-pane .colhead,
+:root[data-theme="dark"] body .excel-pane .corner {
+  background: #1b2430;
+  border-color: #2f3e52;
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .excel-pane .rowhead.hilite,
+:root[data-theme="dark"] body .excel-pane .colhead.hilite {
+  background: #1d4435;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] body .pdf-pane .paper {
+  filter: brightness(0.93) contrast(1.03);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="dark"] body .pdf-pane .overlay-status.inline-stat {
+  background: #153127;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] body .pdf-pane .overlay-status.inline-stat.warn {
+  background: #3b2a12;
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] body .live-pill.live-on,
+:root[data-theme="dark"] body .overlay-toggle-btn[aria-pressed="true"],
+:root[data-theme="dark"] body .follow-row-toggle[aria-pressed="true"],
+:root[data-theme="dark"] body .background-toggle[aria-pressed="true"],
+:root[data-theme="dark"] body .magnifier-toggle[aria-pressed="true"],
+:root[data-theme="dark"] body .mark-btn.mark-on {
+  background: #153b2b;
+  border-color: #2e7d5b;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] body .sync-btn.sync-on,
+:root[data-theme="dark"] body .pin-page-btn.has-pins {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .pin-page-btn.at-pin,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-item.active {
+  background: #3c2b10;
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-head h2 {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-sub,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-help,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-field span,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-note-field span,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-preview,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-item-note,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-empty {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-form,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-item {
+  background: #121820;
+  border-color: #2c3a4c;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .pdf-pin-dialog .preview-pill,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-badge {
+  background: #1b3a5c;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .pdf-pin-dialog .preview-pill.is-pinned {
+  background: #3c2b10;
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] body .counter-btn {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .invert-toggle[aria-pressed="true"] {
+  background: #312e81;
+  border-color: #6366f1;
+  color: #e0e7ff;
+}
+
+:root[data-theme="dark"] body .pdf-pane .paper.inverted,
+:root[data-theme="dark"] body .pdf-pane .magnifier-lens.inverted {
+  filter: invert(0.92) hue-rotate(180deg) contrast(1.18);
+}
+
+/* Sheet Tabs & Folder File Tabs */
+:root[data-theme="dark"] body .tab-item .tab-label,
+:root[data-theme="dark"] body .excel-tab,
+:root[data-theme="dark"] body .pdf-tab {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .tab-item:not(.current):hover .tab-label,
+:root[data-theme="dark"] body .excel-tab:not(.current):hover:enabled,
+:root[data-theme="dark"] body .pdf-tab:not(.current):hover:enabled {
+  background: #232e3d;
+}
+
+:root[data-theme="dark"] body .tab-item.current .tab-label,
+:root[data-theme="dark"] body .excel-tab.current,
+:root[data-theme="dark"] body .pdf-tab.current {
+  background: #1b324d;
+  color: #93c5fd;
+  border-bottom-color: #3b82f6;
+}
+
+:root[data-theme="dark"] body .excel-tab.mark-done,
+:root[data-theme="dark"] body .pdf-tab.mark-done {
+  background: #143627;
+  color: #86efac;
+  border-bottom-color: #22c55e;
+}
+
+:root[data-theme="dark"] body .excel-tab.mark-warn,
+:root[data-theme="dark"] body .pdf-tab.mark-warn {
+  background: #3c2b10;
+  color: #fcd34d;
+  border-bottom-color: #f59e0b;
+}
+
+:root[data-theme="dark"] body .excel-tab.mark-error,
+:root[data-theme="dark"] body .pdf-tab.mark-error {
+  background: #3f171a;
+  color: #fca5a5;
+  border-bottom-color: #ef4444;
+}
+
+:root[data-theme="dark"] body .excel-tab.mark-info,
+:root[data-theme="dark"] body .pdf-tab.mark-info {
+  background: #172b4d;
+  color: #93c5fd;
+  border-bottom-color: #3b82f6;
+}
+
+/* Finder Modals, Google Sheets Dialog, Cell Annotations, Excel Dialogs */
+:root[data-theme="dark"] body .finder-head h3,
+:root[data-theme="dark"] body .dlg-head h2,
+:root[data-theme="dark"] body .find-heading h3,
+:root[data-theme="dark"] body .daily-report-dialog .dr-head h2,
+:root[data-theme="dark"] body .daily-report-dialog .dr-log-path code {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .finder-head span,
+:root[data-theme="dark"] body .finder-meta,
+:root[data-theme="dark"] body .recent-meta small,
+:root[data-theme="dark"] body .sa-info small,
+:root[data-theme="dark"] body .source-note,
+:root[data-theme="dark"] body .empty-msg,
+:root[data-theme="dark"] body .time,
+:root[data-theme="dark"] body .daily-report-dialog .dr-sub,
+:root[data-theme="dark"] body .daily-report-dialog .dr-summary,
+:root[data-theme="dark"] body .daily-report-dialog .dr-code-col small,
+:root[data-theme="dark"] body .daily-report-dialog .dr-log-path {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .finder-list,
+:root[data-theme="dark"] body .sheetlist,
+:root[data-theme="dark"] body .recent-list,
+:root[data-theme="dark"] body .thread-list,
+:root[data-theme="dark"] body .daily-report-dialog .dr-quick-bar,
+:root[data-theme="dark"] body .daily-report-dialog .dr-log-bar,
+:root[data-theme="dark"] body .daily-report-dialog .dr-list,
+:root[data-theme="dark"] body .daily-report-dialog textarea {
+  background: #121820;
+  border-color: #2c3a4c;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .finder-item.picked,
+:root[data-theme="dark"] body .sheetlist button.picked,
+:root[data-theme="dark"] body .finder-filters button.active,
+:root[data-theme="dark"] body .mode-tabs button.active,
+:root[data-theme="dark"] body .scope-bar button.active {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .finder-row,
+:root[data-theme="dark"] body .sheetlist button {
+  background: transparent;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .sa-box,
+:root[data-theme="dark"] body .current-banner,
+:root[data-theme="dark"] body .thread,
+:root[data-theme="dark"] body .daily-report-dialog .dr-row {
+  background: #1a222d;
+  border-color: #2f3e52;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .sa-box.sa-missing {
+  background: #3b2a12;
+  border-color: #785921;
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] body .sa-email-row code,
+:root[data-theme="dark"] body .cell-pill {
+  background: #232f3e;
+  color: #93c5fd;
+  border-color: #35475e;
+}
+
+:root[data-theme="dark"] body .quoted {
+  background: #1e2937;
+  border-left-color: #3b82f6;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .daily-report-dialog .dr-row.has-issue {
+  background: #2c2414;
+  border-color: #b45309;
+}
+
+:root[data-theme="dark"] body .empty,
+:root[data-theme="dark"] body .empty-folder {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .empty b {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .page-key-note,
+:root[data-theme="dark"] body .preset-list,
+:root[data-theme="dark"] body .recent-item,
+:root[data-theme="dark"] body .find-dialog footer {
+  border-color: #2c3a4c;
+}
+
+
+:root[data-theme="dark"] body .inline-editor {
+  background: #18202b;
+  border-color: #324256;
+  color: #e2e8f0;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="dark"] body .inline-editor .error {
+  color: #fca5a5;
+}

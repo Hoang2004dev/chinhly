@@ -924,10 +924,19 @@ fn fetch_spreadsheet_meta(
     token: &str,
     client_email: &str,
 ) -> Res<ParsedMeta> {
+    fetch_spreadsheet_meta_with_base(spreadsheet_id, token, client_email, SHEETS_API_BASE)
+}
+
+fn fetch_spreadsheet_meta_with_base(
+    spreadsheet_id: &str,
+    token: &str,
+    client_email: &str,
+    sheets_api_base: &str,
+) -> Res<ParsedMeta> {
     let fields = encode_uri_component(
         "spreadsheetId,properties(title,spreadsheetTheme.themeColors),sheets(properties(sheetId,title,index,hidden,sheetType,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)))",
     );
-    let url = format!("{SHEETS_API_BASE}/{spreadsheet_id}?includeGridData=false&fields={fields}");
+    let url = format!("{sheets_api_base}/{spreadsheet_id}?includeGridData=false&fields={fields}");
     let data = api_get(&url, token, client_email)?;
     let theme_colors = parse_theme_colors(&data);
     let title = data
@@ -992,10 +1001,30 @@ pub fn open_spreadsheet(
     auth: &GoogleAuthState,
     registry: &GoogleRegistry,
 ) -> Res<GoogleWorkbookInfo> {
+    open_spreadsheet_with_base(
+        url_or_id,
+        explicit_gid,
+        remember_active,
+        recent,
+        auth,
+        registry,
+        SHEETS_API_BASE,
+    )
+}
+
+fn open_spreadsheet_with_base(
+    url_or_id: &str,
+    explicit_gid: Option<i64>,
+    remember_active: bool,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+) -> Res<GoogleWorkbookInfo> {
     let (spreadsheet_id, parsed_gid) = parse_spreadsheet_input(url_or_id)?;
     let requested_gid = explicit_gid.or(parsed_gid);
     let (token, email) = obtain_access_token(recent, auth)?;
-    let meta = fetch_spreadsheet_meta(&spreadsheet_id, &token, &email)?;
+    let meta = fetch_spreadsheet_meta_with_base(&spreadsheet_id, &token, &email, sheets_api_base)?;
 
     let active_gid = requested_gid
         .filter(|g| meta.sheets.iter().any(|s| s.visible && s.gid == *g))
@@ -1246,6 +1275,17 @@ pub fn read_sheet_grid(
     auth: &GoogleAuthState,
     registry: &GoogleRegistry,
 ) -> Res<GoogleSheetGrid> {
+    read_sheet_grid_with_base(session_id, gid, recent, auth, registry, SHEETS_API_BASE)
+}
+
+fn read_sheet_grid_with_base(
+    session_id: &str,
+    gid: i64,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+) -> Res<GoogleSheetGrid> {
     let session = {
         let guard = registry
             .0
@@ -1269,7 +1309,8 @@ pub fn read_sheet_grid(
     let title = match sheet_title {
         Some(t) => t,
         None => {
-            let refreshed = fetch_spreadsheet_meta(&session.spreadsheet_id, &token, &email)?;
+            let refreshed =
+                fetch_spreadsheet_meta_with_base(&session.spreadsheet_id, &token, &email, sheets_api_base)?;
             let mut guard = session
                 .sheets
                 .lock()
@@ -1298,7 +1339,7 @@ pub fn read_sheet_grid(
         "properties(spreadsheetTheme.themeColors),sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges,data(startRow,startColumn,rowData(values(formattedValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy))),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))",
     );
     let url = format!(
-        "{SHEETS_API_BASE}/{}?ranges={range_param}&includeGridData=true&fields={fields}",
+        "{sheets_api_base}/{}?ranges={range_param}&includeGridData=true&fields={fields}",
         session.spreadsheet_id
     );
     let resp = api_get(&url, &token, &email)?;
@@ -2700,24 +2741,297 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local service account and TEST_GOOGLE_SHEET_URL env var"]
-    fn live_open_and_read_sheet_via_https() {
-        let test_url = env::var("TEST_GOOGLE_SHEET_URL")
-            .expect("Set TEST_GOOGLE_SHEET_URL to run live Google Sheets integration test");
+    fn open_and_read_sheet_via_http() {
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        // Generate an ephemeral 1024-bit RSA key for RS256 Service Account JWT signing in-memory.
+        let mut rng = rsa::rand_core::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 1024).expect("generate test RSA key");
+        let pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("encode PKCS8 PEM")
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock HTTP");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let requests = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+        let reqs_srv = Arc::clone(&requests);
+        let expected_aud = format!("http://{addr}/oauth2/token");
+        let expected_aud_srv = expected_aud.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut sock) = stream else { break };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0].to_string();
+                let target = parts[1].to_string();
+                let mut content_len: usize = 0;
+                let mut auth_header: Option<String> = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, val)) = trimmed.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        } else if name.eq_ignore_ascii_case("Authorization") {
+                            auth_header = Some(val.trim().to_string());
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                reqs_srv
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), target.clone(), auth_header.clone()));
+
+                let json_body = if target == "/oauth2/token" {
+                    assert_eq!(method, "POST");
+                    let assertion = body_str
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("assertion="))
+                        .map(decode_uri_component)
+                        .expect("OAuth request missing assertion JWT");
+                    let segs: Vec<&str> = assertion.split('.').collect();
+                    assert_eq!(segs.len(), 3, "JWT must have 3 dot-separated parts");
+                    let claims: Value = serde_json::from_slice(
+                        &URL_SAFE_NO_PAD
+                            .decode(segs[1])
+                            .expect("decode JWT claims"),
+                    )
+                    .expect("parse JWT claims JSON");
+                    assert_eq!(
+                        claims.get("iss").and_then(Value::as_str),
+                        Some("test-bot@example.iam.gserviceaccount.com")
+                    );
+                    assert_eq!(
+                        claims.get("aud").and_then(Value::as_str),
+                        Some(expected_aud_srv.as_str())
+                    );
+                    json!({
+                        "access_token": "mock-access-token",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })
+                } else if target.contains("includeGridData=false") {
+                    assert_eq!(auth_header.as_deref(), Some("Bearer mock-access-token"));
+                    json!({
+                        "spreadsheetId": "1MockSheetId_0123456789",
+                        "properties": {
+                            "title": "Ho so R5.5",
+                            "spreadsheetTheme": {
+                                "themeColors": [
+                                    { "colorType": "TEXT", "color": { "rgbColor": {} } }
+                                ]
+                            }
+                        },
+                        "sheets": [
+                            {
+                                "properties": {
+                                    "sheetId": 101,
+                                    "title": "1-1",
+                                    "index": 0,
+                                    "sheetType": "GRID",
+                                    "tabColorStyle": { "themeColor": "TEXT" },
+                                    "gridProperties": { "rowCount": 50, "columnCount": 12 }
+                                }
+                            },
+                            {
+                                "properties": {
+                                    "sheetId": 202,
+                                    "title": "2-1",
+                                    "index": 1,
+                                    "sheetType": "GRID",
+                                    "gridProperties": { "rowCount": 40, "columnCount": 10 }
+                                }
+                            }
+                        ]
+                    })
+                } else {
+                    assert!(target.contains("includeGridData=true"));
+                    assert_eq!(auth_header.as_deref(), Some("Bearer mock-access-token"));
+                    json!({
+                        "properties": {
+                            "spreadsheetTheme": {
+                                "themeColors": [
+                                    { "colorType": "TEXT", "color": { "rgbColor": {} } }
+                                ]
+                            }
+                        },
+                        "sheets": [
+                            {
+                                "properties": {
+                                    "sheetId": 101,
+                                    "title": "1-1",
+                                    "tabColorStyle": { "rgbColor": {} },
+                                    "gridProperties": { "rowCount": 50, "columnCount": 12 }
+                                },
+                                "merges": [
+                                    {
+                                        "startRowIndex": 0,
+                                        "endRowIndex": 1,
+                                        "startColumnIndex": 0,
+                                        "endColumnIndex": 2
+                                    }
+                                ],
+                                "data": [
+                                    {
+                                        "startRow": 0,
+                                        "startColumn": 0,
+                                        "columnMetadata": [
+                                            { "pixelSize": 95 }
+                                        ],
+                                        "rowMetadata": [
+                                            { "pixelSize": 28 }
+                                        ],
+                                        "rowData": [
+                                            {
+                                                "values": [
+                                                    { "formattedValue": "MUC LUC" }
+                                                ]
+                                            },
+                                            {
+                                                "values": [
+                                                    {
+                                                        "formattedValue": "0007",
+                                                        "userEnteredValue": { "stringValue": "0007" },
+                                                        "note": "Kiem tra to 0007"
+                                                    },
+                                                    {
+                                                        "formattedValue": "10",
+                                                        "userEnteredValue": { "formulaValue": "=5+5" }
+                                                    }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    })
+                };
+
+                let body_bytes = serde_json::to_vec(&json_body).unwrap();
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = sock.write_all(resp_head.as_bytes());
+                let _ = sock.write_all(&body_bytes);
+                let _ = sock.flush();
+            }
+        });
+
         let dir = tempfile::tempdir().unwrap();
+        let sa_path = dir.path().join("service-account.json");
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "type": "service_account",
+                "project_id": "test-project",
+                "client_email": "test-bot@example.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": expected_aud,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
         let store = RecentStore::new(dir.path().join("recent.json"));
         let auth = GoogleAuthState::default();
         let reg = GoogleRegistry::default();
-        let status = auth_status(&store);
-        assert!(status.configured, "Service Account should be auto-discovered");
-        let wb = open_spreadsheet(&test_url, None, false, &store, &auth, &reg)
-            .expect("open_spreadsheet should succeed over HTTPS");
-        assert!(!wb.sheets.is_empty());
-        let gid = wb.active_gid.expect("active gid should be resolved");
-        let grid = read_sheet_grid(&wb.session_id, gid, &store, &auth, &reg)
-            .expect("read_sheet_grid should succeed over HTTPS");
-        assert!(grid.max_row >= 1 && grid.max_col >= 1);
-        assert!(!grid.cells.is_empty());
+        let status = set_service_account_file(&sa_path, &store, &auth).unwrap();
+        assert!(status.configured);
+        assert_eq!(status.source, "saved");
+
+        let api_base = format!("http://{addr}/v4/spreadsheets");
+        let wb = open_spreadsheet_with_base(
+            "https://docs.google.com/spreadsheets/d/1MockSheetId_0123456789/edit#gid=101",
+            None,
+            true,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+        )
+        .expect("open_spreadsheet_with_base should succeed");
+        assert_eq!(wb.title, "Ho so R5.5");
+        assert_eq!(wb.active_gid, Some(101));
+        assert_eq!(wb.sheets.len(), 2);
+        assert_eq!(wb.sheets[0].color, "#000000");
+
+        let grid = read_sheet_grid_with_base(&wb.session_id, 101, &store, &auth, &reg, &api_base)
+            .expect("read_sheet_grid_with_base should succeed");
+        assert_eq!(grid.name, "1-1");
+        assert_eq!(grid.merges.len(), 1);
+        assert_eq!(grid.widths.get(&1), Some(&95));
+        assert_eq!(grid.heights.get(&1), Some(&28));
+        assert_eq!(grid.cells.get("A2").map(|c| c.text.as_str()), Some("0007"));
+        assert_eq!(
+            grid.cells.get("A2").and_then(|c| c.note.as_deref()),
+            Some("Kiem tra to 0007")
+        );
+        assert!(grid.cells.get("B2").is_some_and(|c| c.formula && c.raw == "=5+5"));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+
+        let recorded = requests.lock().unwrap();
+        let token_hits = recorded.iter().filter(|(_, p, _)| p == "/oauth2/token").count();
+        assert_eq!(token_hits, 1, "OAuth token should be cached across calls");
+        assert_eq!(recorded.len(), 3);
+
+        // Optional live HTTPS verification when TEST_GOOGLE_SHEET_URL is explicitly supplied.
+        if let Ok(test_url) = env::var("TEST_GOOGLE_SHEET_URL") {
+            let trimmed = test_url.trim();
+            if !trimmed.is_empty() {
+                let live_dir = tempfile::tempdir().unwrap();
+                let live_store = RecentStore::new(live_dir.path().join("recent.json"));
+                let live_auth = GoogleAuthState::default();
+                let live_reg = GoogleRegistry::default();
+                let live_status = auth_status(&live_store);
+                assert!(live_status.configured, "Service Account should be auto-discovered");
+                let live_wb =
+                    open_spreadsheet(trimmed, None, false, &live_store, &live_auth, &live_reg)
+                        .expect("open_spreadsheet should succeed over HTTPS");
+                assert!(!live_wb.sheets.is_empty());
+                let live_gid = live_wb.active_gid.expect("active gid should be resolved");
+                let live_grid =
+                    read_sheet_grid(&live_wb.session_id, live_gid, &live_store, &live_auth, &live_reg)
+                        .expect("read_sheet_grid should succeed over HTTPS");
+                assert!(live_grid.max_row >= 1 && live_grid.max_col >= 1);
+                assert!(!live_grid.cells.is_empty());
+            }
+        }
     }
 
     #[test]
