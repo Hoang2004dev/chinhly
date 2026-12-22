@@ -363,6 +363,7 @@ fn repeat_format(range: Value, bold: bool, text: bool, background: Option<Value>
         "userEnteredFormat.horizontalAlignment",
         "userEnteredFormat.verticalAlignment",
         "userEnteredFormat.wrapStrategy",
+        "textFormatRuns",
     ];
     if text {
         format["numberFormat"] = json!({"type": "TEXT"});
@@ -376,7 +377,7 @@ fn repeat_format(range: Value, bold: bool, text: bool, background: Option<Value>
         fields.push("userEnteredFormat.backgroundColor");
         fields.push("userEnteredFormat.backgroundColorStyle");
     }
-    json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": format}, "fields": fields.join(",")}})
+    json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": format, "textFormatRuns": []}, "fields": fields.join(",")}})
 }
 
 fn borders(range: Value, solid: bool) -> Value {
@@ -791,6 +792,25 @@ mod tests {
             .unwrap();
         assert_eq!(solid["range"]["startRowIndex"], 3);
         assert_eq!(solid["range"]["endRowIndex"], 6);
+
+        let repeat_cells: Vec<&Value> = plan
+            .requests
+            .iter()
+            .filter_map(|q| q.get("repeatCell"))
+            .collect();
+        assert_eq!(repeat_cells.len(), 3);
+        for rc in repeat_cells {
+            assert_eq!(rc["cell"]["userEnteredFormat"]["textFormat"]["foregroundColor"], black());
+            assert_eq!(
+                rc["cell"]["userEnteredFormat"]["textFormat"]["foregroundColorStyle"],
+                json!({"rgbColor": black()})
+            );
+            assert_eq!(rc["cell"]["textFormatRuns"], json!([]));
+            let fields_str = rc["fields"].as_str().unwrap();
+            let field_list: Vec<&str> = fields_str.split(',').collect();
+            assert!(field_list.contains(&"userEnteredFormat.textFormat"));
+            assert!(field_list.contains(&"textFormatRuns"));
+        }
     }
 
     #[test]

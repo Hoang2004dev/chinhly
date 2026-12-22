@@ -1,7 +1,14 @@
 <script>
+  import SelectMenu from '../ui/SelectMenu.svelte';
   import { tick } from 'svelte';
   import ColorMenu from '../ColorMenu.svelte';
   import { isSheetDone } from '../sheet-done.js';
+
+  const FIND_SCOPES = [
+    { value: 'sheet', label: 'Sheet hiện tại' },
+    { value: 'selection', label: 'Vùng đã chọn' },
+    { value: 'all', label: 'Toàn bộ Excel' },
+  ];
 
   export let modal = '';
   export let working = false;
@@ -208,11 +215,7 @@
       {/if}
       <label class="find-field">
         <span>Phạm vi tìm kiếm</span>
-        <select bind:value={scope} on:change={oninvalidate}>
-          <option value="sheet">Sheet hiện tại</option>
-          <option value="selection">Vùng đã chọn</option>
-          <option value="all">Toàn bộ Excel</option>
-        </select>
+        <SelectMenu bind:value={scope} options={FIND_SCOPES} ariaLabel="Phạm vi tìm kiếm" width="100%" onchange={() => oninvalidate()} />
       </label>
       <div class="find-options">
         <label><input type="checkbox" bind:checked={matchCase} on:change={oninvalidate} /> Phân biệt hoa/thường</label>
@@ -261,15 +264,13 @@
 
 <style>
   button,
-  input,
-  select {
+  input {
     font: inherit;
     color: inherit;
     box-sizing: border-box;
   }
 
   button,
-  select,
   .search {
     min-width: 0;
     background: #fff;
@@ -536,8 +537,7 @@
     color: #344c5e;
   }
 
-  .find-field input,
-  .find-field select {
+  .find-field input {
     width: 100%;
     min-width: 0;
     min-height: 36px;

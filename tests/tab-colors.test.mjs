@@ -28,4 +28,15 @@ test('tab colors support theme/system colors, luminance tint and indexed palette
   assert.equal(tabColor({auto:'1'},palette),'');
   const style=parseXml('<styleSheet><colors><indexedColors><rgbColor rgb="FFAABBCC"/></indexedColors></colors></styleSheet>').root;
   assert.equal(tabColor({indexed:'0'},colorPalette(style,null)),'#AABBCC');
+  assert.equal(tabColor({rgb:'ffea3323'},colorPalette(null,null)),'#ea3323');
+});
+
+test('readHeader still finds sheetPr tabColor when preceded by dimension or sheetViews',async()=>{
+  const zip=await JSZip.loadAsync(await readFile(new URL('../MAU_THU/MUC_LUC_NHIEU_SHEET.xlsx',import.meta.url)));
+  const path='xl/worksheets/sheet2.xml';
+  const source=await zip.file(path).async('string');
+  const altered=source.replace(/<x:sheetPr\b[^>]*>[\s\S]*?<\/x:sheetPr>|<x:sheetPr\s*\/>/,'').replace(/(<x:worksheet\b[^>]*>)/,'$1<x:dimension ref="A1"/><x:sheetPr><x:outlinePr summaryBelow="1"/><x:tabColor rgb="ffc00000"/></x:sheetPr>');
+  zip.file(path,Buffer.from(altered,'utf8'));
+  const m=new WorkbookModel(),info=await m.open(await zip.generateAsync({type:'uint8array'}));
+  assert.equal(info.sheets[1].color,'#c00000');
 });

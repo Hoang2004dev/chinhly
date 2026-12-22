@@ -16,6 +16,8 @@ export function chord(e) {
   const key=Object.hasOwn(keyAliases,e.key)?keyAliases[e.key]:([...e.key].length===1?e.key.toUpperCase():e.key);
   return [...(e.ctrlKey||e.metaKey?['Mod']:[]),...(e.altKey?['Alt']:[]),...(e.shiftKey?['Shift']:[]),key].join('+');
 }
+// Phím tải lại trang mặc định của WebView: nếu lọt qua, cả app khởi động lại và mất dữ liệu chưa lưu.
+export function isReloadKey(code){return /^(?:(?:Mod\+)?(?:Shift\+)?F5|Mod\+(?:Shift\+)?R)$/.test(code);}
 export function validScroll(key) {
   return Boolean(key) && !reservedKeys.has(key) && /^(?:(?:Mod|Alt|Shift)\+)*(?:Arrow(?:Up|Down|Left|Right)|PageUp|PageDown|Home|End|F(?:[1-9]|1[0-9]|2[0-4])|[A-Z0-9])$/.test(key)
     && !/^(?:Mod\+)?(?:Shift\+)?(?:Arrow(?:Up|Down|Left|Right)|PageUp|PageDown|Home|End)$/.test(key)

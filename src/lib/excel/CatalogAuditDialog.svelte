@@ -1,5 +1,6 @@
 <script>
   import { tick } from 'svelte';
+  import SelectMenu from '../ui/SelectMenu.svelte';
   import {
     AUDIT_COLUMN_OPTIONS,
     AUDIT_RED,
@@ -157,6 +158,7 @@
   $: totalHighlightCells = highlightTargets.reduce((sum, t) => sum + t.changes.length, 0);
 
   $: catalogSheets = (sheets || []).filter((s) => !isSkippedCatalogSheet(s.name));
+  $: sheetOptions = catalogSheets.map((s) => ({ value: s.id, label: s.name, dot: s.color }));
   $: if (catalogSheets.length) {
     if (!startSheetId || !catalogSheets.some((s) => s.id === startSheetId)) {
       startSheetId = catalogSheets.some((s) => s.id === activeSheetId)
@@ -429,20 +431,12 @@
       <div class="range-picker">
         <label>
           <span>Từ sheet</span>
-          <select bind:value={startSheetId} disabled={scanning || applying}>
-            {#each catalogSheets as sh (sh.id)}
-              <option value={sh.id}>{sh.name}</option>
-            {/each}
-          </select>
+          <SelectMenu bind:value={startSheetId} options={sheetOptions} disabled={scanning || applying} ariaLabel="Từ sheet" width="160px" />
         </label>
         <span class="range-arrow" aria-hidden="true">→</span>
         <label>
           <span>Đến sheet</span>
-          <select bind:value={endSheetId} disabled={scanning || applying}>
-            {#each catalogSheets as sh (sh.id)}
-              <option value={sh.id}>{sh.name}</option>
-            {/each}
-          </select>
+          <SelectMenu bind:value={endSheetId} options={sheetOptions} disabled={scanning || applying} ariaLabel="Đến sheet" width="160px" />
         </label>
         {#if rangeInfo.error}
           <span class="range-err">{rangeInfo.error}</span>
@@ -885,19 +879,6 @@
     font-size: 12px;
     font-weight: 600;
     color: #475569;
-  }
-
-  .range-picker select {
-    height: 27px;
-    min-width: 120px;
-    max-width: 230px;
-    padding: 0 7px;
-    border: 1px solid #cbd5e1;
-    border-radius: 5px;
-    background: #fff;
-    color: #1e293b;
-    font: inherit;
-    font-weight: 500;
   }
 
   .range-arrow {

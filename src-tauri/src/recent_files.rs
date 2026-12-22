@@ -83,6 +83,17 @@ impl RecentStore {
             recent.pdf_folder = Some(path.to_owned());
         })
     }
+    pub fn forget(&self, kind: DocumentKind) -> io::Result<()> {
+        self.update(|recent| match kind {
+            DocumentKind::Excel => recent.excel = None,
+            DocumentKind::Pdf => recent.pdf = None,
+        })
+    }
+    pub fn forget_pdf_folder(&self) -> io::Result<()> {
+        self.update(|recent| {
+            recent.pdf_folder = None;
+        })
+    }
 }
 
 #[cfg(test)]
@@ -176,5 +187,35 @@ mod tests {
         assert_eq!(updated.excel, Some(PathBuf::from("a.xlsx")));
         assert_eq!(updated.pdf, Some(PathBuf::from("c.pdf")));
         assert_eq!(updated.pdf_folder, Some(folder));
+    }
+    #[test]
+    fn forget_clears_only_the_requested_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recent.json");
+        let store = RecentStore::new(path.clone());
+        let excel = dir.path().join("a.xlsx");
+        let pdf = dir.path().join("b.pdf");
+        let folder = dir.path().join("HoSoPDF");
+        store.remember(DocumentKind::Excel, &excel).unwrap();
+        store.remember(DocumentKind::Pdf, &pdf).unwrap();
+        store.remember_pdf_folder(&folder).unwrap();
+
+        store.forget(DocumentKind::Excel).unwrap();
+        let after_excel = RecentStore::new(path.clone()).read().unwrap();
+        assert!(after_excel.excel.is_none());
+        assert_eq!(after_excel.pdf, Some(pdf));
+        assert_eq!(after_excel.pdf_folder, Some(folder.clone()));
+
+        store.forget(DocumentKind::Pdf).unwrap();
+        let after_pdf = RecentStore::new(path.clone()).read().unwrap();
+        assert!(after_pdf.excel.is_none());
+        assert!(after_pdf.pdf.is_none());
+        assert_eq!(after_pdf.pdf_folder, Some(folder));
+
+        store.forget_pdf_folder().unwrap();
+        let after_folder = RecentStore::new(path).read().unwrap();
+        assert!(after_folder.excel.is_none());
+        assert!(after_folder.pdf.is_none());
+        assert!(after_folder.pdf_folder.is_none());
     }
 }

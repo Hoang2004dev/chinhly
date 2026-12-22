@@ -147,3 +147,17 @@ test('removes obsolete calc chain on formula edit, preserves all other relations
   const cell=kids(kids(one(parseXml(await saved.file(sheet2).async('string')).root,'sheetData'),'row')[2],'c')[1];
   assert.equal(text(one(cell,'f')),'2+2');assert.equal(one(cell,'v'),undefined);
 });
+test('reads Google-Sheets-exported xlsx widths, default sizes, theme font color and borders identically',async()=>{
+  const gsheetSample=await readFile(new URL('../MAU_THU/6. MỤC LỤC AN VIỄN SCAN 5_12.xlsx',import.meta.url));
+  const [m,id]=await open(gsheetSample);
+  const sh=await m.sheet(id);
+  assert.deepEqual([1,2,3,4,5,6,7].map(c=>sh.widths[c]),[46,140,100,310,110,75,70]);
+  assert.equal(sh.defaultColWidth,100);
+  assert.equal(sh.defaultRowHeight,21);
+  assert.equal(sh.hideGridlines,false);
+  const solid={style:'SOLID',color:'#000000'};
+  for(const addr of ['A4','C5']){
+    assert.equal(sh.cells[addr].style.color,'#000000');
+    assert.deepEqual(sh.cells[addr].style.borders,{left:solid,right:solid,top:solid,bottom:solid});
+  }
+});

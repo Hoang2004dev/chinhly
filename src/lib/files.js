@@ -12,6 +12,10 @@ export async function saveExcel(file,bytes,copy){return invoke('save_excel',byte
 export async function closeFile(file){if(file)await invoke('close_document',{id:file.id});}
 export async function reopen(file){return invoke('reopen_document',{id:file.id});}
 export async function rememberDocument(file){return invoke('remember_document',{id:file.id});}
+export async function forgetDocument(kind){
+  if(kind!=='excel'&&kind!=='pdf')throw Error('Loại tệp không hợp lệ.');
+  return invoke('forget_document',{kind});
+}
 export async function restoreDocuments(){return invoke('restore_documents');}
 export async function selectPdfFolder(activePdfId=null){return invoke('select_pdf_folder',{activePdfId});}
 export async function refreshPdfFolder(activePdfId=null){return invoke('refresh_pdf_folder',{activePdfId});}

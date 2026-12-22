@@ -105,7 +105,7 @@
   const GOOGLE_LEFT=46, GOOGLE_DEFAULT_COL_WIDTH=100;
   let LEFT=EXCEL_LEFT;
   $: LEFT=info.liveSync?GOOGLE_LEFT:EXCEL_LEFT;
-  $: defaultColWidth=info.liveSync?GOOGLE_DEFAULT_COL_WIDTH:80;
+  $: defaultColWidth=model?.defaultColWidth||(info.liveSync?GOOGLE_DEFAULT_COL_WIDTH:80);
   $: xs=offsets(nc,model?.widths,defaultColWidth,scale);
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
@@ -155,7 +155,7 @@
     const at=heightModel && heightModel.id===sheet?.id ? topAnchor(ys,sy) : null;
     heightModel=sheet; heightScale=factor;
     const fixed=fixedDisplayRows(sheet?.heights,fixedRows.get(sheet?.id),liveSync);
-    heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed,liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24);
+    heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed,sheet?.defaultRowHeight||(liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24));
     installHeights(heightLayout.base,at);
   }
   afterUpdate(()=>{
@@ -185,7 +185,7 @@
         if(prev && prev.text===text && prev.first===first && prev.last===last) continue;
         // The inner span is never flex-shrunk. It is laid out by the actual
         // WebView using the same font, width, zoom and wrapping as the user sees.
-        const required=label.getBoundingClientRect().height+4+(node.offsetHeight-node.clientHeight);
+        const required=label.getBoundingClientRect().height+Math.max(2,6*scale)+(node.offsetHeight-node.clientHeight);
         measuredCells.set(node.id,{text,first,last});
         if(heightLayout.measure(node.id,first,last,required)) changed=true;
       }
@@ -238,7 +238,7 @@
     const wrapCss=mode==='overflow'?'white-space:pre;overflow:visible;':mode==='clip'?'white-space:pre;overflow:hidden;':'white-space:pre-wrap;overflow:hidden;';
     const css='font-family:"'+family+'",Arial,sans-serif;font-size:'+clamp((s.size||(live?10:11))*4/3*factor,4,200)+'px;'+
       (s.bold?'font-weight:700;':'')+(s.italic?'font-style:italic;':'')+(s.underline?'text-decoration:underline;':'')+
-      'color:'+(hex(s.color)||(live?'#000000':'#222e3c'))+';background-color:'+bg+';text-align:'+align+';'+
+      'color:'+(hex(s.color)||'#000000')+';background-color:'+bg+';text-align:'+align+';'+
       'justify-content:'+({top:'flex-start',center:'center',bottom:'flex-end'}[s.valign]||(live?'flex-end':'center'))+';'+wrapCss;
     byStyle.set(variant,css);
     return css;
@@ -1058,8 +1058,10 @@
       name: fileName.replace(/\.(xlsx|xlsm)$/i, '') || 'Excel',
       tabs: await book.printTabs(),
     }),
-    exportLocalBatch: async (selected, onProgress, concurrency = 4) => {
+    exportLocalBatch: async (selected, onProgress, concurrency = 4, isCancelled = () => false) => {
       const overrideBytes = dirty ? await book.exportBytes(sheetId) : null;
+      // Rust xóa cờ dừng khi bắt đầu, nên lệnh Dừng bấm trong lúc chuẩn bị phải được chặn tại đây.
+      if (isCancelled()) throw Error('Đã dừng theo yêu cầu.');
       return exportLocalExcelPdfs(localDocId, selected.map(t => t.name), overrideBytes, onProgress, concurrency);
     },
     cancelLocalExport: () => cancelLocalExcelPdf(),
@@ -1072,7 +1074,7 @@
   async function resizeDim(kind){
     if(!ready())return;
     const id=sheetId, indices=selectedDimensions(kind);
-    const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??defaultColWidth));
+    const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??(model.defaultRowHeight||(info.liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24)):model.widths?.[cell.c]??defaultColWidth));
     if(!Number.isFinite(n)||n<=0)return;
     const vals=Object.fromEntries(indices.map(i=>[i,info.liveSync?Math.max(1,Math.round(n)):n]));
     await applyLayout(id,{[kind]:vals},info.liveSync&&kind==='rows');
@@ -1439,7 +1441,7 @@
       oncommentlist={()=>fire(openNoteList())}
       {oncheckcatalog}
       canFormatCatalog={!editDisabled&&!!info.liveSync}
-      formatCatalogTitle={info.liveSync?'Chuẩn hóa theo mẫu mục lục 01-01: sheet đang mở hoặc từ tab … đến tab …':'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
+      formatCatalogTitle={info.liveSync?'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa':'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
       onformatcatalog={openCatalogFormat}
       canDuplexPrint={!!model&&!frozen}
       onduplexprint={openDuplexPrint}
@@ -1469,7 +1471,7 @@
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
       on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
       {#if model}
-        <div class="space" class:gsheet={!!info.liveSync} class:hide-gridlines={info.liveSync&&model.hideGridlines} style={'width:'+(LEFT+xs[nc])+'px;height:'+(TOP+ys[nr])+'px;'}>
+        <div class="space" class:gsheet={!!info.liveSync} class:hide-gridlines={!!model.hideGridlines} style={`width:${LEFT+xs[nc]}px;height:${TOP+ys[nr]}px;--cell-pad-y:${Math.max(0.5,+(3*scale).toFixed(2))}px;--cell-pad-x:${Math.max(0.5,+(3*scale).toFixed(2))}px;`}>
           {#each view.cells as p (p.r+':'+p.c)}
             {@const key=addr(p.r,p.c)}
             {@const value=queuedCells.get(sheetId+':'+key)||model.cells[key]}
@@ -1478,7 +1480,7 @@
             {@const extra=extraKeys.has(key)}
             {@const chosen=inside(region,p.r,p.c)||extra}
             {@const wrapMode=value?.style?.wrapMode||(value?.style?.wrap?'wrap':wrapModes.get(sheetId+':'+key))||defaultWrap}
-            {@const borders=info.liveSync?googleCellBorders(model.cells,p,scale):''}
+            {@const borders=googleCellBorders(model.cells,p,scale)}
             <div role="gridcell" id={'dc-'+key} aria-rowindex={p.r} aria-colindex={p.c}
               aria-selected={chosen} data-endrow={p.r2} class="data" class:active class:extra class:has-note={!!cmt?.hasOpen} class:has-resolved-note={!!cmt?.onlyResolved} class:selected-row={selectionMode==='cells'&&region.r1===region.r2&&region.c1===region.c2&&p.r===cell.r} class:overlay-row={overlayRow>0&&p.r<=overlayRow&&overlayRow<=p.r2}
               class:filling={drag==='fill'&&p.r>region.r2&&p.r<=fillEnd&&p.c>=region.c1&&p.c<=region.c2}
@@ -1602,6 +1604,7 @@
     api={gsheetApi}
     currentSheetId={sheetId}
     run={runCatalogFormat}
+    onopensheet={selectSheet}
   />
 {/if}
 {#if model}
@@ -1665,7 +1668,7 @@
   .formula output{width:55px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:#31557b}.formula input{flex:1}
   .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
   .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
-  .data{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #d4dbe3;border-bottom:1px solid #d4dbe3;padding:2px 4px;line-height:1.22}
+  .data{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #e2e3e3;border-bottom:1px solid #e2e3e3;padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);line-height:1.15}
   .data.has-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #d97706;border-left:8px solid transparent;pointer-events:none}
   .data.has-resolved-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #16a34a;border-left:8px solid transparent;pointer-events:none}
   .note-preview{position:fixed;z-index:45;max-width:280px;padding:7px 9px;border:1px solid #e6b875;border-radius:7px;background:#fffbeb;color:#2c2416;box-shadow:0 8px 22px #1c283e26;pointer-events:none;font:12px/1.4 system-ui,sans-serif}
@@ -1678,13 +1681,13 @@
   .note-preview p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
   .hide-gridlines .data{border-color:transparent}
   /* Google Sheets web look: light gridlines, 3px side padding, grey headers, blue selection. */
-  .space.gsheet .data{border-color:#e2e3e3;padding:2px 3px;line-height:1.15}
+  .space.gsheet .data{border-color:#e2e3e3;padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);line-height:1.15}
   .space.gsheet.hide-gridlines .data{border-color:transparent}
   .space.gsheet .rowhead,.space.gsheet .colhead,.space.gsheet .corner{background:#f8f9fa;color:#444746;border-color:#c4c7c5;font:11px Roboto,Arial,sans-serif}
   .space.gsheet .rowhead.hilite,.space.gsheet .colhead.hilite{background:#d3e3fd;color:#041e49;font-weight:600}
   .space.gsheet .selection-outline{border-color:#1a73e8;background:#1a73e81a;box-shadow:none}
   .space.gsheet .knob{background:#1a73e8}
-  .space.gsheet textarea{border-color:#1a73e8;padding:2px 3px;line-height:1.15}
+  .space.gsheet textarea{border-color:#1a73e8;padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);line-height:1.15}
   .cell-value{display:block;flex:none;min-width:0;white-space:inherit;overflow-wrap:inherit}
   .data.selected-row{background-image:linear-gradient(0deg,#3b82f618,#3b82f618)}.data.overlay-row{background-image:linear-gradient(0deg,#ff7a2614,#ff7a2614)}.data.extra{background-image:linear-gradient(0deg,#2173461c,#2173461c)}
   @keyframes overlay-glow-in{0%{box-shadow:0 0 0 2px #fb923c99,0 0 16px #f97316aa}100%{box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666}}
@@ -1694,7 +1697,7 @@
   .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.rowhead.overlay-row{background:#ffe5d0;color:#b83b0a;font-weight:bold;box-shadow:inset 3px 0 0 #ea580c}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
   .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#24764c55}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#217346}.resize-guide.horizontal{height:2px}
   .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
-  .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
+  .space textarea{padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.15;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}
   .counter{flex:none;font-size:11px}

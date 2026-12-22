@@ -1,9 +1,14 @@
 <script>
+  import { tick } from 'svelte';
+  import './ui/tool-dialog.css';
+  import SelectMenu from './ui/SelectMenu.svelte';
   import {
-    DUPLEX_FILTERS, DUPLEX_SPEED_MODES, DUPLEX_CONCURRENCY,
-    printableTabs, countByColor, filterTabs, verifySelection,
-    exportDuplexBatch, mergeDuplex, duplexLogLine, duplexFileName, duplexSummary, formatEta
+    DUPLEX_FILTERS, DUPLEX_SPEED_MODES, DUPLEX_CONCURRENCY, DUPLEX_STOPPED,
+    isPrintableName, printableTabs, countByColor, filterTabs, verifySelection,
+    exportDuplexBatch, mergeDuplex, duplexFileName, duplexColorNotes, formatEta
   } from './duplex-print.js';
+  import { toggleTab } from './catalog-format.js';
+  import { cleanError } from './catalog-batch.js';
 
   export let spreadsheetId = '';
   export let liveSync = true;
@@ -15,1199 +20,392 @@
   /** Gọi sau khi màu tab thay đổi để khung Excel cập nhật. */
   export let onchanged = () => {};
 
-  let dialog, tabs = [], bookName = '', filter = 'red', query = '', chosen = new Set();
-  let speed = DUPLEX_CONCURRENCY;
-  let running = false, loading = false, cancelled = false, progress = 0;
-  let status = '', statusError = false, statusSuccess = false;
-  let etaText = '', throttled = false;
-  let log = [], logBox, showLog = false;
-  let pending = null; // { bytes, fileName, red, selected, merged } chờ lưu
-  let savedPath = '';
-  let lastClickedIdx = -1;
+  const STEPS = [['select', 'Chọn sheet'], ['run', 'Xuất PDF'], ['done', 'Kết quả']];
+  const PHASES = { prepare: 'Đang chuẩn bị dữ liệu', export: 'Đang xuất PDF', merge: 'Đang ghép PDF và chèn trang trắng', save: 'Đang lưu PDF', color: 'Đang bỏ màu đỏ của sheet đã xuất' };
 
+  let dialog, heading, listBox;
+  let step = 'select', busy = ''; // busy: '' | khóa của PHASES
+  let sourceKey = '';
+
+  // Bước 1
+  let rawTabs = [], bookName = '', loading = false, loadError = '';
+  let filter = 'red', query = '', digitsOnly = true, chosen = new Set(), anchor = '';
+  let speed = DUPLEX_CONCURRENCY, clearRed = true;
+
+  // Bước 2
+  let queue = [], exported = new Set(), cancelled = false, throttled = false, eta = '';
+  let message = '', stopped = false;
+  let cache = new Map(); // PDF đã xuất trong lượt này, để thử lại không phải làm từ đầu
+
+  // Bước 3
+  let result = null; // { bytes?, fileName, red, merged } – bytes bị bỏ sau khi lưu
+  let savedPath = '', notes = [], warning = '';
+
+  $: tabs = printableTabs(rawTabs, { includeNonNumeric: !digitsOnly });
+  $: skippedCount = rawTabs.filter(t => !isPrintableName(t.name)).length;
   $: counts = countByColor(tabs);
   $: shown = filterTabs(tabs, filter, query);
-  $: chosenCount = chosen.size;
+  $: target = tabs.filter(t => chosen.has(t.id));
   $: allShownChosen = shown.length > 0 && shown.every(t => chosen.has(t.id));
+  $: outside = target.length - shown.filter(t => chosen.has(t.id)).length;
+  $: redChosen = target.filter(t => t.colorType === 'red').length;
 
   export async function show() {
     if (!dialog?.open) dialog?.showModal();
-    if (!running) await reload();
+    if (busy) return;
+    const key = `${liveSync ? 'gsheet' : 'local'}:${spreadsheetId}`;
+    if (key !== sourceKey) {
+      sourceKey = key;
+      rawTabs = []; bookName = ''; chosen = new Set(); digitsOnly = true;
+      discard();
+    } else if (result?.bytes) {
+      return; // PDF đã ghép nhưng chưa lưu: giữ nguyên để người dùng lưu hoặc bỏ.
+    }
+    if (result) chosen = new Set(); // Lượt trước đã lưu xong: không chọn lại sheet vừa xuất.
+    discard();
+    step = 'select'; query = ''; anchor = '';
+    await loadTabs();
+    if (!chosen.size) pickDefault();
+  }
+
+  function discard() {
+    result = null; savedPath = ''; notes = []; warning = '';
+    queue = []; exported = new Set(); cache = new Map(); message = ''; stopped = false;
   }
 
   function close() {
-    if (running) return;
+    if (busy) return;
     dialog?.close();
   }
 
-  function setStatus(text, { error = false, success = false } = {}) {
-    status = text;
-    statusError = error;
-    statusSuccess = success;
+  async function goTo(next) {
+    step = next;
+    await tick();
+    heading?.focus();
   }
 
-  function addLog(line) {
-    log = [...log, line];
-    queueMicrotask(() => { if (logBox) logBox.scrollTop = logBox.scrollHeight; });
+  async function backToSelect() {
+    const finished = !!result;
+    discard();
+    if (finished) chosen = new Set();
+    await goTo('select');
+    await loadTabs();
+    if (finished) pickDefault();
   }
 
-  async function reload() {
-    loading = true;
+  async function loadTabs() {
+    const key = sourceKey;
+    loading = true; loadError = '';
     try {
       const data = await api.gsheetPrintTabs(spreadsheetId);
+      if (key !== sourceKey) return;
       bookName = data.name;
-      tabs = printableTabs(data.tabs);
-      const ids = new Set(tabs.map(t => t.id));
+      rawTabs = data.tabs || [];
+      const ids = new Set(rawTabs.map(t => t.id));
       chosen = new Set([...chosen].filter(id => ids.has(id)));
-      lastClickedIdx = -1;
-      if (!statusSuccess) setStatus('Chọn bộ lọc màu và các sheet cần xuất PDF in hai mặt.');
     } catch (e) {
-      setStatus('Lỗi tải danh sách: ' + (e?.message || e), { error: true });
+      loadError = cleanError(e).message;
     } finally {
       loading = false;
     }
   }
 
-  function selectFilter(nextFilter) {
-    if (running || filter === nextFilter) return;
-    filter = nextFilter;
-    chosen = new Set();
-    query = '';
-    lastClickedIdx = -1;
-    setStatus('Đã đổi bộ lọc. Hãy chọn sheet cần in.');
+  // Sheet đỏ là sheet chờ in nên được chọn sẵn; không có sheet đỏ thì để người dùng tự chọn.
+  function pickDefault() {
+    if (rawTabs.length && rawTabs.every(t => !isPrintableName(t.name))) digitsOnly = false;
+    const red = filterTabs(printableTabs(rawTabs, { includeNonNumeric: !digitsOnly }), 'red');
+    filter = red.length ? 'red' : 'all';
+    chosen = new Set(red.map(t => t.id));
   }
 
-  function handleRowToggle(idx, id, checked, shiftKey) {
+  function toggle(e, tab) {
+    chosen = toggleTab(chosen, shown, tab.id, e.currentTarget.checked, { shift: e.shiftKey, anchor });
+    anchor = tab.id;
+  }
+
+  function toggleShown() {
     const next = new Set(chosen);
-    if (shiftKey && lastClickedIdx >= 0 && lastClickedIdx < shown.length) {
-      const start = Math.min(lastClickedIdx, idx);
-      const end = Math.max(lastClickedIdx, idx);
-      for (let i = start; i <= end; i++) {
-        checked ? next.add(shown[i].id) : next.delete(shown[i].id);
-      }
-    } else {
-      checked ? next.add(id) : next.delete(id);
-    }
-    lastClickedIdx = idx;
+    for (const t of shown) if (allShownChosen) next.delete(t.id); else next.add(t.id);
     chosen = next;
   }
 
-  function selectShown() {
-    chosen = new Set([...chosen, ...shown.map(t => t.id)]);
-  }
-
-  function selectAllByColor() {
-    chosen = new Set(filterTabs(tabs, filter).map(t => t.id));
-  }
-
-  function clearSelection() {
-    chosen = new Set();
-    lastClickedIdx = -1;
-  }
-
-  const dotColor = t => {
+  function dotColor(t) {
     if (t.colorType === 'red') return '#dc2626';
     if (t.colorType === 'green') return '#16a34a';
-    if (t.colorType === 'white' || !t.color) return '#cbd5e1';
-    return t.color;
-  };
+    return t.colorType === 'white' ? 'transparent' : t.color;
+  }
 
   function stopExport() {
     cancelled = true;
-    if (!liveSync) {
-      try { api.cancelLocalExport?.(); } catch {}
-    }
+    if (!liveSync) Promise.resolve(api.cancelLocalExport?.()).catch(() => {});
+  }
+
+  function checkStopped() { if (cancelled) throw Error(DUPLEX_STOPPED); }
+
+  function markDone(id, etaMs) {
+    exported.add(id); exported = exported;
+    eta = formatEta(etaMs);
+    tick().then(() => listBox?.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
   }
 
   async function start() {
-    if (running || !chosen.size) return;
-    running = true;
-    cancelled = false;
-    progress = 0;
-    etaText = '';
-    throttled = false;
-    log = [];
-    showLog = true;
-    pending = null;
-    savedPath = '';
+    if (busy || !target.length) return;
+    busy = 'prepare';
+    cancelled = false; throttled = false; eta = ''; message = ''; stopped = false;
+    queue = target; exported = new Set();
+    await goTo('run');
     try {
-      setStatus(liveSync ? 'Đang đồng bộ nội dung đang sửa…' : 'Đang chuẩn bị dữ liệu tệp Excel cục bộ…');
       await prepare();
-      setStatus('Đang kiểm tra danh sách sheet…');
+      checkStopped();
+      const includeNonNumeric = !digitsOnly;
       const fresh = await api.gsheetPrintTabs(spreadsheetId);
-      // Giữ đúng thứ tự sheet trong bảng tính.
-      const ordered = printableTabs(fresh.tabs).filter(t => chosen.has(t.id));
-      const wanted = tabs.filter(t => chosen.has(t.id));
-      if (ordered.length !== wanted.length) throw Error('Một số sheet đã bị xóa hoặc đổi tên. Hãy tải lại danh sách.');
-      const selected = verifySelection(wanted, printableTabs(fresh.tabs));
-      const order = new Map(ordered.map((t, i) => [t.id, i]));
-      selected.sort((a, b) => order.get(a.id) - order.get(b.id));
+      checkStopped();
+      const freshTabs = printableTabs(fresh.tabs, { includeNonNumeric });
+      const verified = new Map(verifySelection(queue, freshTabs, { includeNonNumeric }).map(t => [t.id, t]));
+      // Giữ đúng thứ tự sheet hiện tại trong bảng tính.
+      const selected = freshTabs.filter(t => verified.has(t.id));
+      queue = selected;
 
-      // Tải trước thư viện pdf-lib song song với quá trình xuất PDF.
-      const pdfLibPromise = import('pdf-lib');
-
-      const startedAt = Date.now();
+      busy = 'export';
+      const pdfLib = import('pdf-lib');
+      pdfLib.catch(() => {});
       let parts;
       if (liveSync) {
-        setStatus(`Đang xuất 0/${selected.length} sheet (${speed} luồng)…`);
-        parts = await exportDuplexBatch(
-          selected,
-          tab => api.gsheetExportPdf(spreadsheetId, tab.id),
-          {
-            concurrency: speed,
-            isCancelled: () => cancelled,
-            onProgress: ev => {
-              progress = Math.round((ev.done / ev.total) * 90);
-              throttled = ev.throttled;
-              etaText = formatEta(ev.etaMs);
-              if (ev.throttled && ev.done < ev.total) {
-                setStatus(`Google đang giới hạn tốc độ – tự giảm còn 1 luồng (${ev.done}/${ev.total}): ${ev.tab.name}`);
-              } else {
-                setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.tab.name}`);
-              }
-            },
-          }
-        );
+        parts = await exportDuplexBatch(selected, tab => api.gsheetExportPdf(spreadsheetId, tab.id), {
+          concurrency: speed,
+          cache,
+          isCancelled: () => cancelled,
+          onProgress: ev => {
+            throttled = ev.throttled;
+            if (cache.has(ev.tab.id)) markDone(ev.tab.id, ev.etaMs);
+          },
+        });
       } else {
-        setStatus(`Đang xuất ${selected.length} sheet bằng Excel cục bộ (${speed} luồng)…`);
+        const startedAt = Date.now(), idByName = new Map(selected.map(t => [t.name, t.id]));
         parts = await api.exportLocalBatch(selected, ev => {
-          progress = Math.round((ev.done / ev.total) * 90);
-          const elapsed = Date.now() - startedAt;
-          const etaMs = ev.done < ev.total ? (elapsed / ev.done) * (ev.total - ev.done) : 0;
-          etaText = formatEta(etaMs);
-          setStatus(`Đang xuất ${ev.done}/${ev.total}: ${ev.name}`);
-        }, speed);
+          if (cancelled) stopExport(); // Lệnh Dừng gửi đúng lúc Rust khởi động có thể đã bị xóa: gửi lại.
+          if (idByName.has(ev.name)) markDone(idByName.get(ev.name), ((Date.now() - startedAt) / ev.done) * (ev.total - ev.done));
+        }, speed, () => cancelled);
       }
-      if (cancelled) throw Error('Đã dừng theo yêu cầu.');
+      checkStopped();
 
-      etaText = '';
-      setStatus('Đang ghép PDF và chèn trang trắng cho hồ sơ lẻ trang…');
-      const { PDFDocument } = await pdfLibPromise;
-      const merged = await mergeDuplex(parts, PDFDocument, entry => addLog(duplexLogLine(entry)));
-      const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-      progress = 100;
-      pending = {
+      busy = 'merge'; eta = '';
+      const { PDFDocument } = await pdfLib;
+      const merged = await mergeDuplex(parts, PDFDocument, async () => {
+        await new Promise(r => setTimeout(r));
+        checkStopped();
+      });
+      checkStopped();
+      cache = new Map();
+      result = {
         bytes: merged.bytes,
         fileName: duplexFileName(fresh.name || bookName, merged.entries.length),
-        red: selected.filter(t => t.colorType === 'red').map(t => ({ id: t.id, name: t.name, color: t.color })),
-        selected: selected.length,
-        merged,
+        red: clearRed && !readOnly ? selected.filter(t => t.colorType === 'red').map(t => ({ id: t.id, name: t.name, color: t.color })) : [],
+        merged: { ...merged, bytes: null },
       };
-      addLog('────────────────────────────────────────');
-      addLog(`Hoàn tất xuất ${merged.entries.length} hồ sơ trong ${totalSec} giây. Mỗi hồ sơ bắt đầu ở mặt trước.`);
-      running = false;
-      await savePending();
+      await goTo('done');
+      busy = '';
+      await save();
     } catch (e) {
-      setStatus('Lỗi xuất PDF: ' + (e?.message || e) + '\nKhông đổi màu sheet do xuất PDF chưa hoàn tất.', { error: true });
-      addLog('Đã dừng xuất PDF. Không đổi màu sheet.');
+      stopped = cancelled;
+      message = cleanError(e).message;
     } finally {
-      running = false;
-      etaText = '';
+      busy = ''; eta = '';
     }
   }
 
-  // Chỉ chuyển tab đỏ sang trắng sau khi PDF đã được lưu thành công (một lần).
-  async function savePending() {
-    if (!pending || running) return;
-    running = true;
+  // Màu tab chỉ đổi sau khi PDF đã được lưu thành công, và chỉ một lần.
+  async function save() {
+    if (!result?.bytes || busy) return;
+    busy = 'save'; warning = '';
     try {
-      const path = await api.savePdfFile(pending.bytes, pending.fileName);
-      if (!path) {
-        setStatus('PDF đã ghép xong nhưng chưa lưu. Bấm “Lưu PDF” để lưu; màu tab chưa thay đổi.');
-        return;
-      }
+      const path = await api.savePdfFile(result.bytes, result.fileName);
+      if (!path) return;
       savedPath = path;
-      const job = pending;
-      pending = null;
-      let colors = null, warning = '';
-      if (job.red.length && !( !liveSync && readOnly )) {
-        try {
-          setStatus('Đã lưu PDF. Đang cập nhật màu tab…');
-          colors = await api.gsheetClearTabColors(spreadsheetId, job.red);
-          addLog(`Đã chuyển trắng: ${colors.cleared.length} sheet.`);
-          if (colors.kept.length) addLog('Giữ nguyên màu: ' + colors.kept.join('; '));
-          if (colors.skipped.length) addLog('Bỏ qua: ' + colors.skipped.join('; '));
-          if (!liveSync && colors.cleared.length) {
-            warning = '\nNhấn Ctrl+S để lưu thay đổi màu tab vào tệp Excel cục bộ.';
-          }
-        } catch (e) {
-          warning = '\nChưa xác nhận được kết quả đổi màu: ' + (e?.message || e);
-          addLog('PDF đã lưu nhưng lỗi đổi màu: ' + (e?.message || e));
-        }
-      } else {
-        colors = { cleared: [], kept: job.red.map(r => r.name), skipped: [] };
-        if (!liveSync && readOnly && job.red.length) {
-          warning = '\nTệp Excel đang ở chế độ chỉ đọc nên không đổi màu tab.';
-        }
+      result = { ...result, bytes: null };
+      if (!result.red.length) return;
+      busy = 'color';
+      try {
+        notes = duplexColorNotes(await api.gsheetClearTabColors(spreadsheetId, result.red), { local: !liveSync });
+      } catch (e) {
+        warning = 'PDF đã lưu, nhưng chưa xác nhận được việc bỏ màu đỏ: ' + cleanError(e).message;
       }
-      chosen = new Set();
-      lastClickedIdx = -1;
-      await reload();
       try { await onchanged(); } catch {}
-      setStatus(
-        duplexSummary({ selected: job.selected, merged: job.merged, colors, nonRed: job.selected - job.red.length, redLeft: counts.red }) + warning,
-        { success: !warning, error: !!warning }
-      );
     } catch (e) {
-      setStatus('Lỗi lưu PDF: ' + (e?.message || e) + '\nMàu tab chưa thay đổi.', { error: true });
+      warning = 'Không lưu được PDF: ' + cleanError(e).message + ' Nếu tệp cũ đang mở, hãy đóng tệp rồi lưu lại.';
     } finally {
-      running = false;
+      busy = '';
     }
   }
 </script>
 
-<dialog bind:this={dialog} class="duplex" aria-label="In sheet hai mặt" on:cancel|preventDefault={close}>
-  <header class="dp-head">
-    <div class="head-left">
-      <div class="head-title-row">
-        <span class="title-icon" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.5 5.5V2h7v3.5" />
-            <rect x="2" y="5.5" width="12" height="6" rx="1.2" />
-            <path d="M4.5 9.5h7V14h-7z" />
-          </svg>
-        </span>
-        <h2>In sheet hai mặt</h2>
-        <span class="source-badge" class:live={liveSync}>{liveSync ? 'Google Sheet' : 'Excel cục bộ'}</span>
-        {#if bookName}
-          <span class="book-badge" title={bookName}>{bookName}</span>
-        {/if}
-      </div>
-      <p class="desc">
-        Khổ A4 dọc · Vừa chiều rộng · Tự chèn 1 trang trắng sau hồ sơ lẻ trang · Chỉ xóa màu đỏ sau khi lưu PDF.
-      </p>
-    </div>
-    <button type="button" class="close-x" title="Đóng" aria-label="Đóng" on:click={close} disabled={running}>
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-        <path d="M4 4l8 8M12 4l-8 8" />
-      </svg>
-    </button>
-  </header>
-
-  <div class="dp-body">
-    <div class="filter-bar" role="group" aria-label="Lọc theo màu sheet">
-      {#each DUPLEX_FILTERS as f (f.value)}
-        <button
-          type="button"
-          class="filter-chip"
-          class:active={filter === f.value}
-          disabled={running}
-          title={f.fullLabel}
-          on:click={() => selectFilter(f.value)}
-        >
-          {#if f.dot}
-            <span class="color-dot" class:white-dot={f.value === 'white'} style:background={f.dot} aria-hidden="true"></span>
-          {:else}
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 5.5 8 2.5l6 3-6 3-6-3Z" />
-              <path d="M2 8.5 8 11.5l6-3" />
-              <path d="M2 11.5 8 14.5l6-3" />
-            </svg>
-          {/if}
-          <span>{f.label}</span>
-          <span class="chip-count">{counts[f.value]}</span>
-        </button>
+<dialog bind:this={dialog} class="tool-dialog" aria-labelledby="dp-title" on:cancel|preventDefault={close}>
+  <div class="head">
+    <h2 id="dp-title" tabindex="-1" bind:this={heading}>In 2 mặt</h2>
+    <ol class="steps">
+      {#each STEPS as [id, label], i}
+        <li class:on={step === id} aria-current={step === id ? 'step' : undefined}><b>{i + 1}</b>{label}</li>
       {/each}
-    </div>
+    </ol>
+    <button type="button" class="x" aria-label="Đóng" title={busy ? 'Hãy đợi hoặc bấm Dừng trước khi đóng' : 'Đóng'} on:click={close} disabled={!!busy}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+    </button>
+  </div>
 
-    <div class="controls-row">
-      <div class="search-wrap">
-        <svg class="search-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.5" />
-          <path d="M10.5 10.5 14 14" />
-        </svg>
-        <input
-          type="text"
-          placeholder="Tìm số hộp, số hồ sơ…"
-          bind:value={query}
-          disabled={running}
-          aria-label="Tìm sheet"
-        />
-        {#if query && !running}
-          <button type="button" class="clear-q" title="Xóa từ khóa" aria-label="Xóa từ khóa" on:click={() => (query = '')}>
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </button>
-        {/if}
-      </div>
+  <div class="body">
+    {#if step === 'select'}
+      <p class="lead">Ghép các sheet đã chọn thành một PDF khổ A4. Hồ sơ lẻ trang được thêm một trang trắng để hồ sơ sau luôn bắt đầu ở mặt trước.</p>
 
-      <div class="toolbar">
-        {#if query.trim()}
-          <button type="button" on:click={selectShown} disabled={running || !shown.length} title="Chọn thêm các sheet đang khớp từ khóa tìm kiếm">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 8.5 6.2 11.5 13 4.5" />
-            </svg>
-            <span>Chọn kết quả ({shown.length})</span>
-          </button>
-        {:else}
-          <button type="button" on:click={selectAllByColor} disabled={running || !shown.length || allShownChosen} title="Chọn toàn bộ sheet thuộc bộ lọc hiện tại">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-              <path d="M5.2 8.2 7.2 10.2 11 6" />
-            </svg>
-            <span>Chọn tất cả</span>
-          </button>
-        {/if}
-        <button type="button" on:click={clearSelection} disabled={running || !chosenCount} title="Bỏ chọn toàn bộ">
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-            <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-            <path d="M5.5 8h5" />
-          </svg>
-          <span>Bỏ chọn</span>
-        </button>
-        <button type="button" on:click={reload} disabled={running || loading} title="Tải lại danh sách sheet từ Google">
-          <svg class:spin={loading} width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-            <path d="M13.5 2.5v2.8h-2.8" />
-          </svg>
-          <span>{loading ? 'Đang tải…' : 'Tải lại'}</span>
-        </button>
-      </div>
-    </div>
-
-    <div class="list-wrap">
-      <div class="list" role="list">
-        {#each shown as t, idx (t.id)}
-          {@const isSelected = chosen.has(t.id)}
-          <label class="row" class:selected={isSelected} role="listitem">
-            <span class="row-accent" style:background={dotColor(t)} aria-hidden="true"></span>
-            <input
-              type="checkbox"
-              checked={isSelected}
-              disabled={running}
-              on:click={e => {
-                if (e.shiftKey) {
-                  e.preventDefault();
-                  handleRowToggle(idx, t.id, !isSelected, true);
-                }
-              }}
-              on:change={e => handleRowToggle(idx, t.id, e.currentTarget.checked, false)}
-            />
-            <span class="name" class:red={t.colorType === 'red'} class:green={t.colorType === 'green'}>{t.name}</span>
-            {#if t.hidden}
-              <span class="hidden-tag" title="Sheet đang ẩn trong Google Sheets">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z" />
-                  <path d="M2.5 2.5l11 11" />
-                </svg>
-                <span>Ẩn</span>
-              </span>
-            {/if}
-          </label>
-        {:else}
-          <div class="empty-state">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-              <path d="M14 2v6h6" />
-              <path d="M9 14h6" />
-            </svg>
-            <span>{loading ? 'Đang tải danh sách sheet…' : 'Không có sheet nào phù hợp với bộ lọc.'}</span>
-          </div>
+      <div class="filters" role="group" aria-label="Lọc theo màu sheet">
+        {#each DUPLEX_FILTERS as f (f.value)}
+          {#if f.value === 'all' || f.value === 'red' || counts[f.value]}
+            <button type="button" class:on={filter === f.value} aria-pressed={filter === f.value} title={f.fullLabel} on:click={() => (filter = f.value)}>
+              {#if f.dot}<i class="dot" style:background={f.dot}></i>{/if}
+              {f.label} {counts[f.value]}
+            </button>
+          {/if}
         {/each}
       </div>
 
-      <div class="list-foot">
-        <span>Hiển thị <strong>{shown.length}</strong> sheet · Đã chọn <strong>{chosenCount}</strong> sheet</span>
-        <span class="hint">Giữ Shift khi tích để chọn nhanh theo khoảng</span>
+      <div class="bar">
+        <input type="search" bind:value={query} placeholder="Tìm số hộp, số hồ sơ…" aria-label="Tìm sheet" />
+        <button type="button" on:click={toggleShown} disabled={!shown.length}>{allShownChosen ? 'Bỏ chọn' : 'Chọn'} tất cả ({shown.length})</button>
+        {#if outside}<button type="button" on:click={() => (chosen = new Set())}>Bỏ chọn mọi màu</button>{/if}
+        <button type="button" on:click={loadTabs} disabled={loading}>{loading ? 'Đang tải…' : 'Tải lại'}</button>
       </div>
-    </div>
 
-    {#if running || progress > 0}
-      <div class="progress-block">
-        <div class="progress-meta">
-          <span class="progress-pct">{progress}%</span>
-          {#if etaText && running}
-            <span class="progress-eta">Còn {etaText}</span>
-          {/if}
-          {#if throttled && running}
-            <span class="throttle-pill">Tự giảm tốc để tránh giới hạn Google</span>
-          {/if}
-        </div>
-        <div class="progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin="0" aria-valuemax="100">
-          <div class="progress-fill" class:done={progress === 100} style:width={`${progress}%`}></div>
-        </div>
+      {#if loadError}<div class="note error" role="alert">Không tải được danh sách sheet: {loadError}</div>{/if}
+
+      <div class="list pick" role="group" aria-label="Danh sách sheet">
+        {#each shown as t (t.id)}
+          <label class="tab" class:sel={chosen.has(t.id)}>
+            <input type="checkbox" checked={chosen.has(t.id)} on:click={e => toggle(e, t)} />
+            <i class="dot" style:background={dotColor(t)}></i>
+            <span class="name" title={t.name}>{t.name}</span>
+            {#if t.hidden}<small>ẩn</small>{/if}
+          </label>
+        {:else}
+          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : filter === 'red' ? 'Không có sheet nào màu đỏ.' : 'Không có sheet nào phù hợp.'}</div>
+        {/each}
       </div>
-    {/if}
+      <div class="bar small">
+        <label><input type="checkbox" bind:checked={digitsOnly} /> Chỉ hiện sheet có tên bắt đầu bằng số{digitsOnly && skippedCount ? ` (đang ẩn ${skippedCount})` : ''}</label>
+        <span class="tip">Giữ Shift khi bấm để chọn cả dãy.</span>
+      </div>
 
-    {#if status}
-      <div class="status-box" class:error={statusError} class:success={statusSuccess}>
-        <span class="status-ico" aria-hidden="true">
-          {#if statusError}
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="6.2" />
-              <path d="M8 5v3.5M8 11h.01" />
-            </svg>
-          {:else if statusSuccess}
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="6.2" />
-              <path d="M5.2 8.2 7.2 10.2 11 6" />
-            </svg>
+      <fieldset class="opts two">
+        <legend>Tùy chọn</legend>
+        <label>
+          <input type="checkbox" checked={clearRed && !readOnly} disabled={readOnly} on:change={e => (clearRed = e.currentTarget.checked)} />
+          <span>Bỏ màu đỏ sau khi lưu PDF<small>{readOnly ? 'Bảng đang ở chế độ chỉ đọc nên không đổi được màu.' : 'Giúp nhận biết sheet đã xuất. Chỉ đổi khi PDF đã lưu xong.'}</small></span>
+        </label>
+        <div>
+          <label class="speed">Tốc độ
+            <SelectMenu bind:value={speed} options={DUPLEX_SPEED_MODES} ariaLabel="Tốc độ xuất PDF" width="120px" />
+          </label>
+          <small>{DUPLEX_SPEED_MODES.find(m => m.value === speed)?.hint}.</small>
+        </div>
+      </fieldset>
+    {:else if step === 'run'}
+      {#if busy}
+        <div class="run" role="status">
+          <div><b>{PHASES[busy]}{busy === 'export' ? ` ${exported.size}/${queue.length} sheet` : '…'}</b>{eta ? ` · còn ${eta}` : ''}</div>
+          {#if busy === 'export'}
+            <progress value={exported.size} max={queue.length || 1} aria-label="Tiến độ"></progress>
           {:else}
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="6.2" />
-              <path d="M8 7.2v3.6M8 5h.01" />
-            </svg>
+            <progress aria-label="Tiến độ"></progress>
           {/if}
-        </span>
-        <div class="status-text">{status}</div>
+          {#if throttled && busy === 'export'}<div class="wait">Google đang giới hạn tốc độ. App tự giảm tốc và chạy tiếp.</div>{/if}
+          {#if busy === 'export' && !liveSync && !exported.size}<div>Đang mở Excel chạy ngầm, sheet đầu tiên có thể mất ít phút.</div>{/if}
+        </div>
+      {:else if message}
+        <div class="note" class:error={!stopped} role="alert">
+          <b>{stopped ? 'Đã dừng xuất PDF.' : 'Chưa xuất được PDF.'}</b> {stopped ? '' : message}
+          Chưa có tệp nào được lưu và màu sheet giữ nguyên.
+          {#if cache.size}{' '}{cache.size} sheet đã xuất xong sẽ không phải xuất lại.{/if}
+        </div>
+      {/if}
+      <div class="list" bind:this={listBox}>
+        {#each queue as t (t.id)}
+          <div class="row" data-id={t.id}>
+            <i class="dot" style:background={dotColor(t)}></i>
+            <span class="name grow" title={t.name}>{t.name}{#if t.hidden}<small>ẩn</small>{/if}</span>
+            <span class="chip" class:done={exported.has(t.id)}>{exported.has(t.id) ? 'Đã xuất' : busy ? 'Đang chờ' : 'Chưa xuất'}</span>
+          </div>
+        {/each}
       </div>
-    {/if}
+    {:else if result}
+      {#if busy}
+        <div class="note" role="status">{PHASES[busy]}…</div>
+      {:else if savedPath}
+        <div class="note ok" role="status"><b>Đã lưu PDF</b><div class="path">{savedPath}</div></div>
+      {:else}
+        <div class="note warn" role="status"><b>PDF đã ghép xong nhưng chưa lưu.</b> Bấm “Lưu PDF” để chọn nơi lưu. Màu sheet chưa thay đổi.</div>
+      {/if}
+      {#if warning}<div class="note error" role="alert">{warning}</div>{/if}
 
-    {#if savedPath}
-      <div class="saved-box" title={savedPath}>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M9.5 2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9.5 2Z" />
-          <path d="M9.5 2v3.5H13" />
-          <path d="M6 10l1.5 1.5L10.5 8.5" />
-        </svg>
-        <span class="saved-path">{savedPath}</span>
-      </div>
-    {/if}
+      <dl class="stats">
+        <div><dt>Hồ sơ</dt><dd>{result.merged.entries.length}</dd></div>
+        <div><dt>Tờ giấy cần in</dt><dd>{result.merged.sheets}</dd></div>
+        <div><dt>Trang PDF</dt><dd>{result.merged.totalPages}</dd></div>
+        <div><dt>Trang trắng đã thêm</dt><dd>{result.merged.blankPages}</dd></div>
+      </dl>
 
-    {#if log.length > 0}
-      <div class="log-section">
-        <button type="button" class="log-toggle" on:click={() => (showLog = !showLog)}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class:rotated={showLog} aria-hidden="true">
-            <path d="M6 4l4 4-4 4" />
-          </svg>
-          <span>Nhật ký xuất ({log.length} dòng)</span>
-        </button>
-        {#if showLog}
-          <div class="log" bind:this={logBox}>{log.join('\n')}</div>
-        {/if}
+      {#each notes as n}<p class="lead">{n}</p>{/each}
+      {#if savedPath}<div class="note">Khi in, chọn khổ <b>A4</b>, <b>in 2 mặt</b> và <b>lật theo cạnh dài</b> (Flip on long edge).</div>{/if}
+
+      <div class="list">
+        {#each result.merged.entries as e}
+          <div class="row">
+            <span class="name" title={e.name}>{e.name}</span>
+            <span class="what">{e.pages} trang</span>
+            {#if e.blank}<span class="chip">Thêm 1 trang trắng</span>{/if}
+          </div>
+        {/each}
       </div>
     {/if}
   </div>
 
-  <footer class="dp-foot">
-    <div class="speed-group" role="group" aria-label="Tốc độ xuất PDF">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M8.8 2 3.5 9h4.2l-.5 5 5.3-7H8.3L8.8 2Z" />
-      </svg>
-      <span class="speed-lbl">Tốc độ:</span>
-      <div class="speed-pills">
-        {#each DUPLEX_SPEED_MODES as mode (mode.value)}
-          <button
-            type="button"
-            class:active={speed === mode.value}
-            disabled={running}
-            title={mode.hint}
-            on:click={() => (speed = mode.value)}
-          >
-            {mode.label}
-          </button>
-        {/each}
-      </div>
-    </div>
-
-    <div class="foot-actions">
-      {#if running && !pending}
-        <button type="button" class="btn-stop" on:click={stopExport} disabled={cancelled}>
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
-          </svg>
-          <span>{cancelled ? 'Đang dừng…' : 'Dừng'}</span>
-        </button>
+  <div class="foot">
+    {#if step === 'select'}
+      <span class="grow" role="status">
+        {#if target.length}
+          Đã chọn {target.length} sheet{redChosen && redChosen < target.length ? `, trong đó ${redChosen} sheet đỏ` : ''}{outside ? ` · ${outside} sheet không hiện trong bộ lọc` : ''}
+        {:else}Chưa chọn sheet nào{/if}
+      </span>
+      <button type="button" on:click={close}>Hủy</button>
+      <button type="button" class="main" on:click={start} disabled={!target.length || loading}>Xuất PDF {target.length || ''} sheet</button>
+    {:else if step === 'run'}
+      {#if busy}
+        <span class="grow">{cancelled ? 'Đang dừng, vui lòng đợi…' : ''}</span>
+        <button type="button" class="stop" on:click={stopExport} disabled={cancelled}>{cancelled ? 'Đang dừng…' : 'Dừng'}</button>
       {:else}
-        <button type="button" class="btn-cancel" on:click={close} disabled={running}>Đóng</button>
+        <button type="button" on:click={backToSelect}>Quay lại</button>
+        <span class="grow"></span>
+        <button type="button" class="main" on:click={start}>{cache.size ? `Xuất tiếp ${queue.length - cache.size} sheet` : 'Thử lại'}</button>
       {/if}
-
-      {#if pending && !running}
-        <button type="button" class="btn-primary" on:click={savePending}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 13h10M8 2.5v7.5m0 0-3-3m3 3 3-3" />
-          </svg>
-          <span>Lưu PDF</span>
-        </button>
+    {:else}
+      <button type="button" on:click={backToSelect} disabled={!!busy}>{result?.bytes ? 'Bỏ PDF này' : 'Xuất sheet khác'}</button>
+      <span class="grow"></span>
+      {#if result?.bytes}
+        <button type="button" class="main" on:click={save} disabled={!!busy}>Lưu PDF</button>
       {:else}
-        <button type="button" class="btn-primary" on:click={start} disabled={running || !chosenCount}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4.5 5.5V2h7v3.5" />
-            <rect x="2" y="5.5" width="12" height="6" rx="1" />
-            <path d="M4.5 9.5h7V14h-7z" />
-          </svg>
-          <span>{running ? 'Đang xuất PDF…' : `Xuất PDF (${chosenCount})`}</span>
-        </button>
+        <button type="button" class="main" on:click={close} disabled={!!busy}>Xong</button>
       {/if}
-    </div>
-  </footer>
+    {/if}
+  </div>
 </dialog>
 
 <style>
-  .duplex {
-    width: min(740px, 95vw);
-    max-height: 92vh;
-    padding: 0;
-    border: 1px solid #b8c7d5;
-    border-radius: 12px;
-    background: #fff;
-    color: #1e293b;
-    font: 13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
-    box-shadow: 0 24px 60px #0f172a42;
-    box-sizing: border-box;
-  }
-
-  .duplex[open] {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .duplex::backdrop {
-    background: #0f172a66;
-  }
-
-  .dp-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 18px 12px;
-    border-bottom: 1px solid #e2e8f0;
-    background: #f8fafc;
-  }
-
-  .head-left {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .head-title-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .title-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
-    background: #e6f4ea;
-    color: #15803d;
-    flex-shrink: 0;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 700;
-    color: #0f172a;
-    letter-spacing: -0.01em;
-  }
-
-  .source-badge {
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 99px;
-    background: #e0f2fe;
-    color: #0369a1;
-    white-space: nowrap;
-  }
-
-  .source-badge.live {
-    background: #dcfce7;
-    color: #15803d;
-  }
-
-  .book-badge {
-    max-width: 260px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 99px;
-    background: #e2e8f0;
-    color: #334155;
-  }
-
-  .desc {
-    margin: 5px 0 0;
-    color: #64748b;
-    font-size: 12px;
-  }
-
-  .close-x {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: #64748b;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .close-x:hover:enabled {
-    background: #e2e8f0;
-    color: #0f172a;
-    border-color: transparent;
-  }
-
-  .dp-body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 14px 18px;
-    overflow: auto;
-    flex: 1;
-    min-height: 0;
-  }
-
-  .filter-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .filter-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border: 1px solid #cbd5e1;
-    border-radius: 99px;
-    background: #fff;
-    color: #334155;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background 0.12s, border-color 0.12s, color 0.12s;
-  }
-
-  .filter-chip:hover:enabled {
-    background: #f1f5f9;
-    border-color: #94a3b8;
-  }
-
-  .filter-chip.active {
-    background: #ecfdf5;
-    border-color: #16a34a;
-    color: #166534;
-    font-weight: 600;
-  }
-
-  .color-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
-  .color-dot.white-dot {
-    border: 1.5px solid #94a3b8;
-  }
-
-  .chip-count {
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 0 6px;
-    border-radius: 99px;
-    background: #f1f5f9;
-    color: #475569;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .filter-chip.active .chip-count {
-    background: #dcfce7;
-    color: #15803d;
-  }
-
-  .controls-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .search-wrap {
-    position: relative;
-    flex: 1 1 220px;
-    display: flex;
-    align-items: center;
-  }
-
-  .search-ico {
-    position: absolute;
-    left: 10px;
-    color: #64748b;
-    pointer-events: none;
-  }
-
-  .search-wrap input {
-    width: 100%;
-    padding: 6px 28px 6px 30px;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    background: #fff;
-    font-size: 13px;
-    color: #0f172a;
-  }
-
-  .search-wrap input:focus {
-    outline: none;
-    border-color: #16a34a;
-    box-shadow: 0 0 0 2px #16a34a22;
-  }
-
-  .clear-q {
-    position: absolute;
-    right: 6px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: #64748b;
-  }
-
-  .clear-q:hover:enabled {
-    background: #e2e8f0;
-    color: #0f172a;
-  }
-
-  .toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .toolbar button {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 6px 10px;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    background: #f8fafc;
-    color: #334155;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .toolbar button:hover:enabled {
-    background: #eef2f6;
-    border-color: #94a3b8;
-    color: #0f172a;
-  }
-
-  .spin {
-    animation: dp-spin 0.8s linear infinite;
-  }
-
-  @keyframes dp-spin {
-    to { transform: rotate(360deg); }
-  }
-
-  .list-wrap {
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    overflow: hidden;
-    background: #fff;
-  }
-
-  .list {
-    height: 230px;
-    overflow: auto;
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 12px 7px 0;
-    border-bottom: 1px solid #f1f5f9;
-    cursor: pointer;
-    user-select: none;
-    transition: background 0.1s;
-  }
-
-  .row:last-child {
-    border-bottom: 0;
-  }
-
-  .row:hover {
-    background: #f8fafc;
-  }
-
-  .row.selected {
-    background: #f0fdf4;
-  }
-
-  .row-accent {
-    width: 4px;
-    align-self: stretch;
-    flex-shrink: 0;
-    border-radius: 0 2px 2px 0;
-  }
-
-  .row input[type="checkbox"] {
-    width: 15px;
-    height: 15px;
-    margin: 0;
-    accent-color: #16a34a;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .name {
-    font-weight: 600;
-    color: #1e293b;
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .name.red {
-    color: #b91c1c;
-  }
-
-  .name.green {
-    color: #15803d;
-  }
-
-  .hidden-tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 1px 7px;
-    border-radius: 99px;
-    background: #f1f5f9;
-    color: #64748b;
-    font-size: 11px;
-    font-weight: 500;
-    flex-shrink: 0;
-  }
-
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 100%;
-    padding: 24px 12px;
-    color: #64748b;
-    text-align: center;
-  }
-
-  .list-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding: 6px 12px;
-    border-top: 1px solid #e2e8f0;
-    background: #f8fafc;
-    font-size: 12px;
-    color: #475569;
-  }
-
-  .list-foot strong {
-    color: #0f172a;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .hint {
-    color: #94a3b8;
-    font-size: 11.5px;
-  }
-
-  .progress-block {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .progress-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 12px;
-  }
-
-  .progress-pct {
-    font-weight: 700;
-    color: #15803d;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .progress-eta {
-    color: #475569;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .throttle-pill {
-    margin-left: auto;
-    padding: 1px 8px;
-    border-radius: 99px;
-    background: #fef3c7;
-    color: #92400e;
-    font-size: 11.5px;
-    font-weight: 500;
-  }
-
-  .progress-track {
-    height: 8px;
-    border-radius: 99px;
-    background: #e2e8f0;
-    overflow: hidden;
-  }
-
-  .progress-fill {
-    height: 100%;
-    border-radius: 99px;
-    background: #16a34a;
-    transition: width 0.2s ease;
-  }
-
-  .progress-fill.done {
-    background: #15803d;
-  }
-
-  .status-box {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 8px 11px;
-    border-radius: 7px;
-    border: 1px solid #e2e8f0;
-    background: #f8fafc;
-    color: #334155;
-    font-size: 12.5px;
-    line-height: 1.5;
-  }
-
-  .status-box.error {
-    background: #fef2f2;
-    border-color: #fecaca;
-    color: #b91c1c;
-  }
-
-  .status-box.success {
-    background: #f0fdf4;
-    border-color: #bbf7d0;
-    color: #166534;
-  }
-
-  .status-ico {
-    display: inline-flex;
-    margin-top: 2px;
-    flex-shrink: 0;
-  }
-
-  .status-text {
-    white-space: pre-wrap;
-    font-weight: 500;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .saved-box {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 10px;
-    border-radius: 6px;
-    background: #eff6ff;
-    border: 1px solid #bfdbfe;
-    color: #1d4ed8;
-    font-size: 12px;
-  }
-
-  .saved-box svg {
-    flex-shrink: 0;
-  }
-
-  .saved-path {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .log-section {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .log-toggle {
-    align-self: flex-start;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 6px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: #475569;
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .log-toggle:hover:enabled {
-    background: #f1f5f9;
-    color: #0f172a;
-  }
-
-  .log-toggle svg {
-    transition: transform 0.15s ease;
-  }
-
-  .log-toggle svg.rotated {
-    transform: rotate(90deg);
-  }
-
-  .log {
-    height: 92px;
-    overflow: auto;
-    padding: 8px 10px;
-    border-radius: 6px;
-    border: 1px solid #e2e8f0;
-    background: #f8fafc;
-    color: #334155;
-    font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
-    white-space: pre-wrap;
-  }
-
-  .dp-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 12px 18px;
-    border-top: 1px solid #e2e8f0;
-    background: #f8fafc;
-  }
-
-  .speed-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: #475569;
-    font-size: 12.5px;
-  }
-
-  .speed-lbl {
-    font-weight: 600;
-  }
-
-  .speed-pills {
-    display: inline-flex;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #fff;
-  }
-
-  .speed-pills button {
-    border: 0;
-    border-right: 1px solid #e2e8f0;
-    border-radius: 0;
-    padding: 4px 9px;
-    font-size: 12px;
-    font-weight: 500;
-    background: transparent;
-    color: #475569;
-  }
-
-  .speed-pills button:last-child {
-    border-right: 0;
-  }
-
-  .speed-pills button:hover:enabled {
-    background: #f1f5f9;
-    color: #0f172a;
-  }
-
-  .speed-pills button.active {
-    background: #16a34a;
-    color: #fff;
-    font-weight: 600;
-  }
-
-  .foot-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-  }
-
-  .btn-cancel {
-    padding: 8px 14px;
-    border: 1px solid #cbd5e1;
-    border-radius: 7px;
-    background: #fff;
-    color: #334155;
-    font-weight: 600;
-  }
-
-  .btn-cancel:hover:enabled {
-    background: #f1f5f9;
-    border-color: #94a3b8;
-  }
-
-  .btn-stop {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 14px;
-    border: 1px solid #fecaca;
-    border-radius: 7px;
-    background: #fef2f2;
-    color: #dc2626;
-    font-weight: 600;
-  }
-
-  .btn-stop:hover:enabled {
-    background: #fee2e2;
-    border-color: #f87171;
-  }
-
-  .btn-primary {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 8px 18px;
-    border: 0;
-    border-radius: 7px;
-    background: #16a34a;
-    color: #fff;
-    font-size: 13.5px;
-    font-weight: 600;
-    box-shadow: 0 1px 2px #0f172a1a;
-  }
-
-  .btn-primary:hover:enabled {
-    background: #15803d;
-  }
-
-  .btn-primary:active:enabled {
-    background: #166534;
-  }
-
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
+  .filters button{display:inline-flex;align-items:center;gap:6px}
+  .two{grid-template-columns:repeat(2,1fr)}
+  .speed{align-items:center!important}
+  .row .grow{width:auto}
+  .path{margin-top:2px;overflow-wrap:anywhere;user-select:text}
+  .note.ok{background:#e6f4ea;color:#0d5626}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0}
+  .stats div{padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px}
+  .stats dt{font-size:12px;font-weight:400;color:#4a5b6b}
+  .stats dd{font-size:20px;font-weight:700}
+  @media (max-width:640px){.two{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
 </style>

@@ -5,17 +5,19 @@
   import SheetTabs from './lib/SheetTabs.svelte';
   import OverlayPresets from './lib/OverlayPresets.svelte';
   import GoogleSheetDialog from './lib/GoogleSheetDialog.svelte';
-  import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,savePdfProgress} from './lib/files.js';
+  import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,forgetDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,savePdfProgress} from './lib/files.js';
   import {findMatchingSheet,resolvePdfEntryStatus} from './lib/pdf/pdf-folder.js';
   import {countDoneSheets} from './lib/sheet-done.js';
   import {rememberRecentSheet} from './lib/gsheet-url.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
   import {defaultOverlay,normalizeOverlay,overlayTarget,overlayColumns,assertOverlayEdit} from './lib/text-overlay.js';
-  import {chord,defaultKeys,validShortcut,isPdfPageAction,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
+  import {chord,defaultKeys,validShortcut,isPdfPageAction,isReloadKey,normalizeKeymap,shortcutAction,stepValue} from './lib/keys.js';
   import {normalizePaneMode,paneVisible,showPaneMode,hidePaneMode,paneColumn,paneSize} from './lib/pane-layout.js';
   import {shouldAlignRight} from './lib/ui/popover.js';
+  import SelectMenu from './lib/ui/SelectMenu.svelte';
   import {createIntegrationHub} from './lib/services/connector-registry.js';
   import {registerWorkspaceTools} from './lib/services/register-workspace-tools.js';
+  const STEP_PRESETS=[20,40,80,100,160,250,400,800].map(v=>({value:String(v),label:String(v)}));
   const integrationHub=createIntegrationHub();
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
@@ -124,7 +126,7 @@
   function error(e){tell(e?.message||e)}
   function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,excelZoom,quickHighlightColor,autoMatchSheet}));return true;}catch{return false;}}
   function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
-  function adjust(kind,input){const n=stepValue(input.value,steps[kind]);steps={...steps,[kind]:n};input.value=n;remember()}
+  function adjust(kind,text){steps={...steps,[kind]:stepValue(text,steps[kind])};remember()}
   function dialogOpen(){return !!document.querySelector('dialog[open]')}
   function show(d){menu=false;viewMenu=false;settingsMenu=false;if(!d.open)d.showModal()}
   function showKeys(){draft={...keymap};recording='';keyIssue='';show(prefs)}
@@ -309,6 +311,7 @@
         marks=[];
         switched=true;
         await closeFile(old).catch(()=>{});
+        restoreNotice='';
         try{await rememberDocument(file);}
         catch(e){restoreNotice='Đã mở tệp nhưng chưa nhớ được cho lần sau: '+String(e?.message||e);}
       }catch(e){
@@ -361,6 +364,8 @@
       if(!(await guard('mở Google Sheet')))return false;
       const loaded=await excel.loadGoogleSheet(url);
       excelFile={...loaded,kind:'gsheet'};
+      restoreNotice='';
+      forgetDocument('excel').catch(()=>{});
       rememberRecentSheet(localStorage,loaded);
       revealPane('excel');
       marks=[];
@@ -405,6 +410,7 @@
       revealPane(kind);
       marks=[];
       if(old&&!old.liveSync)await closeFile(old).catch(()=>{});
+      restoreNotice='';
       try{await rememberDocument(file);}
       catch(e){restoreNotice='Đã mở tệp nhưng chưa nhớ được cho lần sau: '+String(e?.message||e);}
     });
@@ -458,6 +464,7 @@
   function handleKey(e){
     if(e.isComposing||e.keyCode===229)return;
     const code=chord(e);
+    if(isReloadKey(code))e.preventDefault();
     if(prefs?.open&&recording){
       if(!code)return;
       e.preventDefault();e.stopPropagation();
@@ -475,6 +482,8 @@
       else if(code==='Escape'){e.preventDefault();e.stopPropagation();cancelOverlayEdit();}
       return;
     }
+    // Danh sách chọn đang mở tự xử lý các phím này; phím tắt khác vẫn hoạt động.
+    if(/^(?:Arrow(?:Up|Down)|Enter|Escape|Tab|Home|End)$/.test(code)&&e.target?.closest?.('[role="combobox"][aria-expanded="true"]'))return;
     if(dialogOpen())return;
     const input=inputFocus(e.target);
     const protectedFocus=!!e.target?.closest?.('.excel-slot,.sheet-switch,[role="tablist"],.cell-tools,.menulist,button,a[href],[role="button"]');
@@ -605,7 +614,6 @@
         </svg>
       </button>
     {/if}
-    <datalist id="px-presets">{#each [20,40,80,100,160,250,400,800] as v}<option value={v}></option>{/each}</datalist>
     <div class="tools-menu-wrap">
       <button class:view-active={toolsMenu} aria-expanded={toolsMenu} aria-haspopup="menu"
         on:click={()=>{toolsMenu=!toolsMenu;menu=false;viewMenu=false;settingsMenu=false;}}>Công cụ hồ sơ ▾</button>
@@ -667,8 +675,8 @@
           {#each ['excel','pdf'] as kind}
             <label class="setting-row">
               <span>{kind==='excel'?'Excel px':'PDF px'}</span>
-              <input aria-label={kind+' pixel mỗi nấc'} type="text" inputmode="decimal" list="px-presets" value={steps[kind]}
-                on:change={e=>adjust(kind,e.currentTarget)} on:keydown={e=>{if(e.key==='Enter')e.currentTarget.blur()}}/>
+              <SelectMenu editable size="sm" width="76px" align="right" inputmode="decimal" ariaLabel={kind+' pixel mỗi nấc'}
+                value={String(steps[kind])} options={STEP_PRESETS} onchange={text=>adjust(kind,text)}/>
             </label>
           {/each}
         </div>

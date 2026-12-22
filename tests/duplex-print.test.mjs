@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import {
   DUPLEX_FILTERS, colorType, isPrintableName, printableTabs, countByColor, filterTabs, verifySelection,
-  exportDuplexBatch, mergeDuplex, duplexLogLine, duplexFileName, duplexSummary, formatEta, unpackPdfParts
+  exportDuplexBatch, mergeDuplex, duplexFileName, duplexColorNotes, formatEta, unpackPdfParts
 } from '../src/lib/duplex-print.js';
 import { WorkbookModel } from '../src/lib/workbook-model.js';
 import { LocalWorkbookProvider } from '../src/lib/services/sheet-provider.js';
@@ -29,6 +29,9 @@ const tabs = [
 
 test('tab colours and names are classified like the Apps Script', () => {
   assert.equal(colorType('#ea3323'), 'red');
+  assert.equal(colorType('#C00000'), 'red');
+  assert.equal(colorType('#EA4335'), 'red');
+  assert.equal(colorType('#CC0000'), 'red');
   assert.equal(colorType('#FFFFFF'), 'white');
   assert.equal(colorType(''), 'white');
   assert.equal(colorType('#00b050'), 'green');
@@ -43,6 +46,10 @@ test('tab colours and names are classified like the Apps Script', () => {
   assert.deepEqual(filterTabs(list).map(t => t.id), ['1', '5']);
   assert.deepEqual(filterTabs(list, 'all', '2-').map(t => t.id), ['5', '6']);
   assert.equal(filterTabs(list, 'white')[0].hidden, true);
+
+  const allTabs = printableTabs(tabs, { includeNonNumeric: true });
+  assert.deepEqual(allTabs.map(t => t.name), ['1-01', 'Mẫu scan', '1-02', '1-03', '2-01', '2-02']);
+  assert.equal(verifySelection([allTabs[1]], allTabs, { includeNonNumeric: true })[0].name, 'Mẫu scan');
 });
 
 test('selection is rejected when a sheet was renamed or removed', () => {
@@ -58,26 +65,59 @@ test('odd-page records get one blank page so every record starts on a front side
     { name: '1-01', bytes: await pdfWith(3) },
     { name: '1-02', bytes: await pdfWith(2) },
     { name: '1-03', bytes: await pdfWith(1, [600, 400]) },
-  ], PDFDocument, e => logs.push(duplexLogLine(e)));
+  ], PDFDocument, e => logs.push([e.name, e.pages, e.blank]));
   assert.equal(merged.originalPages, 6);
   assert.equal(merged.blankPages, 2);
   assert.equal(merged.totalPages, 8);
   assert.equal(merged.sheets, 4);
   assert.deepEqual(logs, [
-    '1-01 | 3 trang | Thêm 1 trang trắng',
-    '1-02 | 2 trang | Không cần thêm trang trắng',
-    '1-03 | 1 trang | Thêm 1 trang trắng',
+    ['1-01', 3, true],
+    ['1-02', 2, false],
+    ['1-03', 1, true],
   ]);
   const out = await PDFDocument.load(merged.bytes);
   assert.equal(out.getPageCount(), 8);
   // Each record starts on an odd (front) page: 1, 5, 7.
   const blank = out.getPage(7).getSize();
   assert.deepEqual([blank.width, blank.height], [600, 400]);
-  const text = duplexSummary({ selected: 3, merged, colors: { cleared: ['1-01'], kept: [], skipped: [] }, nonRed: 2, redLeft: 0 });
-  assert.match(text, /Trang trắng đã chèn: 2/);
-  assert.match(text, /Số tờ giấy in hai mặt: 4/);
-  assert.match(text, /Số sheet giữ nguyên màu: 2/);
   assert.equal(duplexFileName('Mục lục 2026', 3), 'IN_2_MAT - Mục lục 2026 - 3 HO SO.pdf');
+});
+
+test('colour notes mention only what happened and remind local users to save', () => {
+  assert.deepEqual(duplexColorNotes(null), []);
+  assert.deepEqual(duplexColorNotes({ cleared: [], kept: [], skipped: [] }), []);
+  assert.doesNotMatch(duplexColorNotes({ cleared: ['1-01'], kept: [], skipped: [] })[0], /Ctrl\+S/);
+  const notes = duplexColorNotes({ cleared: ['1-01'], kept: ['1-02'], skipped: ['1-03'] }, { local: true });
+  assert.match(notes[0], /1 sheet.*Ctrl\+S/);
+  assert.match(notes[1], /1-02/);
+  assert.match(notes[2], /1-03/);
+});
+
+test('stopping while merging aborts before a PDF is produced', async () => {
+  const seen = [];
+  const parts = [{ name: 'a', bytes: await pdfWith(1) }, { name: 'b', bytes: await pdfWith(1) }];
+  await assert.rejects(mergeDuplex(parts, PDFDocument, async e => {
+    await new Promise(r => setTimeout(r, 1));
+    seen.push(e.name);
+    throw Error('Đã dừng theo yêu cầu.');
+  }), /Đã dừng/);
+  assert.deepEqual(seen, ['a']);
+});
+
+test('a retry exports only the sheets missing from the previous attempt', async () => {
+  const selected = ['1', '2', '3'].map(id => ({ id, name: '1-0' + id }));
+  const cache = new Map(), calls = [];
+  let broken = true;
+  const exportOne = async tab => {
+    calls.push(tab.id);
+    if (tab.id === '2' && broken) throw Error('HTTP 500');
+    return new Uint8Array([Number(tab.id)]);
+  };
+  await assert.rejects(exportDuplexBatch(selected, exportOne, { concurrency: 1, cache }), /HTTP 500/);
+  broken = false;
+  const parts = await exportDuplexBatch(selected, exportOne, { concurrency: 1, cache });
+  assert.deepEqual(calls, ['1', '2', '2', '3']);
+  assert.deepEqual(parts.map(p => p.bytes[0]), [1, 2, 3]);
 });
 
 test('an empty export aborts the whole merge', async () => {

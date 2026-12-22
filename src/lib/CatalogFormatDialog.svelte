@@ -1,272 +1,373 @@
 <script>
-  import { catalogFormatSummary } from './catalog-format.js';
-  import { tabsInRange, estimateSeconds, formatDuration, batchSummary, batchCounts, cleanError } from './catalog-batch.js';
+  import { tick } from 'svelte';
+  import './ui/tool-dialog.css';
+  import SelectMenu from './ui/SelectMenu.svelte';
+  import {
+    CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
+  } from './catalog-format.js';
+  import { tabsInRange, estimateSeconds, formatDuration, batchCounts, cleanError } from './catalog-batch.js';
 
   export let spreadsheetId = '';
   /** { gsheetPrintTabs } */
   export let api = {};
   export let currentSheetId = '';
-  /** (tabs, { apply, options, onProgress, isCancelled }) => Promise<{ results }> */
+  /** (tabs, { apply, options, onProgress, isCancelled }) => Promise<{ results, info? }> */
   export let run = async () => ({ results: [] });
+  /** Mở một sheet trong khung Excel để người dùng tự sửa. */
+  export let onopensheet = () => {};
 
-  let dialog, tabs = [], loading = false, loadError = '';
-  let scope = 'range', fromName = '', toName = '';
-  let digitsOnly = true, skipHidden = false;
+  const STEPS = [['select', 'Chọn sheet'], ['review', 'Xem trước'], ['done', 'Kết quả']];
+  const FILTERS = [['all', 'Tất cả'], ['ready', 'Sẵn sàng'], ['warn', 'Có lưu ý'], ['skipped', 'Sai mẫu'], ['error', 'Lỗi'], ['pending', 'Chưa kiểm tra']];
+  const DONE_FILTERS = { ready: 'Đã xong', warn: 'Đã xong, có lưu ý', pending: 'Chưa chạy' };
+  const LABELS = { ready: 'Sẵn sàng', warn: 'Có lưu ý', skipped: 'Sai mẫu', error: 'Lỗi', pending: 'Chưa kiểm tra' };
+
+  let dialog, heading, listBox;
+  let tabs = [], loadedId = '', loading = false, loadError = '';
+  let step = 'select', busy = ''; // busy: '' | 'check' | 'apply'
+  let resume = false;
+
+  // Bước 1
+  let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
+  let fromId = '', toId = '';
   let removeEmptyRows = true, trimGrid = true, whiteBackground = false;
-  let phase = 'idle'; // idle | preview | previewed | apply | applied
-  let results = new Map(), previewKey = '', cancelled = false;
-  let progress = 0, current = '', waitNote = '', startedAt = 0, eta = '', summary = '', summaryError = false;
-  let expanded = '';
 
-  $: byName = new Map(tabs.map(t => [t.name, t]));
-  $: fromTab = byName.get(fromName.trim());
-  $: toTab = byName.get(toName.trim());
+  // Bước 2–3
+  let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
+  let filter = 'all', expanded = '', message = '';
+  let cancelled = false, progress = { done: 0, total: 0 }, current = '', waitNote = '', eta = '';
+
   $: currentTab = tabs.find(t => t.id === currentSheetId);
-  $: target = scope === 'current'
-    ? (currentTab ? [currentTab] : [])
-    : (fromTab && toTab ? tabsInRange(tabs, fromTab.id, toTab.id, { digitsOnly, skipHidden }) : []);
+  $: eligible = eligibleTabs(tabs, { digitsOnly, skipHidden });
+  $: tabOptions = eligible.map(t => ({ value: t.id, label: t.name, dot: t.color }));
+  $: visible = eligibleTabs(eligible, { digitsOnly: false, query });
+  $: target = eligible.filter(t => chosen.has(t.id));
+  $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
+  $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
   $: options = { removeEmptyRows, trimGrid, whiteBackground };
-  $: key = JSON.stringify([target.map(t => t.id), options]);
-  $: if (previewKey && key !== previewKey && (phase === 'previewed' || phase === 'applied')) resetPreview();
-  $: busy = phase === 'preview' || phase === 'apply';
-  $: okTabs = target.filter(t => results.get(t.id)?.status === 'ok');
-  $: counts = batchCounts([...results.values()]);
+
+  $: results = step === 'done' ? applied : checks;
+  $: counts = groupCounts(batch, results);
+  $: if (filter !== 'all' && !counts[filter]) filter = 'all';
+  $: rows = filter === 'all' ? batch : batch.filter(t => resultGroup(results.get(t.id)) === filter);
+  $: okTabs = batch.filter(t => checks.get(t.id)?.status === 'ok' && !excluded.has(t.id));
+  $: redo = batch.filter(t => ['error', 'pending'].includes(resultGroup(results.get(t.id))));
+  $: totals = batchCounts(okTabs.map(t => checks.get(t.id)));
+  $: doneCounts = batchCounts([...applied.values()]);
 
   export async function show() {
     if (!dialog?.open) dialog?.showModal();
     if (busy) return;
+    const keep = resume && loadedId === spreadsheetId;
+    resume = false;
+    if (!keep) reset();
     await loadTabs();
-    if (currentTab) {
-      if (!byName.has(fromName)) fromName = currentTab.name;
-      if (!byName.has(toName)) toName = currentTab.name;
-    }
+    if (keep) reconcile();
+    else if (!chosen.size) pickCurrent();
+  }
+
+  function reset() {
+    if (loadedId !== spreadsheetId) tabs = [];
+    step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = '';
+    clearResults();
+  }
+
+  function clearResults() {
+    batch = []; checks = new Map(); applied = new Map(); excluded = new Set();
+    filter = 'all'; expanded = ''; message = '';
   }
 
   function close() { if (!busy) dialog?.close(); }
 
   async function loadTabs() {
+    const id = spreadsheetId;
     loading = true; loadError = '';
     try {
-      tabs = (await api.gsheetPrintTabs(spreadsheetId)).tabs || [];
+      const list = (await api.gsheetPrintTabs(id)).tabs || [];
+      if (id === spreadsheetId) { tabs = list; loadedId = id; }
     } catch (e) {
       loadError = cleanError(e).message;
     } finally {
       loading = false;
     }
+    await tick();
   }
 
-  function resetPreview() {
-    results = new Map(); previewKey = ''; phase = 'idle'; summary = ''; progress = 0; expanded = '';
+  // Tab có thể đã đổi tên hoặc bị xóa trong lúc người dùng rời hộp thoại để sửa sheet.
+  function reconcile() {
+    const byId = new Map(tabs.map(t => [t.id, t]));
+    for (const old of batch) if (byId.get(old.id)?.name !== old.name) checks.delete(old.id);
+    batch = batch.filter(t => byId.has(t.id)).map(t => byId.get(t.id));
+    checks = checks;
+    if (!batch.length) step = 'select';
   }
 
-  function pick(which, tab) {
-    if (!tab) return;
-    if (which === 'from') fromName = tab.name; else toName = tab.name;
+  function pickCurrent() {
+    if (!currentTab) return;
+    if (!/^\d/.test(currentTab.name)) digitsOnly = false;
+    if (currentTab.hidden) skipHidden = false;
+    query = '';
+    chosen = new Set([currentTab.id]);
+    anchor = currentTab.id;
   }
 
-  async function execute(apply) {
-    const list = apply ? okTabs : target;
+  function toggle(e, tab) {
+    chosen = toggleTab(chosen, visible, tab.id, e.currentTarget.checked, { shift: e.shiftKey, anchor });
+    anchor = tab.id;
+  }
+
+  function toggleVisible() {
+    const next = new Set(chosen);
+    for (const t of visible) if (allVisibleChosen) next.delete(t.id); else next.add(t.id);
+    chosen = next;
+  }
+
+  function toggleExcluded(id) {
+    const next = new Set(excluded);
+    if (!next.delete(id)) next.add(id);
+    excluded = next;
+  }
+
+  async function goTo(next) {
+    step = next; filter = 'all'; expanded = '';
+    await tick();
+    heading?.focus();
+  }
+
+  function back() { clearResults(); goTo('select'); }
+
+  function openSheet(tab) {
+    // Sheet sắp được sửa tay nên kết quả kiểm tra cũ không còn đúng.
+    if (step === 'done') {
+      batch = batch.filter(t => applied.get(t.id)?.status !== 'ok');
+      checks = new Map(); applied = new Map();
+    } else { checks.delete(tab.id); checks = checks; }
+    step = 'review'; filter = 'all'; expanded = ''; message = '';
+    resume = true;
+    dialog.close();
+    onopensheet(tab.id);
+  }
+
+  async function execute(list, apply) {
     if (!list.length || busy) return;
-    cancelled = false; summary = ''; summaryError = false; progress = 0; waitNote = ''; current = '';
-    startedAt = Date.now();
+    busy = apply ? 'apply' : 'check';
+    cancelled = false; message = ''; waitNote = ''; current = '';
+    progress = { done: 0, total: list.length };
     eta = formatDuration(estimateSeconds(list.length, apply));
-    if (!apply) results = new Map();
-    phase = apply ? 'apply' : 'preview';
-    const keyAtStart = key;
+    const startedAt = Date.now();
+    const store = result => {
+      if (apply) { applied.set(result.tab.id, result); applied = applied; }
+      else { checks.set(result.tab.id, result); checks = checks; }
+    };
     try {
       const out = await run(list, {
         apply,
         options,
         isCancelled: () => cancelled,
         onProgress: ev => {
-          current = ev.tab?.name || '';
-          if (ev.phase === 'wait') { waitNote = `Google đang giới hạn tốc độ – tự chờ ${Math.round(ev.waitMs / 1000)} giây rồi chạy tiếp…`; return; }
-          waitNote = '';
-          if (ev.phase === 'done') {
-            results.set(ev.tab.id, apply ? { ...ev.result, applied: ev.result.status === 'ok' } : ev.result);
-            results = results;
-            progress = Math.round(((ev.index + 1) / ev.total) * 100);
-            const elapsed = (Date.now() - startedAt) / 1000;
-            eta = formatDuration((elapsed / (ev.index + 1)) * (ev.total - ev.index - 1));
+          current = ev.tab?.id || '';
+          if (ev.phase === 'wait') {
+            waitNote = ev.waitMs ? `Google đang bận – tự chờ ${Math.round(ev.waitMs / 1000)} giây rồi chạy tiếp.` : '';
+            return;
           }
+          waitNote = '';
+          if (ev.phase === 'run') { scrollToCurrent(); return; }
+          store(ev.result);
+          current = '';
+          const done = ev.index + 1;
+          progress = { done, total: ev.total };
+          eta = formatDuration(((Date.now() - startedAt) / 1000 / done) * (ev.total - done));
         },
       });
-      for (const r of out.results || []) results.set(r.tab.id, apply ? { ...r, applied: r.status === 'ok' } : r);
-      results = results;
-      summary = batchSummary(out.results || [], apply);
-      summaryError = (out.results || []).some(r => r.status === 'error');
-      previewKey = keyAtStart;
-      phase = apply ? 'applied' : 'previewed';
+      for (const r of out.results || []) store(r);
+      if (apply) {
+        if ((out.results || []).some(r => r.status === 'ok') && !out.info)
+          message = 'Đã ghi lên Google nhưng chưa tải lại được dữ liệu. Hãy tải lại Google Sheet trước khi sửa tiếp.';
+        batch = list;
+        await goTo('done');
+      }
     } catch (e) {
-      summary = 'Lỗi: ' + cleanError(e).message;
-      summaryError = true;
-      phase = 'idle';
+      message = cleanError(e).message;
+      // Lỗi sau khi đã ghi một phần: vẫn phải cho biết sheet nào đã đổi trên Google.
+      if (apply && applied.size) {
+        batch = list;
+        await goTo('done');
+      }
     } finally {
-      waitNote = ''; current = '';
+      busy = ''; waitNote = ''; current = '';
     }
   }
 
-  function statusLabel(r) {
-    if (!r) return busy ? '…' : '';
-    if (r.applied) return 'Đã chuẩn hóa';
-    return { ok: 'Hợp lệ', skipped: 'Sai mẫu', error: 'Lỗi', cancelled: 'Chưa chạy' }[r.status] || r.status;
+  async function scrollToCurrent() {
+    await tick();
+    listBox?.querySelector('.row.running')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function startCheck() {
+    const list = target;
+    clearResults();
+    batch = list;
+    await goTo('review');
+    await execute(list, false);
+  }
+
+  async function recheck() {
+    const list = redo;
+    if (step === 'done') { clearResults(); batch = list; await goTo('review'); }
+    await execute(list, false);
   }
 </script>
 
-<dialog bind:this={dialog} class="cf" aria-label="Chuẩn hóa mục lục nhiều sheet" on:cancel|preventDefault={close}>
-  <header>
-    <div class="head-title">
-      <span class="title-ico" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M2.5 4h11M2.5 8h7.5M2.5 12h5.5" />
-          <path d="m11 10.5 1.5 1.5 2.5-3" />
-        </svg>
-      </span>
-      <h2>Chuẩn hóa mục lục – Mẫu 01-01</h2>
-    </div>
-    <button type="button" class="x" aria-label="Đóng" title="Đóng" on:click={close} disabled={busy}>
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-        <path d="M4 4l8 8M12 4l-8 8" />
-      </svg>
+<dialog bind:this={dialog} class="tool-dialog" aria-labelledby="cf-title" on:cancel|preventDefault={close}>
+  <div class="head">
+    <h2 id="cf-title" tabindex="-1" bind:this={heading}>Chuẩn hóa mục lục</h2>
+    <ol class="steps">
+      {#each STEPS as [id, label], i}
+        <li class:on={step === id} aria-current={step === id ? 'step' : undefined}><b>{i + 1}</b>{label}</li>
+      {/each}
+    </ol>
+    <button type="button" class="x" aria-label="Đóng" title={busy ? 'Hãy bấm Dừng trước khi đóng' : 'Đóng'} on:click={close} disabled={!!busy}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
     </button>
-  </header>
-
-  <fieldset disabled={busy}>
-    <div class="scope">
-      <label><input type="radio" bind:group={scope} value="current" /> Sheet đang mở{currentTab ? ` (${currentTab.name})` : ''}</label>
-      <label><input type="radio" bind:group={scope} value="range" /> Từ tab … đến tab …</label>
-    </div>
-
-    {#if scope === 'range'}
-      <div class="range">
-        <label class="pick">
-          <span>Từ tab</span>
-          <input list="cf-tabs" bind:value={fromName} placeholder="Gõ tên tab, vd 12-01" class:bad={fromName && !fromTab} />
-          <span class="quick">
-            <button type="button" on:click={() => pick('from', tabs[0])}>Đầu</button>
-            <button type="button" on:click={() => pick('from', currentTab)}>Đang mở</button>
-          </span>
-        </label>
-        <label class="pick">
-          <span>Đến tab</span>
-          <input list="cf-tabs" bind:value={toName} placeholder="Gõ tên tab, vd 12-40" class:bad={toName && !toTab} />
-          <span class="quick">
-            <button type="button" on:click={() => pick('to', currentTab)}>Đang mở</button>
-            <button type="button" on:click={() => pick('to', tabs[tabs.length - 1])}>Cuối</button>
-          </span>
-        </label>
-        <datalist id="cf-tabs">
-          {#each tabs as t (t.id)}<option value={t.name}>{t.hidden ? '(ẩn)' : ''}</option>{/each}
-        </datalist>
-      </div>
-      <div class="filters">
-        <label><input type="checkbox" bind:checked={digitsOnly} /> Chỉ sheet tên bắt đầu bằng số</label>
-        <label><input type="checkbox" bind:checked={skipHidden} /> Bỏ qua sheet ẩn</label>
-        <button type="button" class="link" on:click={loadTabs} disabled={loading}>{loading ? 'Đang tải…' : 'Tải lại danh sách tab'}</button>
-      </div>
-    {/if}
-
-    <div class="filters opts">
-      <label><input type="checkbox" bind:checked={removeEmptyRows} /> Xóa hàng trống giữa bảng</label>
-      <label><input type="checkbox" bind:checked={trimGrid} /> Cắt hàng/cột thừa</label>
-      <label title="Xóa cả màu đỏ đánh dấu lỗi"><input type="checkbox" bind:checked={whiteBackground} /> Nền trắng toàn bảng</label>
-    </div>
-  </fieldset>
-
-  {#if loadError}<div class="err">Không tải được danh sách tab: {loadError}</div>{/if}
-
-  <div class="meta">
-    <b>{target.length}</b> sheet trong phạm vi
-    {#if target.length}· ước tính {formatDuration(estimateSeconds(target.length, false))} kiểm tra + {formatDuration(estimateSeconds(target.length, true))} chuẩn hóa{/if}
   </div>
 
-  <div class="table" role="table" aria-label="Kết quả theo sheet">
-    <div class="tr th" role="row">
-      <span role="columnheader">Sheet</span><span role="columnheader">Dòng</span><span role="columnheader">Ô sửa</span>
-      <span role="columnheader">Hàng xóa</span><span role="columnheader">Lưu ý</span><span role="columnheader">Trạng thái</span>
-    </div>
-    {#each target as t (t.id)}
-      {@const r = results.get(t.id)}
-      <div class="tr" role="row" class:active={current === t.name}
-        on:click={() => (expanded = expanded === t.id ? '' : t.id)} on:keydown={e => e.key === 'Enter' && (expanded = expanded === t.id ? '' : t.id)} tabindex="0">
-        <span role="cell" class="name">{t.name}{#if t.hidden}<small> (ẩn)</small>{/if}</span>
-        <span role="cell">{r?.report ? r.report.dataRows : ''}</span>
-        <span role="cell">{r?.report ? r.report.fixedCount : ''}</span>
-        <span role="cell">{r?.report ? r.report.removedRows.length : ''}</span>
-        <span role="cell">{r?.report?.warnings?.length || ''}</span>
-        <span role="cell"><i class="chip {r?.applied ? 'done' : r?.status || ''}">{current === t.name ? (phase === 'apply' ? 'Đang ghi…' : 'Đang đọc…') : statusLabel(r)}</i></span>
+  <div class="body">
+    {#if step === 'select'}
+      <p class="lead">Chọn các sheet cần đưa về mẫu 01-01. Bước tiếp theo chỉ kiểm tra, chưa sửa gì.</p>
+
+      <div class="bar">
+        <input type="search" bind:value={query} placeholder="Tìm tên sheet…" aria-label="Tìm tên sheet" />
+        <button type="button" on:click={pickCurrent} disabled={!currentTab}>Chỉ sheet đang mở</button>
+        <button type="button" on:click={toggleVisible} disabled={!visible.length}>{allVisibleChosen ? 'Bỏ chọn' : 'Chọn'} tất cả ({visible.length})</button>
       </div>
-      {#if expanded === t.id && r}
-        <div class="detail">{r.report ? catalogFormatSummary(r.report) : r.message}</div>
+
+      <div class="bar range">
+        <label>Từ
+          <SelectMenu bind:value={fromId} options={tabOptions} ariaLabel="Từ sheet" placeholder="Sheet đầu…" width="170px" />
+        </label>
+        <label>đến
+          <SelectMenu bind:value={toId} options={tabOptions} ariaLabel="Đến sheet" placeholder="Sheet cuối…" width="170px" />
+        </label>
+        <button type="button" on:click={() => (chosen = new Set(rangeTabs.map(t => t.id)))} disabled={!rangeTabs.length}>Chọn dãy này{rangeTabs.length ? ` (${rangeTabs.length})` : ''}</button>
+      </div>
+
+      {#if loadError}
+        <div class="note error" role="alert">Không tải được danh sách sheet: {loadError} <button type="button" on:click={loadTabs}>Thử lại</button></div>
       {/if}
+
+      <div class="list pick" role="group" aria-label="Danh sách sheet">
+        {#each visible as t (t.id)}
+          <label class="tab" class:sel={chosen.has(t.id)}>
+            <input type="checkbox" checked={chosen.has(t.id)} on:click={e => toggle(e, t)} />
+            <i class="dot" style:background={t.color || 'transparent'}></i>
+            <span class="name" title={t.name}>{t.name}</span>
+            {#if t.id === currentSheetId}<small>đang mở</small>{:else if t.hidden}<small>ẩn</small>{/if}
+          </label>
+        {:else}
+          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : 'Không có sheet nào có tên bắt đầu bằng số.'}</div>
+        {/each}
+      </div>
+      <div class="bar small">
+        <label><input type="checkbox" bind:checked={digitsOnly} /> Chỉ hiện sheet có tên bắt đầu bằng số</label>
+        <label><input type="checkbox" bind:checked={skipHidden} /> Bỏ qua sheet ẩn</label>
+        <span class="tip">Giữ Shift khi bấm để chọn cả dãy.</span>
+      </div>
+
+      <fieldset class="opts">
+        <legend>Tùy chọn</legend>
+        <label><input type="checkbox" bind:checked={removeEmptyRows} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
+        <label><input type="checkbox" bind:checked={trimGrid} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
+        <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
+      </fieldset>
+      <details>
+        <summary>Mẫu 01-01 gồm những định dạng nào?</summary>
+        <ul>{#each CATALOG_STANDARD as line}<li>{line}</li>{/each}</ul>
+      </details>
     {:else}
-      <div class="none">{loading ? 'Đang tải danh sách tab…' : 'Chọn tab bắt đầu và tab kết thúc.'}</div>
-    {/each}
+      {#if busy}
+        <div class="run" role="status">
+          <div><b>{busy === 'apply' ? 'Đang chuẩn hóa' : 'Đang kiểm tra'} {progress.done}/{progress.total} sheet</b> · còn khoảng {eta}</div>
+          <progress value={progress.done} max={progress.total || 1} aria-label="Tiến độ"></progress>
+          {#if waitNote}<div class="wait">{waitNote}</div>{/if}
+        </div>
+      {:else if step === 'review'}
+        <p class="lead" role="status">
+          {#if okTabs.length}
+            Sẽ chuẩn hóa <b>{okTabs.length}/{batch.length}</b> sheet{#if totals.fixed}, sửa <b>{totals.fixed}</b> ô về chữ{/if}{#if totals.removed}, xóa <b>{totals.removed}</b> hàng trống{/if}. Bỏ tích sheet không muốn sửa.
+          {:else}
+            Chưa có sheet nào sẵn sàng để chuẩn hóa.
+          {/if}
+        </p>
+      {:else}
+        <p class="lead" role="status">Đã chuẩn hóa <b>{doneCounts.ok}/{batch.length}</b> sheet{#if doneCounts.fixed}, sửa <b>{doneCounts.fixed}</b> ô về chữ{/if}{#if doneCounts.removed}, xóa <b>{doneCounts.removed}</b> hàng trống{/if}.</p>
+      {/if}
+
+      {#if message}<div class="note error" role="alert">{message}</div>{/if}
+
+      <div class="filters" role="group" aria-label="Lọc kết quả">
+        {#each FILTERS as [id, label]}
+          {#if id === 'all' || counts[id]}
+            <button type="button" class:on={filter === id} aria-pressed={filter === id} on:click={() => (filter = id)}>{(step === 'done' && DONE_FILTERS[id]) || label} {counts[id]}</button>
+          {/if}
+        {/each}
+      </div>
+
+      <div class="list" bind:this={listBox}>
+        {#each rows as t (t.id)}
+          {@const r = results.get(t.id)}
+          {@const group = resultGroup(r)}
+          {@const running = current === t.id}
+          {@const changes = r?.report ? catalogFormatChanges(r.report) : []}
+          {@const warnings = r?.report?.warnings || []}
+          <div class="row" class:running class:off={step === 'review' && excluded.has(t.id)}>
+            {#if step === 'review'}
+              <input type="checkbox" aria-label={'Chuẩn hóa sheet ' + t.name} checked={r?.status === 'ok' && !excluded.has(t.id)} disabled={!!busy || r?.status !== 'ok'} on:change={() => toggleExcluded(t.id)} />
+            {/if}
+            <span class="name" title={t.name}>{t.name}{#if t.hidden}<small>ẩn</small>{/if}</span>
+            <span class="what">{r?.report ? catalogFormatBrief(r.report) : r?.message || ''}</span>
+            <span class="chip {running ? 'running' : step === 'done' && r?.status === 'ok' ? 'done' : group}">
+              {running ? (busy === 'apply' ? 'Đang ghi…' : 'Đang đọc…') : step === 'done' && r?.status === 'ok' ? 'Đã xong' : step === 'done' && group === 'pending' ? 'Chưa chạy' : busy && !r ? 'Đang chờ' : LABELS[group]}
+            </span>
+            {#if changes.length || warnings.length}
+              <button type="button" class="link" aria-expanded={expanded === t.id} on:click={() => (expanded = expanded === t.id ? '' : t.id)}>{expanded === t.id ? 'Thu gọn' : 'Chi tiết'}</button>
+            {:else if !busy && !t.hidden && (group === 'skipped' || group === 'error')}
+              <button type="button" class="link" title="Đóng hộp thoại và mở sheet này để sửa" on:click={() => openSheet(t)}>Mở sheet</button>
+            {:else}<span></span>{/if}
+            {#if expanded === t.id && (changes.length || warnings.length)}
+              <div class="detail">
+                {#if warnings.length}<b>Lưu ý</b><ul class="warnings">{#each warnings as w}<li>{w}</li>{/each}</ul>{/if}
+                {#if changes.length}<b>Thay đổi</b><ul>{#each changes as c}<li>{c}</li>{/each}</ul>{/if}
+                {#if !busy && !t.hidden && step === 'review'}<button type="button" on:click={() => openSheet(t)}>Mở sheet để xem</button>{/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+
+      {#if step === 'review' && !busy}
+        {#if counts.skipped}<div class="note">Sheet sai mẫu sẽ không bị sửa. Hàng 4 phải là tiêu đề cột và ô A4 phải là “STT”. Bấm “Mở sheet” để sửa, rồi bấm “Chuẩn hóa” trên thanh công cụ để quay lại đây.</div>{/if}
+        {#if okTabs.length}<div class="note warn">Thay đổi được ghi thẳng lên Google Sheet và <b>không hoàn tác được bằng Ctrl+Z</b>, kể cả các thao tác trước đó. Muốn quay lại, dùng Tệp → Nhật ký phiên bản trên Google Sheet.</div>{/if}
+      {/if}
+    {/if}
   </div>
 
-  {#if busy || progress}
-    <progress value={progress} max="100"></progress>
-    <div class="live">
-      {#if busy}{phase === 'apply' ? 'Đang chuẩn hóa' : 'Đang kiểm tra'} {current} · còn khoảng {eta}{/if}
-      {#if waitNote}<div class="wait">{waitNote}</div>{/if}
-    </div>
-  {/if}
-  {#if summary}<div class="summary" class:error={summaryError}>{summary}</div>{/if}
-
-  <footer>
+  <div class="foot">
     {#if busy}
-      <button type="button" class="stop" on:click={() => (cancelled = true)} disabled={cancelled}>{cancelled ? 'Đang dừng sau tab hiện tại…' : 'Dừng'}</button>
+      <span class="grow">Dừng sẽ có hiệu lực sau sheet đang chạy.</span>
+      <button type="button" class="stop" on:click={() => (cancelled = true)} disabled={cancelled}>{cancelled ? 'Đang dừng…' : 'Dừng'}</button>
+    {:else if step === 'select'}
+      <span class="grow" role="status">{target.length ? `Đã chọn ${target.length} sheet · kiểm tra khoảng ${formatDuration(estimateSeconds(target.length, false))}` : 'Chưa chọn sheet nào'}</span>
+      <button type="button" on:click={close}>Hủy</button>
+      <button type="button" class="main" on:click={startCheck} disabled={!target.length || loading}>Kiểm tra {target.length || ''} sheet</button>
+    {:else if step === 'review'}
+      <button type="button" on:click={back}>Quay lại</button>
+      <span class="grow"></span>
+      {#if redo.length}<button type="button" on:click={recheck} disabled={loading}>Kiểm tra {redo.length} sheet còn lại</button>{/if}
+      <button type="button" class="main" on:click={() => execute(okTabs, true)} disabled={!okTabs.length || loading}>Chuẩn hóa {okTabs.length || ''} sheet</button>
     {:else}
-      <button type="button" on:click={close}>Đóng</button>
-      <button type="button" on:click={() => execute(false)} disabled={!target.length}>1. Kiểm tra {target.length} sheet</button>
-      <button type="button" class="main" on:click={() => execute(true)} disabled={phase !== 'previewed' || !okTabs.length}>
-        2. Chuẩn hóa {okTabs.length} sheet hợp lệ
-      </button>
+      <button type="button" on:click={back}>Chọn sheet khác</button>
+      <span class="grow"></span>
+      {#if redo.length}<button type="button" on:click={recheck}>Kiểm tra lại {redo.length} sheet chưa xong</button>{/if}
+      <button type="button" class="main" on:click={close}>Xong</button>
     {/if}
-  </footer>
-  {#if phase === 'previewed' && counts.skipped}
-    <p class="hint">Sheet sai mẫu (A4 không phải “STT”) sẽ được bỏ qua, không bị sửa.</p>
-  {/if}
+  </div>
 </dialog>
-
-<style>
-  .cf{width:min(820px,95vw);max-height:94vh;padding:16px 18px;border:1px solid #b8c7d5;border-radius:12px;box-shadow:0 24px 60px #0f172a42;color:#1e293b;font:13px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;box-sizing:border-box}
-  .cf::backdrop{background:#0f172a66}
-  header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid #e2e8f0}
-  .head-title{display:flex;align-items:center;gap:8px}
-  .title-ico{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:#e6f4ea;color:#15803d}
-  h2{margin:0;font-size:16px;font-weight:700;color:#0f172a}
-  .x{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;cursor:pointer;color:#64748b}
-  .x:hover:enabled{background:#e2e8f0;color:#0f172a}
-  fieldset{border:0;margin:0;padding:0}
-  .scope{display:flex;gap:18px;margin-bottom:8px;font-weight:600}
-  .range{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .pick{display:flex;flex-direction:column;gap:4px;font-weight:600}
-  .pick input{padding:7px 9px;border:1px solid #bbb;border-radius:5px;font:inherit;font-weight:400}
-  .pick input.bad{border-color:#d93025;background:#fff6f5}
-  .quick{display:flex;gap:5px}
-  .quick button,.link{border:0;border-radius:4px;padding:3px 8px;background:#e8f0fe;color:#174ea6;cursor:pointer;font:inherit;font-size:12px;font-weight:400}
-  .filters{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:8px 0 2px}
-  .opts{padding-top:6px;border-top:1px dashed #dde3e8}
-  .meta{margin:8px 0 6px;color:#3c4a57}
-  .err{color:#c5221f;margin:6px 0}
-  .table{max-height:300px;overflow:auto;border:1px solid #d5dce2;border-radius:6px}
-  .tr{display:grid;grid-template-columns:minmax(120px,1.6fr) 60px 60px 70px 60px 120px;gap:6px;align-items:center;padding:5px 9px;border-bottom:1px solid #eef1f4;cursor:pointer}
-  .tr:hover{background:#f6faf8}.tr.active{background:#fff8e1}
-  .th{position:sticky;top:0;background:#f8f9fa;font-weight:700;cursor:default;z-index:1}
-  .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.name small{color:#888;font-weight:400}
-  .chip{font-style:normal;font-size:11.5px;padding:1px 7px;border-radius:999px;background:#eef1f4;color:#465d71}
-  .chip.ok{background:#e6f4ea;color:#137333}.chip.done{background:#137333;color:#fff}
-  .chip.skipped{background:#fef7e0;color:#9a6700}.chip.error{background:#fce8e6;color:#c5221f}.chip.cancelled{background:#eef1f4;color:#5f6368}
-  .detail{padding:6px 12px 8px 22px;white-space:pre-line;font-size:12px;line-height:1.5;color:#34495e;background:#fafbfc;border-bottom:1px solid #eef1f4}
-  .none{padding:24px;text-align:center;color:#5f6368}
-  progress{width:100%;height:14px;margin-top:10px;accent-color:#188038}
-  .live{min-height:18px;margin-top:4px;color:#3c4a57}.wait{color:#9a6700;font-weight:600}
-  .summary{margin-top:8px;font-weight:700;color:#137333}.summary.error{color:#c5221f}
-  footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
-  footer button{border:1px solid #cbd5de;border-radius:6px;padding:8px 14px;background:#fff;cursor:pointer;font:inherit}
-  footer .main{background:#188038;border-color:#188038;color:#fff;font-weight:700}
-  footer .stop{background:#fce8e6;border-color:#f4c7c3;color:#c5221f;font-weight:700}
-  button:disabled{opacity:.5;cursor:default}
-  .hint{margin:6px 0 0;font-size:12px;color:#9a6700;text-align:right}
-</style>

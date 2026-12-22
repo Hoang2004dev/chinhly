@@ -102,18 +102,6 @@ export function batchCounts(results) {
   return count;
 }
 
-export function batchSummary(results, apply) {
-  const c = batchCounts(results);
-  const head = apply ? `Đã chuẩn hóa ${c.ok}/${results.length} sheet` : `Kiểm tra xong: ${c.ok}/${results.length} sheet hợp lệ`;
-  const parts = [head];
-  if (c.fixed) parts.push(`${c.fixed} ô chuyển về chữ`);
-  if (c.removed) parts.push(`${c.removed} hàng trống`);
-  if (c.skipped) parts.push(`${c.skipped} sheet sai mẫu (bỏ qua)`);
-  if (c.error) parts.push(`${c.error} lỗi`);
-  if (c.cancelled) parts.push(`${c.cancelled} chưa chạy`);
-  return parts.join(' · ');
-}
-
 export const MAX_TABS = 20;
 export const MAX_WRITE = 50000;
 const errorMessage = e => String(e?.message || e);

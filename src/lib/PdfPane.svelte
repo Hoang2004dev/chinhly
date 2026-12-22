@@ -10,6 +10,7 @@
   import PageOverlay from './PageOverlay.svelte';
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';
+  import SelectMenu from './ui/SelectMenu.svelte';
   import ColumnPicker from './pdf/ColumnPicker.svelte';
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import { resolvePdfEntryStatus } from './pdf/pdf-folder.js';
@@ -20,6 +21,7 @@
     stepLoupeZoom, findPaperHit, computeLoupeBox, computeTileSpec, tileCovers, drawCanvasRegion
   } from './pdf/pdf-loupe.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const DRAG_MODES=[{value:'cell',label:'Kéo: Từng ô'},{value:'row',label:'Kéo: Cả hàng'},{value:'off',label:'Khóa vị trí'}];
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
   export let onmessage=()=>{};
@@ -464,8 +466,6 @@
         max={300}
         ariaLabel="Zoom PDF"
         buttonTitle="Chọn mức thu phóng PDF"
-        menuAriaLabel="Mức thu phóng PDF có sẵn"
-        containerSelector=".pdf-pane"
         bind:open={zoomMenu}
         onopen={()=>{settingsOpen=false;colorMenu=false;colMenu=false;}}
         onchange={pct=>setView(pct/100)}
@@ -516,7 +516,7 @@
       </div>
     </div>
     <div class="bar-group" role="group" aria-label="Vị trí chữ nổi">
-      <select aria-label="Kiểu kéo chữ nổi" title="Chế độ kéo chữ trên trang PDF" value={overlaySettings.dragMode} on:change={e=>onoverlaychange({dragMode:e.currentTarget.value})}><option value="cell">Kéo: Từng ô</option><option value="row">Kéo: Cả hàng</option><option value="off">Khóa vị trí</option></select>
+      <SelectMenu size="sm" width="132px" ariaLabel="Kiểu kéo chữ nổi" title="Chế độ kéo chữ trên trang PDF" value={overlaySettings.dragMode} options={DRAG_MODES} onchange={dragMode=>onoverlaychange({dragMode})}/>
       <button type="button" aria-haspopup="dialog" title="Lưu nhiều bộ vị trí chữ nổi và chọn dùng lại" on:click={onpresets}>Vị trí đã lưu</button>
       <button type="button" class="reset-pos-btn" title="Đặt lại tọa độ chữ nổi về vị trí mặc định" on:click={()=>onoverlaychange({positions:{}})}>
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -649,9 +649,8 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:#f8fafc;border-bottom:1px solid #dce3ea;flex:none}
 .bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:#f2f6f9;border:1px solid #dde5ec;border-radius:5px}
 .bar-group label{display:flex;align-items:center;gap:4px;font-size:12px;color:#425666}
-.overlay-bar button,.overlay-bar select,.overlay-bar input.row-input{height:26px;box-sizing:border-box;font-size:12px}
+.overlay-bar button,.overlay-bar input.row-input{height:26px;box-sizing:border-box;font-size:12px}
 .overlay-bar button{padding:0 8px}
-.overlay-bar select{max-width:136px;padding:0 4px}
 .overlay-bar input.row-input{width:48px;text-align:center;padding:0 4px}
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}

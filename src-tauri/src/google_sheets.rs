@@ -33,7 +33,7 @@ use std::{
 
 const SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
 const SHEETS_EXPORT_BASE: &str = "https://docs.google.com/spreadsheets/d";
-// In 2 mặt: A4, khổ dọc, vừa chiều rộng, lề thường (inch); tắt đầu/chân trang và lưới.
+// In 2 mặt: A4, khổ dọc, vừa chiều rộng, lề trên/trái/phải 1 cm, dưới 0.5 cm (quy đổi sang inch); tắt đầu/chân trang và lưới.
 const PDF_EXPORT_PARAMS: [(&str, &str); 19] = [
     ("format", "pdf"),
     ("exportFormat", "pdf"),
@@ -41,10 +41,10 @@ const PDF_EXPORT_PARAMS: [(&str, &str); 19] = [
     ("portrait", "true"),
     ("scale", "2"),
     ("fitw", "true"),
-    ("top_margin", "0.75"),
-    ("bottom_margin", "0.75"),
-    ("left_margin", "0.7"),
-    ("right_margin", "0.7"),
+    ("top_margin", "0.3937"),
+    ("bottom_margin", "0.1969"),
+    ("left_margin", "0.3937"),
+    ("right_margin", "0.3937"),
     ("gridlines", "false"),
     ("sheetnames", "false"),
     ("printtitle", "false"),
@@ -1030,5 +1030,13 @@ mod sheet_action_tests {
         assert!(sheet_action_request(0, "rename", &json!(" "), &data, None).is_err());
         let only_one = json!({"sheets": [{"properties": {}}, {"properties": {"sheetId": 2, "index": 1, "hidden": true}}]});
         assert!(sheet_action_request(0, "delete", &Value::Null, &only_one, None).is_err());
+    }
+
+    #[test]
+    fn pdf_export_params_use_requested_margins() {
+        assert!(PDF_EXPORT_PARAMS.contains(&("top_margin", "0.3937")));
+        assert!(PDF_EXPORT_PARAMS.contains(&("bottom_margin", "0.1969")));
+        assert!(PDF_EXPORT_PARAMS.contains(&("left_margin", "0.3937")));
+        assert!(PDF_EXPORT_PARAMS.contains(&("right_margin", "0.3937")));
     }
 }

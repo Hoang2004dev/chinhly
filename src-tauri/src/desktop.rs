@@ -136,18 +136,42 @@ impl Registry {
         Ok(selected)
     }
 }
-fn open(path: PathBuf, kind: Kind) -> Res<Document> {
-    let path = path.canonicalize().map_err(|e| format!("Mở file: {e}"))?;
-    let file = File::open(&path).map_err(|e| format!("Mở {}: {e}", label(&path)))?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
+enum OpenError {
+    NotFound,
+    Other(String),
+}
+impl OpenError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotFound => "Tệp không còn tồn tại hoặc đã bị di chuyển/xóa.".into(),
+            Self::Other(msg) => msg,
+        }
+    }
+}
+fn open_doc(path: PathBuf, kind: Kind) -> Result<Document, OpenError> {
+    let path = path.canonicalize().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            OpenError::NotFound
+        } else {
+            OpenError::Other(format!("Mở file: {e}"))
+        }
+    })?;
+    let file = File::open(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            OpenError::NotFound
+        } else {
+            OpenError::Other(format!("Mở {}: {e}", label(&path)))
+        }
+    })?;
+    let meta = file.metadata().map_err(|e| OpenError::Other(e.to_string()))?;
     if !meta.is_file() {
-        return Err("Hãy chọn một tệp thông thường.".into());
+        return Err(OpenError::Other("Hãy chọn một tệp thông thường.".into()));
     }
     let size = meta.len();
     let source = match kind {
         Kind::Excel if matches!(extension(&path).as_str(), "xlsx" | "xlsm") => {
             if size > MAX_BOOK {
-                return Err("Workbook vượt giới hạn mở 256 MiB.".into());
+                return Err(OpenError::Other("Workbook vượt giới hạn mở 256 MiB.".into()));
             }
             Source::Excel(Mutex::new(None))
         }
@@ -155,9 +179,16 @@ fn open(path: PathBuf, kind: Kind) -> Res<Document> {
             file,
             modified: meta.modified().ok(),
         })),
-        _ => return Err("Phần mở rộng không phù hợp với khung đã chọn.".into()),
+        _ => {
+            return Err(OpenError::Other(
+                "Phần mở rộng không phù hợp với khung đã chọn.".into(),
+            ))
+        }
     };
     Ok(Document { path, size, source })
+}
+fn open(path: PathBuf, kind: Kind) -> Res<Document> {
+    open_doc(path, kind).map_err(OpenError::into_message)
 }
 async fn select(
     window: WebviewWindow,
@@ -226,6 +257,21 @@ async fn remember_document(
     })
     .await
 }
+#[tauri::command]
+async fn forget_document(kind: String, recent: State<'_, Arc<RecentStore>>) -> Res<()> {
+    let kind = match kind.as_str() {
+        "excel" => Kind::Excel,
+        "pdf" => Kind::Pdf,
+        _ => return Err("Loại tệp không hợp lệ.".into()),
+    };
+    let store = recent.inner().clone();
+    blocking(move || {
+        store
+            .forget(kind)
+            .map_err(|e| format!("Không xóa được tệp đã nhớ: {e}"))
+    })
+    .await
+}
 async fn load_pdf_folder(
     dir: PathBuf,
     active_pdf_path: Option<PathBuf>,
@@ -234,9 +280,13 @@ async fn load_pdf_folder(
 ) -> Res<(PathBuf, PdfFolder)> {
     let store = progress_store.clone();
     let (canonical_dir, discovered, progress_map) = blocking(move || {
-        let canonical = dir
-            .canonicalize()
-            .map_err(|e| format!("Mở thư mục PDF: {e}"))?;
+        let canonical = dir.canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Thư mục PDF không còn tồn tại hoặc đã bị di chuyển/xóa.".to_string()
+            } else {
+                format!("Mở thư mục PDF: {e}")
+            }
+        })?;
         let entries = scan_pdf_folder(&canonical).map_err(|e| format!("Đọc thư mục PDF: {e}"))?;
         let progress_map = store.folder_progress(&canonical).unwrap_or_default();
         Ok((canonical, entries, progress_map))
@@ -403,7 +453,7 @@ async fn restore_documents(
     for (kind, path) in [(Kind::Excel, saved.excel), (Kind::Pdf, saved.pdf)] {
         let Some(path) = path else { continue };
         let name = label(&path);
-        match blocking(move || open(path, kind)).await {
+        match blocking(move || Ok(open_doc(path, kind))).await? {
             Ok(doc) => {
                 if kind == Kind::Pdf {
                     restored_pdf_path = Some(doc.path.clone());
@@ -418,25 +468,42 @@ async fn restore_documents(
                         .push(format!("Không mở lại được {name}: {e}")),
                 }
             }
-            Err(e) => result
+            Err(OpenError::NotFound) => {
+                let store = recent.inner().clone();
+                let _ = blocking(move || store.forget(kind).map_err(|e| e.to_string())).await;
+            }
+            Err(OpenError::Other(e)) => result
                 .warnings
                 .push(format!("Không mở lại được {name}: {e}")),
         }
     }
     if let Some(folder_path) = saved.pdf_folder {
         let name = folder_label(&folder_path);
-        match load_pdf_folder(
-            folder_path,
-            restored_pdf_path,
-            &folder_reg,
-            progress_store.inner(),
-        )
-        .await
-        {
-            Ok((_, folder)) => result.pdf_folder = Some(folder),
-            Err(e) => result
-                .warnings
-                .push(format!("Không mở lại được thư mục PDF {name}: {e}")),
+        let check_path = folder_path.clone();
+        let is_missing = blocking(move || {
+            Ok(matches!(
+                std::fs::metadata(&check_path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ))
+        })
+        .await?;
+        if is_missing {
+            let store = recent.inner().clone();
+            let _ = blocking(move || store.forget_pdf_folder().map_err(|e| e.to_string())).await;
+        } else {
+            match load_pdf_folder(
+                folder_path,
+                restored_pdf_path,
+                &folder_reg,
+                progress_store.inner(),
+            )
+            .await
+            {
+                Ok((_, folder)) => result.pdf_folder = Some(folder),
+                Err(e) => result
+                    .warnings
+                    .push(format!("Không mở lại được thư mục PDF {name}: {e}")),
+            }
         }
     }
     Ok(result)
@@ -961,6 +1028,7 @@ pub fn run() {
             save_pdf_progress,
             reopen_document,
             remember_document,
+            forget_document,
             restore_documents,
             read_excel,
             read_pdf_range,
