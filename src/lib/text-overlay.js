@@ -1,6 +1,6 @@
 import {addr} from './grid-model.js';
 
-export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,dragMode:'cell',anchor:'page',positions:Object.freeze({})});
+export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,view:'float',dragMode:'cell',anchor:'page',positions:Object.freeze({})});
 const integer=(v,f,min,max)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.max(min,Math.min(max,Math.round(Number(v)))):f;
 export function normalizeColumns(value){
   if(!Array.isArray(value))return [];
@@ -11,9 +11,33 @@ export function normalizeColumns(value){
   }
   return [...out].sort((a,b)=>a-b);
 }
+/** { trang: số hàng lệch thêm, tính từ trang đó trở đi } */
+export function normalizeShifts(value){
+  const out={};
+  if(!value||typeof value!=='object'||Array.isArray(value))return out;
+  for(const [key,delta] of Object.entries(value))
+    if(/^[1-9]\d{0,5}$/.test(key)&&Number.isInteger(delta)&&delta&&Math.abs(delta)<=100000)out[key]=delta;
+  return out;
+}
+export function overlayRow(settings,page){
+  let row=settings.firstRow+page-1;
+  for(const [from,delta] of Object.entries(settings.shifts||{}))if(Number(from)<=page)row+=delta;
+  return row;
+}
+/** Cho trang này khớp với hàng đã chọn; các trang sau dời theo, các trang trước giữ nguyên. */
+export function shiftToRow(settings,page,row){
+  const next={...settings.shifts};
+  next[page]=(next[page]||0)+row-overlayRow(settings,page);
+  return normalizeShifts(next);
+}
+export function pageForRow(settings,row,total){
+  for(let page=1;page<=total;page++)if(overlayRow(settings,page)===row)return page;
+  return 0;
+}
 export function normalizeOverlay(v={}) {
   v=v||{};
-  return {column:integer(v.column,0,-2,512),columns:normalizeColumns(v.columns),firstRow:integer(v.firstRow,5,-100000,100000),
+  const shifts=normalizeShifts(v.shifts);
+  return {...(Object.keys(shifts).length?{shifts}:{}),view:v.view==='panel'?'panel':'float',column:integer(v.column,0,-2,512),columns:normalizeColumns(v.columns),firstRow:integer(v.firstRow,5,-100000,100000),
     size:integer(v.size,30,12,90),color:typeof v.color==='string'&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color.toLowerCase():defaultOverlay.color,x:integer(v.x,4,0,85),y:integer(v.y,5,0,80),
     imageOpacity:integer(v.imageOpacity,45,0,100),textOpacity:integer(v.textOpacity,100,10,100),
     backgroundEnabled:v.backgroundEnabled!==false,backgroundOpacity:integer(v.backgroundOpacity,85,0,100),
@@ -31,12 +55,15 @@ export function overlayColumn(model,column){
 }
 export function overlayTarget(snapshot,pageInfo,settings){
   const m=snapshot?.model, page=pageInfo?.page||0,total=pageInfo?.total||0;
-  const prefs=normalizeOverlay(settings),row=prefs.firstRow+page-1;
+  const prefs=normalizeOverlay(settings),row=overlayRow(prefs,page);
   const col=overlayColumn(m,prefs.column);
   const base={page,total,row,col,ready:false,editable:false,text:'',address:'',warning:'',reason:''};
   if(!m||!page||page>total)return {...base,reason:'Mở cả Excel và PDF để hiển thị chữ.'};
   const count=Math.max(0,m.maxRow-prefs.firstRow+1);
-  const warning=count!==total?`Kiểm tra ánh xạ: ${count} dòng theo phạm vi sheet / ${total} trang PDF.`:'';
+  const used=overlayRow(prefs,total)-prefs.firstRow+1;
+  const warning=count===used?'':prefs.shifts
+    ?`Sheet có ${count} dòng, trang cuối đang khớp dòng thứ ${used}.`
+    :`Sheet có ${count} dòng, PDF có ${total} trang.`;
   const info={...base,sheet:m.name,warning,count};
   if(row<1||row>m.maxRow)return {...info,reason:'Trang này không có dòng Excel tương ứng.'};
   if(col>m.maxCol)return {...info,reason:'Cột đã chọn không có trong sheet.'};
@@ -57,7 +84,7 @@ export function overlayTarget(snapshot,pageInfo,settings){
   const merged=overlayMerge(m,row,col);
   const editable=Boolean(snapshot.editable&&!cell.formula&&!merged);
   const highlightable=Boolean(snapshot.editable&&(!merged||(row===merged.r1&&col===merged.c1)));
-  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,highlightable,
+  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,highlightable,fill:String(cell.style?.fill||''),
     reason:editable?'':cell.formula?'Ô công thức chỉ xem.':merged?'Ô gộp chỉ xem.':'Excel đang bận hoặc chỉ đọc.',
     workbook:snapshot.workbook,model:m,sheetId:snapshot.sheetId};
 }
@@ -121,6 +148,25 @@ export function overlayColumns(model,settings){
   if(col===-2)return prefs.columns.filter(c=>c>=1&&c<=model.maxCol);
   return col>=1&&col<=model.maxCol?[col]:[];
 }
+// Hàng tiêu đề là hàng có “STT” ở cột A; nếu không có thì lấy hàng ngay trên hàng đầu.
+export function overlayHeading(model,firstRow,col){
+  const text=(r,c)=>String(model?.cells?.[addr(r,c)]?.text??'').replace(/\s+/g,' ').trim();
+  let row=firstRow-1;
+  for(let r=1;r<=Math.min(12,model?.maxRow||0);r++)if(/^(stt|số tt|số thứ tự)$/i.test(text(r,1))){row=r;break;}
+  if(!model||row<1||overlayMerge(model,row,col))return '';
+  return text(row,col);
+}
+// Ô chưa được đặt chỗ xếp nối tiếp theo chiều cao thật, để nội dung dài không đè lên ô sau.
+export function stackOverlayCells(cells,heights,layerHeight){
+  if(!(layerHeight>0))return cells;
+  let next=null;
+  return cells.map(c=>{
+    if(!c.auto)return c;
+    const y=Math.min(95,next??c.point.y),height=heights[c.col];
+    next=y+(height>0?height*100/layerHeight+1:7);
+    return {...c,point:{x:c.point.x,y:Math.round(y*100)/100}};
+  });
+}
 export function overlayHighlightBoxes(row,cols,merges,maxRow,maxCol){
   if(!Number.isInteger(row)||row<1||row>maxRow||!Array.isArray(cols)||!cols.length)return [];
   const seen=new Set(), boxes=[];
@@ -143,7 +189,7 @@ export function overlayCells(snapshot,pageInfo,settings){
   return cols.map((col,i)=>{
     const target=overlayTarget(snapshot,pageInfo,{...prefs,column:col});
     const point=prefs.positions[col]||{x:prefs.x,y:Math.min(95,prefs.y+(cols.length>1?i*7:0))};
-    return {...target,point};
+    return {...target,point,auto:!prefs.positions[col],heading:overlayHeading(snapshot.model,prefs.firstRow,col)};
   });
 }
 // Per-page memo: recompute only when the snapshot/settings identity or page changes.

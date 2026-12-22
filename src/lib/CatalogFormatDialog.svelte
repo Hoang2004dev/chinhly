@@ -29,7 +29,7 @@
   // Bước 1
   let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
   let fromId = '', toId = '';
-  let removeEmptyRows = true, trimGrid = true, whiteBackground = false;
+  let removeEmptyRows = true, trimGrid = true, whiteBackground = false, hideExtraCols = false, showExtraCols = false;
 
   // Bước 2–3
   let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
@@ -43,7 +43,7 @@
   $: target = eligible.filter(t => chosen.has(t.id));
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
   $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
-  $: options = { removeEmptyRows, trimGrid, whiteBackground };
+  $: options = { removeEmptyRows, trimGrid, whiteBackground, hideExtraCols, showExtraCols };
 
   $: results = step === 'done' ? applied : checks;
   $: counts = groupCounts(batch, results);
@@ -272,10 +272,12 @@
         <span class="tip">Giữ Shift khi bấm để chọn cả dãy.</span>
       </div>
 
-      <fieldset class="opts">
+      <fieldset class="opts" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
         <legend>Tùy chọn</legend>
         <label><input type="checkbox" bind:checked={removeEmptyRows} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
         <label><input type="checkbox" bind:checked={trimGrid} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
+        <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
+        <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
         <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
       </fieldset>
       <details>

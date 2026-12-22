@@ -1599,6 +1599,9 @@ export class GoogleSheetClient {
 
   // Catalog tools read live ranges independently of the full-grid
   // cache. Exclude polling, transient retries and normal edits during each pass.
+  // Chỉ đọc, không khóa thao tác sửa đang diễn ra.
+  readHighlights(tabs) { return this.api.gsheetReadHighlights(this.meta.spreadsheetId, tabs); }
+
   async withCatalogBatch(run) {
     this._assertCatalogReady();
     const id = this.meta.spreadsheetId, touched = new Set();

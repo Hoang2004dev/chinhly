@@ -46,7 +46,7 @@ export function buildIssueReport(scan, now = new Date()) {
   }
   const summary = [
     `Quét lúc ${time.hour}:${time.minute}:${time.second} ngày ${time.day}/${time.month}/${time.year} (giờ Việt Nam)`,
-    scan.scope === 'current' ? 'Tab hiện tại ' + scan.rows[0].name : 'Tất cả tab hiển thị có tên bắt đầu bằng số',
+    scan.scope === 'current' ? 'Tab hiện tại ' + scan.rows[0].name : scan.scope === 'tabs' ? scan.rows.length + ' tab đã chọn' : 'Tất cả tab hiển thị có tên bắt đầu bằng số',
     'Cột ' + scan.columns.join(', '),
     `Đã kiểm tra ${checked} tab` + (empty ? ` (${empty} tab không có hồ sơ)` : ''),
     `${rows.length - unavailable} lỗi`,

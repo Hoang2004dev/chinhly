@@ -23,6 +23,14 @@ Script kiểm tra mã nguồn, cài npm từ lockfile, chạy test JS và Rust, 
 
 Máy người dùng không cần Node.js, Rust hay Visual Studio; kết nối Google Sheets cần Internet. EXE chưa ký chứng thư thương mại có thể gặp cảnh báo SmartScreen; kiểm tra nguồn file, không tắt bảo vệ Windows toàn hệ thống.
 
+## Đóng gói trên macOS
+
+Trên máy Mac, cài Node.js >= 22.13, Rust stable và Xcode Command Line Tools (`xcode-select --install`), rồi chạy `bash DONG_GOI_MACOS.sh` tại thư mục mã nguồn. Bộ cài `.dmg` nằm trong `RELEASE/macOS_<kien-truc>_<thoi-diem>/`; log ở `build-logs/macos_*.txt`.
+
+Trên GitHub, workflow **Build macOS desktop** tạo cả hai bản. Workflow tự chạy khi push thay đổi `macos.yml`, `DONG_GOI_MACOS.sh` hoặc `tauri.macos.conf.json`. Khi workflow đã có trên nhánh mặc định, có thể chạy tay tại **Actions → Build macOS desktop → Run workflow** và chọn nhánh. Tải artifact `Doi-Chieu-Excel-PDF-macOS-arm64` cho Apple Silicon hoặc `Doi-Chieu-Excel-PDF-macOS-x86_64` cho Intel.
+
+Bản mặc định dùng chữ ký ad hoc để thử nghiệm, nên Gatekeeper có thể cảnh báo. Khi phát hành cần ký bằng Developer ID và công chứng với Apple.
+
 ## Sử dụng
 
 Xem `HUONG_DAN_SU_DUNG.txt` để biết thao tác và phím tắt. Ứng dụng hỗ trợ mở song song file Excel cục bộ (`.xlsx`/`.xlsm`) và **mở trực tiếp link Google Sheet (đồng bộ realtime hai chiều)** qua nút **Mở Google Sheet…**. Để kết nối, dán JSON service account vào phần cấu hình trong ứng dụng và chia sẻ từng bảng tính cho email service account với quyền chỉnh sửa. Ứng dụng tự lưu cấu hình trong `google-sheet.json`; xem `HUONG_DAN_GOOGLE_SHEET.txt` để biết chi tiết. Không đưa khóa JSON vào Git hoặc bộ cài. Có thể ẩn riêng khung Excel hoặc PDF; tài liệu, lựa chọn sheet và dữ liệu đang sửa vẫn được giữ trong bộ nhớ. Khung còn lại tự mở rộng. Nút Hiện khôi phục tài liệu đang mở; nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp. Không ẩn cả hai khung cùng lúc. Bố cục được ghi nhớ trên máy; không tự mở lại tài liệu khi khởi động.

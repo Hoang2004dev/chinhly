@@ -5,17 +5,22 @@
   export let column = 0;
   export let selectedColumns = [];
   export let maxCol = 8;
+  /** Tên cột đọc từ hàng tiêu đề, theo thứ tự A, B, C… */
+  export let headings = [];
   export let open = false;
   export let containerSelector = '.pdf-pane';
   export let onopen = () => {};
   export let onchange = () => {};
 
+  const CONTENT = [2, 3, 4, 5, 6];
   let wrapEl;
   let alignRight = false;
 
   $: colChoices = Array.from({ length: Math.min(512, Math.max(8, maxCol)) }, (_, i) => i + 1);
   $: pickedCols = Array.isArray(selectedColumns) ? selectedColumns : [];
-  $: pickedSet = new Set(column === -2 ? pickedCols : []);
+  $: activeCols = column === -2 ? pickedCols : column === -1 ? Array.from({ length: Math.min(8, maxCol) }, (_, i) => i + 1) : column > 0 ? [column] : [];
+  $: pickedSet = new Set(activeCols);
+  $: isContent = column === -2 && pickedCols.join() === CONTENT.join();
   $: summary = formatSummary(column, pickedCols);
 
   function formatSummary(col, list) {
@@ -35,16 +40,20 @@
       return;
     }
     onopen();
-    alignRight = shouldAlignRight(wrapEl, containerSelector, 230);
+    alignRight = shouldAlignRight(wrapEl, containerSelector, 290);
     open = true;
   }
 
   function toggleColumn(colIndex) {
-    const base = column === -2 ? pickedCols : column > 0 ? [column] : [];
+    const base = activeCols;
     const next = base.includes(colIndex)
       ? base.filter((x) => x !== colIndex)
       : [...base, colIndex].sort((a, b) => a - b);
-    onchange({ column: -2, columns: next });
+    pickAll(next);
+  }
+
+  function pickAll(columns) {
+    onchange({ column: -2, columns });
   }
 </script>
 
@@ -82,51 +91,18 @@
 
   {#if open}
     <div class="col-menu" class:align-right={alignRight} role="dialog" aria-label="Chọn cột chữ nổi">
-      <button
-        type="button"
-        class="col-opt"
-        aria-pressed={column === -1}
-        on:click={() => {
-          onchange({ column: -1 });
-          open = false;
-        }}
-      >
-        <span>Cả hàng A:H</span>
-        <span>{column === -1 ? '✓' : ''}</span>
-      </button>
-      <hr />
-      <div class="col-multi-head">
-        <button
-          type="button"
-          class="col-opt"
-          aria-pressed={column === -2}
-          on:click={() =>
-            onchange({
-              column: -2,
-              columns: pickedCols.length ? pickedCols : column > 0 ? [column] : []
-            })}
-        >
-          <span>Chọn nhiều cột</span>
-          <span>{column === -2 ? '✓' : ''}</span>
-        </button>
-        {#if column === -2 && pickedCols.length}
-          <button
-            type="button"
-            class="col-clear"
-            on:click={() => onchange({ column: -2, columns: [] })}
-          >Bỏ chọn</button>
-        {/if}
+      <div class="col-quick" role="group" aria-label="Chọn nhanh">
+        <button type="button" aria-pressed={isContent} title="Số ký hiệu, ngày tháng, trích yếu, tác giả, tờ số" on:click={() => pickAll(CONTENT)}>Nội dung B–F</button>
+        <button type="button" aria-pressed={column === -1} on:click={() => onchange({ column: -1 })}>Cả hàng A–H</button>
+        <button type="button" aria-pressed={column === 0} title="Tự lấy cột đánh dấu cuối bảng" on:click={() => onchange({ column: 0 })}>Tự động</button>
       </div>
-      <div class="col-grid" role="group" aria-label="Danh sách cột">
+      <div class="col-list" role="group" aria-label="Danh sách cột">
         {#each colChoices as c}
-          {@const checked = column === -2 && pickedSet.has(c)}
-          <label
-            class="col-check"
-            class:active={checked}
-            title={'Cột ' + letters(c) + (c === 8 ? ' · Mã kèm theo' : c === 4 ? ' · Trích yếu' : '')}
-          >
+          {@const checked = pickedSet.has(c)}
+          <label class="col-check" class:active={checked} title={'Cột ' + letters(c) + (headings[c - 1] ? ' · ' + headings[c - 1] : '')}>
             <input type="checkbox" {checked} on:change={() => toggleColumn(c)} />
-            <span>{letters(c)}</span>
+            <b>{letters(c)}</b>
+            <span>{headings[c - 1] || ''}</span>
           </label>
         {/each}
       </div>
@@ -174,7 +150,7 @@
     z-index: 26;
     display: grid;
     gap: 6px;
-    width: 228px;
+    width: min(288px, 80vw);
     padding: 7px;
     background: #fff;
     border: 1px solid #bbcbd8;
@@ -187,60 +163,45 @@
     right: 0;
   }
 
-  .col-menu hr {
-    margin: 0;
-  }
-
-  .col-menu button.col-opt {
+  .col-quick {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .col-quick button {
+    flex: 1 1 auto;
     height: 26px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 4px;
-    text-align: left;
+    padding: 0 7px;
     font-size: 12px;
-    background: transparent;
   }
 
-  .col-menu button.col-opt:hover {
-    background: #edf5fa;
-  }
-
-  .col-menu button.col-opt[aria-pressed='true'] {
+  .col-quick button[aria-pressed='true'] {
     background: #e2f0e8;
+    border-color: #9dbdad;
     color: #235d49;
     font-weight: 600;
   }
 
-  .col-multi-head {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .col-multi-head .col-opt {
-    flex: 1;
-  }
-
-  .col-menu button.col-clear {
-    height: 24px;
-    padding: 0 6px;
-    border: 0;
-    font-size: 11px;
-    color: #52667a;
-    background: transparent;
-  }
-
-  .col-grid {
+  .col-list {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 4px;
-    max-height: 190px;
+    gap: 2px;
+    max-height: 250px;
     overflow: auto;
-    padding-top: 2px;
+  }
+
+  .col-list b {
+    flex: none;
+    width: 20px;
+    text-align: center;
+  }
+
+  .col-list span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .col-menu label.col-check {
@@ -249,7 +210,7 @@
     gap: 4px;
     height: 25px;
     padding: 0 6px;
-    border: 1px solid #d5dfe6;
+    border: 1px solid transparent;
     border-radius: 4px;
     background: #fff;
     cursor: pointer;

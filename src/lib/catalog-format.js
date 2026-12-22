@@ -22,6 +22,8 @@ export function catalogFormatChanges(r) {
   }
   if (r.removedRows?.length) lines.push(`Xóa ${r.removedRows.length} hàng trống giữa bảng: hàng ${list(r.removedRows)}`);
   if (r.trimmedRows || r.trimmedCols) lines.push(`Cắt ${r.trimmedRows || 0} hàng và ${r.trimmedCols || 0} cột trống ngoài bảng`);
+  if (r.hiddenCols) lines.push(`Ẩn ${r.hiddenCols} cột từ H trở đi (dữ liệu vẫn được giữ)`);
+  if (r.shownCols) lines.push(`Hiện lại ${r.shownCols} cột đang ẩn từ H trở đi`);
   if (r.mergedTitleRows?.length) lines.push(`Gộp ô tiêu đề hàng ${r.mergedTitleRows.join(', ')} (A:${r.columnCount === 8 ? 'H' : 'G'})`);
   if (r.unmerged) lines.push(`Bỏ ${r.unmerged} vùng gộp ô sai vị trí`);
   return lines;
@@ -32,6 +34,8 @@ export function catalogFormatBrief(r) {
   const parts = [r.dataRows ? `${r.dataRows} dòng` : 'Chưa có dòng dữ liệu'];
   if (r.fixedCount) parts.push(`${r.fixedCount} ô sửa về chữ`);
   if (r.removedRows?.length) parts.push(`xóa ${r.removedRows.length} hàng trống`);
+  if (r.hiddenCols) parts.push(`ẩn ${r.hiddenCols} cột từ H`);
+  if (r.shownCols) parts.push(`hiện lại ${r.shownCols} cột từ H`);
   if (parts.length === 1) parts.push('chỉ chỉnh định dạng');
   return parts.join(' · ');
 }
