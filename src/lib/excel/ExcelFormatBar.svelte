@@ -1,7 +1,10 @@
 <script>
   import ColorMenu from '../ColorMenu.svelte';
   import ZoomCombo from '../ui/ZoomCombo.svelte';
+  import SelectMenu from '../ui/SelectMenu.svelte';
   import { shouldAlignRight } from '../ui/popover.js';
+
+  const FONTS = ['Times New Roman', 'Arial', 'Calibri', 'Cambria', 'Aptos'].map((f) => ({ value: f, label: f }));
 
   export let disabled = true;
   export let selectedStyle = {};
@@ -122,21 +125,17 @@
 />
 
 <div class="formatbar" aria-label="Định dạng Excel">
-  <input
-    class="fontname"
-    aria-label="Phông chữ"
-    list="dc-fonts"
-    bind:value={fontChoice}
-    on:change={() => fontChoice && onformat({ font: fontChoice })}
+  <SelectMenu
+    editable
+    size="sm"
+    width="clamp(88px, 25cqw, 135px)"
+    ariaLabel="Phông chữ"
+    value={fontChoice}
+    options={FONTS}
     {disabled}
+    onopen={closePopups}
+    onchange={(font) => { fontChoice = font; onformat({ font }); }}
   />
-  <datalist id="dc-fonts">
-    <option>Times New Roman</option>
-    <option>Arial</option>
-    <option>Calibri</option>
-    <option>Cambria</option>
-    <option>Aptos</option>
-  </datalist>
   <input
     class="size"
     aria-label="Cỡ chữ"
@@ -495,8 +494,6 @@
     max={500}
     ariaLabel="Mức thu phóng Excel (%)"
     buttonTitle="Chọn mức thu phóng"
-    menuAriaLabel="Mức thu phóng có sẵn"
-    containerSelector=".excel-pane"
     bind:open={zoomOpen}
     onopen={() => {
       colorMenu = '';
@@ -552,10 +549,6 @@
   .group {
     display: flex;
     gap: 1px;
-  }
-
-  .fontname {
-    width: 135px;
   }
 
   .size {
@@ -673,9 +666,4 @@
     font-weight: 600;
   }
 
-  @container (max-width: 540px) {
-    .fontname {
-      width: 88px;
-    }
-  }
 </style>

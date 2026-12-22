@@ -3,10 +3,11 @@
 use serde::Serialize;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -14,10 +15,15 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Thời gian chờ script tự đóng Excel trước khi buộc dừng tiến trình PowerShell.
+const STOP_GRACE: Duration = Duration::from_secs(20);
+
 #[derive(Default)]
 pub struct LocalExportControl {
     cancelled: AtomicBool,
-    active_pids: Mutex<Vec<u32>>,
+    active_pids: Arc<Mutex<Vec<u32>>>,
+    /// Script kiểm tra tệp này giữa các bước để tự dừng và đóng Excel.
+    stop_file: Mutex<Option<PathBuf>>,
 }
 
 impl LocalExportControl {
@@ -44,16 +50,46 @@ impl LocalExportControl {
         }
     }
 
+    /// Phải gọi trước khi kiểm tra `is_cancelled`, để lệnh dừng đến lúc nào cũng tạo được tệp báo dừng.
+    fn set_stop_file(&self, path: Option<PathBuf>) {
+        if let Ok(mut guard) = self.stop_file.lock() {
+            *guard = path;
+        }
+    }
+
+    /// Yêu cầu dừng và trả về ngay. Excel do COM khởi chạy không phải tiến trình con của PowerShell,
+    /// nên giết PowerShell sẽ bỏ lại EXCEL.EXE chạy ẩn; vì vậy để script tự đóng Excel trước.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.stop_file.lock() {
+            if let Some(path) = guard.as_ref() {
+                let _ = fs::write(path, b"stop");
+            }
+        }
         let pids: Vec<u32> = self
             .active_pids
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        for pid in pids {
-            kill_process_tree(pid);
+        if pids.is_empty() {
+            return;
         }
+        let active = Arc::clone(&self.active_pids);
+        std::thread::spawn(move || {
+            let running = || -> Vec<u32> {
+                active
+                    .lock()
+                    .map(|g| pids.iter().copied().filter(|p| g.contains(p)).collect())
+                    .unwrap_or_default()
+            };
+            let deadline = Instant::now() + STOP_GRACE;
+            while !running().is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            for pid in running() {
+                kill_process_tree(pid);
+            }
+        });
     }
 }
 
@@ -120,9 +156,12 @@ pub fn pack_pdf_parts(parts: &[Vec<u8>]) -> Result<Vec<u8>, String> {
 const EXCEL_COM_SCRIPT: &str = r#"param(
   [Parameter(Mandatory=$true)][string]$WorkbookPath,
   [Parameter(Mandatory=$true)][string]$SheetsJson,
-  [Parameter(Mandatory=$true)][string]$OutDir
+  [Parameter(Mandatory=$true)][string]$OutDir,
+  [Parameter(Mandatory=$true)][string]$StopFile
 )
 $ErrorActionPreference = 'Stop'
+# `exit` trong khối try vẫn chạy finally, nên Excel luôn được đóng khi người dùng bấm Dừng.
+function Stop-IfRequested { if ([System.IO.File]::Exists($StopFile)) { exit 4 } }
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $rawJson = [System.IO.File]::ReadAllText($SheetsJson, [System.Text.Encoding]::UTF8)
@@ -132,6 +171,7 @@ if ($parsed -is [System.Array]) { $jobs = $parsed } else { $jobs = @($parsed) }
 $excel = $null
 $wb = $null
 try {
+  Stop-IfRequested
   try {
     $excel = New-Object -ComObject Excel.Application
   } catch {
@@ -144,16 +184,38 @@ try {
   try { $excel.EnableEvents = $false } catch {}
   try { $excel.AskToUpdateLinks = $false } catch {}
   try { $excel.Interactive = $false } catch {}
-  # Tắt giao tiếp máy in và tính toán lại công thức giúp thiết lập PageSetup nhanh gấp 10-20 lần.
-  try { $excel.PrintCommunication = $false } catch {}
-  try { $excel.Calculation = -4135 } catch {}
+
+  # Ưu tiên dùng máy in ảo nội bộ "Microsoft Print to PDF" (chỉ trong tiến trình Excel này, không đổi máy in mặc định Windows)
+  # để luôn hỗ trợ khổ A4 (PaperSize=9) và tránh lỗi 0x800A03EC / treo mạng do máy in vật lý đang tắt.
+  try {
+    $pdfDev = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Devices' -ErrorAction SilentlyContinue).'Microsoft Print to PDF'
+    if ($pdfDev) {
+      $pdfPort = ($pdfDev -split ',')[-1].Trim()
+      if ($pdfPort) { $excel.ActivePrinter = "Microsoft Print to PDF on $pdfPort" }
+    }
+  } catch {}
 
   # Mở bản sao tạm (UpdateLinks = 0, ReadOnly = $false để bật sheet ẩn & chỉnh PageSetup)
+  Stop-IfRequested
   $wb = $excel.Workbooks.Open($WorkbookPath, 0, $false)
 
-  # Lượt 1: Thiết lập hàng loạt PageSetup khi PrintCommunication = $false (không gọi driver máy in từng thuộc tính).
-  $sheets = @()
+  # Nhận diện file tải từ Google Sheets (Normal = Arial 10) để bù độ rộng cột sang chuẩn MDW=7 của Excel.
+  $isGsheetXlsx = $false
+  try {
+    $normalFont = $wb.Styles.Item('Normal').Font
+    if ($normalFont.Name -eq 'Arial' -and [math]::Abs([double]$normalFont.Size - 10.0) -lt 0.01) {
+      $isGsheetXlsx = $true
+    }
+  } catch {}
+
+  # Tắt tính toán lại công thức & giao tiếp máy in SAU khi mở workbook để PageSetup áp dụng chính xác và nhanh.
+  try { $excel.Calculation = -4135 } catch {}
+  try { $excel.PrintCommunication = $false } catch {}
+
+  # Lượt 1: Xóa ngắt trang thủ công, xóa PrintArea cũ và thiết lập hàng loạt PageSetup.
+  $sheets = New-Object System.Collections.ArrayList
   for ($i = 0; $i -lt $jobs.Count; $i++) {
+    Stop-IfRequested
     $job = $jobs[$i]
     $name = [string]$job.name
     $ws = $null
@@ -167,18 +229,144 @@ try {
       if ($ws.Visible -ne -1) { $ws.Visible = -1 }
     } catch {}
     try { $ws.DisplayPageBreaks = $false } catch {}
+    try { $ws.ResetAllPageBreaks() } catch {}
 
-    # Cấu hình in 2 mặt: A4, khổ dọc, vừa chiều rộng, lề thường, không lưới/đầu-chân trang.
+    # Xác định vùng dữ liệu thực sự có nội dung (bỏ qua cột/hàng trống định dạng thừa như cột H..Y từ Google Sheets)
+    # để FitToPagesWide=1 không bóp nhỏ bảng sang 1/3 bên trái trang A4.
+    $printRange = $null
+    $printAreaAddr = ''
+    try {
+      $origin = $ws.Cells.Item(1, 1)
+      # LookIn = xlFormulas (-4123): tìm cả ô nằm trong hàng/cột đang ẩn (xlValues bỏ qua ô ẩn).
+      $lastRowCell = $ws.Cells.Find('*', $origin, -4123, 2, 1, 2)
+      $lastColCell = $ws.Cells.Find('*', $origin, -4123, 2, 2, 2)
+      if ($null -ne $lastRowCell -and $null -ne $lastColCell) {
+        $lastRow = [int]$lastRowCell.Row
+        $lastCol = [int]$lastColCell.Column
+        try {
+          if ($lastRowCell.MergeCells) {
+            $ma = $lastRowCell.MergeArea
+            $lastRow = [math]::Max($lastRow, [int]$ma.Row + [int]$ma.Rows.Count - 1)
+          }
+        } catch {}
+        try {
+          if ($lastColCell.MergeCells) {
+            $ma = $lastColCell.MergeArea
+            $lastCol = [math]::Max($lastCol, [int]$ma.Column + [int]$ma.Columns.Count - 1)
+          }
+        } catch {}
+        $headerCheckRows = [math]::Min(5, $lastRow)
+        for ($hr = 1; $hr -le $headerCheckRows; $hr++) {
+          try {
+            $hc = $ws.Cells.Item($hr, 1)
+            if ($hc.MergeCells) {
+              $ma = $hc.MergeArea
+              $lastCol = [math]::Max($lastCol, [int]$ma.Column + [int]$ma.Columns.Count - 1)
+            }
+          } catch {}
+        }
+        $printRange = $ws.Range($origin, $ws.Cells.Item($lastRow, $lastCol))
+        $printAreaAddr = [string]$printRange.Address($true, $true, 1)
+      }
+    } catch {}
+    # KHÔNG dùng `$x = if (...) { $range }`: PowerShell sẽ liệt kê (unroll) đối tượng Range thành mảng từng ô,
+    # khiến .Column/.Rows/.SpecialCells chạy trên từng ô (sai kết quả và rất chậm).
+    $targetRange = $printRange
+    if ($null -eq $targetRange) { $targetRange = $ws.UsedRange }
+    $firstRow = [int]$targetRange.Row
+    $rowCount = [int]$targetRange.Rows.Count
+    $firstCol = [int]$targetRange.Column
+    $colCount = [int]$targetRange.Columns.Count
+
+    # Ghi nhận dòng nào đang ở chế độ "tự động cao theo nội dung" (AutoFit không làm đổi chiều cao) để AutoFit lại
+    # sau khi đổi độ rộng cột; dòng có chiều cao đặt tay (> 16.5pt) được giữ nguyên tuyệt đối.
+    $autoRows = New-Object System.Collections.ArrayList
+    for ($r = $firstRow; $r -lt ($firstRow + $rowCount); $r++) {
+      try {
+        $rowObj = $ws.Rows.Item($r)
+        if ($rowObj.Hidden -eq $true) { continue }
+        $rh = [double]$rowObj.RowHeight
+        if ($rh -le 0) { continue }
+        $rowObj.AutoFit() | Out-Null
+        $fitted = [double]$rowObj.RowHeight
+        if ($rh -le 16.5 -or [math]::Abs($fitted - $rh) -lt 0.1) {
+          [void]$autoRows.Add($r)
+        } elseif ([math]::Abs($fitted - $rh) -ge 0.1) {
+          $rowObj.RowHeight = $rh
+        }
+      } catch {}
+    }
+
+    if ($isGsheetXlsx) {
+      for ($c = $firstCol; $c -lt ($firstCol + $colCount); $c++) {
+        try {
+          $colObj = $ws.Columns.Item($c)
+          if ($colObj.Hidden -eq $true) { continue }
+          $cw = [double]$colObj.ColumnWidth
+          if ($cw -le 0) { continue }
+          # Excel COM trả về ColumnWidth đã trừ ~0.71 ký tự lề so với thuộc tính width trong XML.
+          # Google Sheets: px = width * 8 (MDW=8). Đặt độ rộng theo point (px * 0.75) để không phụ thuộc
+          # MDW/DPI của Excel trên từng máy; lặp tối đa 4 lần vì Excel làm tròn theo lưới pixel.
+          $gsPx = [math]::Round(($cw + 0.71) * 8.0)
+          $targetPt = $gsPx * 0.75
+          for ($k = 0; $k -lt 4; $k++) {
+            $curPt = [double]$colObj.Width
+            if ($curPt -le 0 -or $curPt -ge ($targetPt - 0.4)) { break }
+            $colObj.ColumnWidth = [math]::Min(255.0, [double]$colObj.ColumnWidth + ($targetPt - $curPt) / 5.25)
+          }
+        } catch {}
+      }
+    }
+
+    # Ô số/ngày không bao giờ xuống dòng: tắt ngắt dòng và bật "thu nhỏ cho vừa ô" để khi in thu nhỏ vừa trang
+    # không bị hiện ######## mà vẫn giữ nguyên độ rộng cột (bố cục giống Google Sheets/Excel).
+    # SpecialCells: 2 = hằng số, -4123 = công thức; 1 = kiểu số (gồm cả ngày tháng).
+    if (($rowCount * $colCount) -gt 1) {
+      foreach ($cellType in @(2, -4123)) {
+        try {
+          $numCells = $targetRange.SpecialCells($cellType, 1)
+          if ($null -ne $numCells) {
+            $numCells.WrapText = $false
+            $numCells.ShrinkToFit = $true
+          }
+        } catch {}
+      }
+    }
+
+    # AutoFit lại các dòng tự động theo độ rộng cột mới, rồi cộng thêm ~6% chiều cao (tối đa 6pt): khi in thu nhỏ
+    # vừa trang, chữ in ra hơi to hơn trên màn hình nên dòng chữ cuối của ô nhiều dòng dễ bị cắt nửa.
+    # Tỷ lệ theo chiều cao để ô 1 dòng gần như giữ nguyên, ô nhiều dòng có đủ chỗ.
+    $singleLine = [double]$ws.StandardHeight
+    foreach ($r in $autoRows) {
+      try {
+        $rowObj = $ws.Rows.Item($r)
+        $rowObj.AutoFit() | Out-Null
+        $fitted = [double]$rowObj.RowHeight
+        if ($fitted -gt ($singleLine + 0.5)) {
+          $rowObj.RowHeight = [math]::Min(409.0, $fitted + [math]::Min(6.0, [math]::Round($fitted * 0.06, 2)))
+        }
+      } catch {}
+    }
+
+    # Cấu hình in 2 mặt: A4, khổ dọc, vừa chiều rộng (1 trang ngang, tự động trang dọc), lề trên/trái/phải 1 cm (28.35pt), dưới 0.5 cm (14.17pt), không lưới/đầu-chân trang.
     $ps = $ws.PageSetup
+    try { $ps.PrintArea = $printAreaAddr } catch {}
+    try { $ps.PrintTitleRows = '' } catch {}
+    try { $ps.PrintTitleColumns = '' } catch {}
     try { $ps.PaperSize = 9 } catch {}
     try { $ps.Orientation = 1 } catch {}
+    try { $ps.Order = 1 } catch {}
     try { $ps.Zoom = $false } catch {}
     try { $ps.FitToPagesWide = 1 } catch {}
     try { $ps.FitToPagesTall = $false } catch {}
-    try { $ps.TopMargin = 54 } catch {}
-    try { $ps.BottomMargin = 54 } catch {}
-    try { $ps.LeftMargin = 50.4 } catch {}
-    try { $ps.RightMargin = 50.4 } catch {}
+    try { $ps.TopMargin = 28.35 } catch {}
+    try { $ps.BottomMargin = 14.17 } catch {}
+    try { $ps.LeftMargin = 28.35 } catch {}
+    try { $ps.RightMargin = 28.35 } catch {}
+    try { $ps.HeaderMargin = 0 } catch {}
+    try { $ps.FooterMargin = 0 } catch {}
+    try { $ps.CenterHorizontally = $true } catch {}
+    try { $ps.CenterVertically = $false } catch {}
     try { $ps.PrintGridlines = $false } catch {}
     try { $ps.LeftHeader = '' } catch {}
     try { $ps.CenterHeader = '' } catch {}
@@ -187,16 +375,32 @@ try {
     try { $ps.CenterFooter = '' } catch {}
     try { $ps.RightFooter = '' } catch {}
 
-    $sheets += ,@($job, $ws)
+    [void]$sheets.Add(@($job, $ws, $printAreaAddr))
   }
 
   # Cam kết toàn bộ PageSetup trong một lần duy nhất trước khi xuất PDF.
   try { $excel.PrintCommunication = $true } catch {}
 
-  # Lượt 2: Xuất PDF từng sheet theo chỉ số gốc; tắt IncludeDocProperties để nhẹ và nhanh hơn.
+  # Lượt 2: Kiểm tra chắc chắn A4, Zoom=False, FitToPagesWide=1 và PrintArea đã có hiệu lực rồi xuất PDF.
   for ($i = 0; $i -lt $sheets.Count; $i++) {
-    $job = $sheets[$i][0]
-    $ws = $sheets[$i][1]
+    Stop-IfRequested
+    $pair = $sheets[$i]
+    $job = $pair[0]
+    $ws = $pair[1]
+    $printAreaAddr = [string]$pair[2]
+    $ps = $ws.PageSetup
+    try {
+      if ($ps.PaperSize -ne 9 -or $ps.Orientation -ne 1 -or $ps.Zoom -ne $false -or $ps.FitToPagesWide -ne 1) {
+        try { $ps.PaperSize = 9 } catch {}
+        try { $ps.Orientation = 1 } catch {}
+        try { $ps.Zoom = $false } catch {}
+        try { $ps.FitToPagesWide = 1 } catch {}
+        try { $ps.FitToPagesTall = $false } catch {}
+      }
+      if ($printAreaAddr -and $ps.PrintArea -ne $printAreaAddr) {
+        try { $ps.PrintArea = $printAreaAddr } catch {}
+      }
+    } catch {}
     $idx = [int]$job.index
     $outPdf = Join-Path $OutDir ("$idx.pdf")
     $ws.ExportAsFixedFormat(0, $outPdf, 0, $false, $false)
@@ -226,6 +430,7 @@ fn run_excel_worker(
     tmp_root: &Path,
     script_path: &Path,
     out_dir: &Path,
+    stop_file: &Path,
     control: &LocalExportControl,
     on_done: &(dyn Fn(usize) + Sync),
 ) -> Result<(), String> {
@@ -261,6 +466,8 @@ fn run_excel_worker(
     .arg(&sheets_json)
     .arg("-OutDir")
     .arg(out_dir)
+    .arg("-StopFile")
+    .arg(stop_file)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 
@@ -294,10 +501,9 @@ fn run_excel_worker(
         }
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Lỗi chờ tiến trình xuất PDF: {e}"))?;
+    let waited = child.wait_with_output();
     control.remove_pid(pid);
+    let output = waited.map_err(|e| format!("Lỗi chờ tiến trình xuất PDF: {e}"))?;
 
     if control.is_cancelled() {
         return Err("Đã dừng theo yêu cầu.".into());
@@ -336,11 +542,12 @@ where
     if !cfg!(windows) {
         return Err("Xuất PDF trực tiếp từ Excel cục bộ hiện chỉ hỗ trợ trên Windows.".into());
     }
+    let tmp = tempfile::tempdir().map_err(|e| format!("Không tạo được thư mục tạm: {e}"))?;
+    let stop_file = tmp.path().join("stop");
+    control.set_stop_file(Some(stop_file.clone()));
     if control.is_cancelled() {
         return Err("Đã dừng theo yêu cầu.".into());
     }
-
-    let tmp = tempfile::tempdir().map_err(|e| format!("Không tạo được thư mục tạm: {e}"))?;
     let ext = workbook_path
         .extension()
         .and_then(|s| s.to_str())
@@ -371,6 +578,7 @@ where
             let tmp_root = tmp.path();
             let script_ref = &script_path;
             let out_ref = &out_dir;
+            let stop_ref = &stop_file;
             s.spawn(move || {
                 let res = run_excel_worker(
                     worker_id,
@@ -380,6 +588,7 @@ where
                     tmp_root,
                     script_ref,
                     out_ref,
+                    stop_ref,
                     control,
                     &|idx| {
                         let completed = done_ref.fetch_add(1, Ordering::SeqCst) + 1;
@@ -400,6 +609,7 @@ where
         }
     });
 
+    control.set_stop_file(None);
     if let Some(err) = first_err.into_inner().unwrap() {
         return Err(err);
     }
@@ -444,6 +654,23 @@ mod tests {
     }
 
     #[test]
+    fn cancel_signals_the_script_instead_of_orphaning_excel() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = dir.path().join("stop");
+        let control = LocalExportControl::default();
+        control.set_stop_file(Some(stop.clone()));
+        assert!(!stop.exists());
+        control.cancel();
+        assert!(control.is_cancelled());
+        assert!(stop.exists());
+        control.reset();
+        assert!(!control.is_cancelled());
+        // Kiểm tra dừng: trước khi mở Excel, trước khi mở tệp và trước từng sheet ở cả hai lượt.
+        assert_eq!(EXCEL_COM_SCRIPT.matches("\n  Stop-IfRequested").count(), 2);
+        assert_eq!(EXCEL_COM_SCRIPT.matches("\n    Stop-IfRequested").count(), 2);
+    }
+
+    #[test]
     fn worker_scaling_and_partitioning_preserve_all_indices() {
         assert_eq!(choose_worker_count(1, 4), 1);
         assert_eq!(choose_worker_count(5, 4), 1);
@@ -463,5 +690,26 @@ mod tests {
             assert_eq!(job.index, i);
             assert_eq!(job.name, names[i]);
         }
+    }
+
+    #[test]
+    fn excel_com_script_rescales_gsheet_widths_and_centers_horizontally() {
+        assert!(EXCEL_COM_SCRIPT.contains("$isGsheetXlsx"));
+        assert!(EXCEL_COM_SCRIPT.contains("$gsPx = [math]::Round(($cw + 0.71) * 8.0)"));
+        assert!(EXCEL_COM_SCRIPT.contains("$targetPt = $gsPx * 0.75"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.CenterHorizontally = $true"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.TopMargin = 28.35"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.BottomMargin = 14.17"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.LeftMargin = 28.35"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.RightMargin = 28.35"));
+        assert!(EXCEL_COM_SCRIPT.contains("if ($rh -le 16.5 -or [math]::Abs($fitted - $rh) -lt 0.1)"));
+        // Range không được gán qua biểu thức if (PowerShell sẽ unroll thành mảng từng ô).
+        assert!(!EXCEL_COM_SCRIPT.contains("$targetRange = if"));
+        assert!(EXCEL_COM_SCRIPT.contains("$targetRange.SpecialCells($cellType, 1)"));
+        assert!(EXCEL_COM_SCRIPT.contains("$numCells.ShrinkToFit = $true"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.PrintArea = $printAreaAddr"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ws.ExportAsFixedFormat(0, $outPdf, 0, $false, $false)"));
+        assert!(EXCEL_COM_SCRIPT.contains("$ps.PaperSize -ne 9"));
+        assert!(EXCEL_COM_SCRIPT.contains("Microsoft Print to PDF"));
     }
 }

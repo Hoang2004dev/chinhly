@@ -3,6 +3,12 @@
   import { MAX_WRITE } from '../catalog-batch.js';
   import { tabColorKey, tabColorLabel } from '../tab-color-filter.js';
   import './catalog-batch.css';
+  import SelectMenu from '../ui/SelectMenu.svelte';
+
+  const MODES = [
+    { value: 'check', label: 'Kiểm tra lỗi và tô đỏ' },
+    { value: 'clear', label: 'Bỏ màu nền toàn tab' },
+  ];
 
   export let fileName = '';
   export let liveSync = false;
@@ -260,12 +266,9 @@
   <aside class="review" aria-label="Kết quả kiểm tra lỗi hồ sơ">
     <div class="review-tools">
       <strong>Kiểm tra lỗi</strong>
-      <select aria-label="Tab có lỗi" value={expanded} disabled={jumping}
-        on:change={e => reviewPage(issueRows[e.currentTarget.selectedIndex], 0)}>
-        {#each issueRows as row (row.id)}
-          <option value={row.id}>{row.name} · {fmt(row.issues.length)} lỗi</option>
-        {/each}
-      </select>
+      <SelectMenu value={expanded} disabled={jumping} size="sm" width="100%" ariaLabel="Tab có lỗi"
+        options={issueRows.map(row => ({ value: row.id, label: `${row.name} · ${fmt(row.issues.length)} lỗi` }))}
+        onchange={id => reviewPage(issueRows.find(row => row.id === id), 0)} />
       {#if reviewRow.issues.length > pageSize}
         <button type="button" aria-label="Trang lỗi trước" disabled={jumping || !offset}
           on:click={() => reviewPage(reviewRow, offset - pageSize)}>‹</button>
@@ -301,18 +304,15 @@
 
   <section class="rules" aria-label="Phạm vi và quy tắc">
     <label>Thao tác
-      <select bind:value={mode} disabled={busy} on:change={invalidate}>
-        <option value="check">Kiểm tra lỗi và tô đỏ</option>
-        <option value="clear">Bỏ màu nền toàn tab</option>
-      </select>
+      <SelectMenu bind:value={mode} options={MODES} disabled={busy} ariaLabel="Thao tác" width="min(308px, 64vw)" onchange={invalidate} />
       <span>{mode === 'clear' ? 'Bỏ tất cả màu nền trên toàn bộ tab được chọn, kể cả màu tô thủ công.' : 'Quét lỗi trước khi chọn ô cần tô.'}</span>
     </label>
     <label>
       Phạm vi
-      <select bind:value={scope} disabled={busy} on:change={invalidate}>
-        <option value="all">Tất cả tab hiển thị có tên bắt đầu bằng số</option>
-        <option value="current" disabled={mode !== 'clear' && !/^\d/.test(activeSheetName)}>Tab hiện tại · {activeSheetName}</option>
-      </select>
+      <SelectMenu bind:value={scope} disabled={busy} ariaLabel="Phạm vi" width="min(308px, 64vw)" onchange={invalidate} options={[
+        { value: 'all', label: 'Tất cả tab hiển thị có tên bắt đầu bằng số' },
+        { value: 'current', label: `Tab hiện tại · ${activeSheetName}`, disabled: mode !== 'clear' && !/^\d/.test(activeSheetName) },
+      ]} />
       <span>{mode === 'clear' ? 'Áp dụng cho toàn bộ ô trong tab.' : 'Kiểm tra từng tab từ dòng 5.'}</span>
     </label>
     <div class="tab-colors" role="group" aria-label="Màu tab cần quét">
@@ -520,7 +520,6 @@
   }
   .review-tools { display: flex; align-items: center; gap: 5px; padding: 5px 7px; background: #edf5fb; }
   .review-tools strong { color: #183e59; white-space: nowrap; }
-  .review-tools select { flex: 1; min-width: 0; width: auto; }
   .review-tools button { padding: 3px 7px; }
   .review-list { overflow: auto; overscroll-behavior: contain; }
   .review-list button {
@@ -540,7 +539,6 @@
     .review-tools { gap: 3px; padding: 4px; }
     .review-tools button { padding-inline: 5px; }
   }
-  select { width: min(308px, 64vw); text-overflow: ellipsis; }
   .rules label:first-child { flex-wrap: wrap; }
   .rules label + label { cursor: pointer; margin-top: 5px; }
   .tab-colors { margin-top: 10px; padding: 10px; border: 1px solid #d7e3eb; border-radius: 6px; background: #f7fafc; }

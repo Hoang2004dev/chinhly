@@ -4,6 +4,21 @@ import {clone, kids, one, val, local, ensure, element, insert, remove} from './w
 
 const colorHex = n => /^([a-f\d]{6}|[a-f\d]{8})$/i.test(val(n,'rgb','')) ? '#'+n.attrs.rgb.slice(-6) : '';
 const on = n => Boolean(n && !['false','0'].includes(val(n,'val','1')));
+const borderStyleMap = {
+  thin: 'SOLID',
+  hair: 'SOLID',
+  medium: 'SOLID_MEDIUM',
+  thick: 'SOLID_THICK',
+  dotted: 'DOTTED',
+  dashed: 'DASHED',
+  dashDot: 'DASHED',
+  dashDotDot: 'DASHED',
+  mediumDashed: 'DASHED',
+  mediumDashDot: 'DASHED',
+  mediumDashDotDot: 'DASHED',
+  slantDashDot: 'DASHED',
+  double: 'DOUBLE',
+};
 function validateFormat(f) {
   for (const [k,v] of Object.entries(f)) {
     let valid;
@@ -23,19 +38,39 @@ export class Styles {
     this.root=root;
     this.fonts=kids(one(root,'fonts'),'font');
     this.fills=kids(one(root,'fills'),'fill');
+    this.borders=kids(one(root,'borders'),'border');
     this.xfs=kids(one(root,'cellXfs'),'xf');
     this.nums=new Map(kids(one(root,'numFmts'),'numFmt').map(n=>[+n.attrs.numFmtId,n.attrs.formatCode]));
     this.cache=new Map(); this.views=new Map();
+  }
+  resolveColor(node) {
+    if (!node) return '';
+    return this.palette ? tabColor(node.attrs, this.palette) : colorHex(node);
   }
   display(index) {
     if (this.views.has(index)) return this.views.get(index);
     const xf=this.xfs[index], font=this.fonts[+val(xf,'fontId',0)], align=one(xf,'alignment');
     const fill=one(this.fills[+val(xf,'fillId',0)],'patternFill');
     const fg=one(fill,'fgColor');
+    let borders;
+    if (val(xf,'applyBorder','1') !== '0') {
+      const b=this.borders[+val(xf,'borderId',0)];
+      if (b) {
+        for (const side of ['left','right','top','bottom']) {
+          const edge=one(b,side);
+          const mapped=borderStyleMap[val(edge,'style','')];
+          if (mapped) {
+            borders ??= {};
+            borders[side]={style:mapped,color:this.resolveColor(one(edge,'color'))||'#000000'};
+          }
+        }
+      }
+    }
     const result={font:val(one(font,'name'),'val','Calibri'),size:+val(one(font,'sz'),'val',11),
       bold:on(one(font,'b')),italic:on(one(font,'i')),underline:on(one(font,'u')),
-      color:colorHex(one(font,'color')),fill:val(fill,'patternType')==='solid'?(this.palette?tabColor(fg?.attrs,this.palette):colorHex(fg)):'',
-      align:val(align,'horizontal','general'),valign:val(align,'vertical','bottom'),wrap:on(align) && ['true','1'].includes(val(align,'wrapText','0'))};
+      color:this.resolveColor(one(font,'color')),fill:val(fill,'patternType')==='solid'?this.resolveColor(fg):'',
+      align:val(align,'horizontal','general'),valign:val(align,'vertical','bottom'),wrap:on(align) && ['true','1'].includes(val(align,'wrapText','0')),
+      ...(borders?{borders}:{})};
     this.views.set(index,result);return result;
   }
   add(group,node,list) {

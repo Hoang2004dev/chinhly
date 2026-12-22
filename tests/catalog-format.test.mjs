@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { catalogFormatSummary, catalogFormatDone, CATALOG_COLUMN_WIDTHS } from '../src/lib/catalog-format.js';
+import {
+  CATALOG_COLUMN_WIDTHS, CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
+} from '../src/lib/catalog-format.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -12,17 +14,42 @@ const report = {
   mergedTitleRows: [1, 2, 3], unmerged: 1, warnings: ['Hàng 2 có dữ liệu ở cột B trở đi; không gộp ô tiêu đề.'], applied: false,
 };
 
-test('catalog format summary lists every planned change and warning', () => {
+test('catalog format describes the shared template once and lists changes per sheet', () => {
   assert.deepEqual(CATALOG_COLUMN_WIDTHS, [46, 140, 100, 310, 110, 75, 70]);
-  const text = catalogFormatSummary(report);
-  assert.match(text, /36 dòng dữ liệu \(hàng 5–40\)/);
-  assert.match(text, /46 \/ 140 \/ 100 \/ 310 \/ 110 \/ 75 \/ 70 px/);
-  assert.match(text, /Ghi lại 3 ô thành chữ.*C5, F5, C9/);
-  assert.match(text, /Xóa 1 hàng trống giữa bảng: 12/);
-  assert.match(text, /Cắt bỏ 960 hàng và 19 cột/);
-  assert.match(text, /Gộp tiêu đề hàng 1, 2, 3 \(A:G\)/);
-  assert.match(text, /Lưu ý:\n– Hàng 2/);
-  assert.match(catalogFormatDone(report), /^Đã chuẩn hóa sheet 12-34 · 3 ô chuyển về chữ · xóa 1 hàng trống/);
+  const standard = CATALOG_STANDARD.join('\n');
+  assert.match(standard, /chữ đen tuyền \(#000000\)/);
+  assert.match(standard, /46 \/ 140 \/ 100 \/ 310 \/ 110 \/ 75 \/ 70 px/);
+  const text = catalogFormatChanges(report).join('\n');
+  assert.match(text, /Ghi lại 3 ô thành chữ.*C5, F5, C9$/m);
+  assert.match(text, /Xóa 1 hàng trống giữa bảng: hàng 12/);
+  assert.match(text, /Cắt 960 hàng và 19 cột/);
+  assert.match(text, /Gộp ô tiêu đề hàng 1, 2, 3 \(A:G\)/);
+  assert.match(text, /Bỏ 1 vùng gộp/);
+  assert.match(catalogFormatChanges({ ...report, fixedCount: 50 })[0], /C9…$/);
+  assert.equal(catalogFormatBrief(report), '36 dòng · 3 ô sửa về chữ · xóa 1 hàng trống');
+  assert.equal(catalogFormatBrief({ dataRows: 5, fixedCount: 0, removedRows: [] }), '5 dòng · chỉ chỉnh định dạng');
+});
+
+test('results are grouped so that warnings, wrong templates and unfinished sheets stand out', () => {
+  assert.equal(resultGroup({ status: 'ok', report: { warnings: [] } }), 'ready');
+  assert.equal(resultGroup({ status: 'ok', report }), 'warn');
+  assert.equal(resultGroup({ status: 'cancelled' }), 'pending');
+  const results = new Map([['1', { status: 'skipped' }], ['2', { status: 'error' }]]);
+  assert.deepEqual(groupCounts([{ id: '1' }, { id: '2' }, { id: '3' }], results),
+    { all: 3, ready: 0, warn: 0, skipped: 1, error: 1, pending: 1 });
+});
+
+test('sheet picker filters tabs and shift-click applies to the whole visible run', () => {
+  const tabs = [{ id: 'a', name: '12-01' }, { id: 'b', name: 'Mẫu' }, { id: 'c', name: '12-02', hidden: true }, { id: 'd', name: '13-01' }];
+  const ids = list => [...list].map(t => t.id ?? t);
+  assert.deepEqual(ids(eligibleTabs(tabs)), ['a', 'c', 'd']);
+  assert.deepEqual(ids(eligibleTabs(tabs, { skipHidden: true })), ['a', 'd']);
+  assert.deepEqual(ids(eligibleTabs(tabs, { digitsOnly: false, query: ' mẪu ' })), ['b']);
+  const visible = eligibleTabs(tabs);
+  assert.deepEqual(ids(toggleTab(new Set(), visible, 'd', true, { shift: true, anchor: 'a' })), ['a', 'c', 'd']);
+  assert.deepEqual(ids(toggleTab(new Set(['a', 'c', 'd']), visible, 'a', false, { shift: true, anchor: 'c' })), ['d']);
+  // Mốc cũ đã bị bộ lọc ẩn đi: chỉ đổi đúng tab vừa bấm.
+  assert.deepEqual(ids(toggleTab(new Set(), visible, 'd', true, { shift: true, anchor: 'b' })), ['d']);
 });
 
 test('formatCatalog previews without writing, then applies and reloads the tab', async () => {

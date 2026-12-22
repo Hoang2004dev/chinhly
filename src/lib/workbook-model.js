@@ -120,6 +120,8 @@ export class WorkbookModel {
     const themePath=linkPath('theme');
     this.palette=colorPalette(this.styles.root,themePath?(await this.xml(themePath)).root:null);
     this.styles.palette=this.palette;
+    const normalFont=this.styles.fonts[0];
+    this.gsheetWidthScale=/^arial$/i.test(val(one(normalFont,'name'),'val','')) && Math.abs(+val(one(normalFont,'sz'),'val',0)-10)<0.01;
     const strings=linkPath('sharedStrings');
     this.strings=strings?kids((await this.xml(strings)).root,'si').map(n=>decodeOffice(rich(n))):[];
     this.date1904=isTrue(val(one(wb.root,'workbookPr'),'date1904'));
@@ -230,18 +232,31 @@ export class WorkbookModel {
       }
     }
   }
+  colWidthToPx(w) {
+    return this.gsheetWidthScale ? Math.max(1,Math.round(w*8-1)) : Math.max(1,Math.round(w*7+5));
+  }
+  pxToColWidth(px) {
+    return this.gsheetWidthScale ? Math.max(0.1,(px+1)/8) : Math.max(0.1,(px-5)/7);
+  }
   readBase(root) {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
     const tab=one(one(root,'sheetPr'),'tabColor');
+    const fmtPr=one(root,'sheetFormatPr');
+    const defColW=+val(fmtPr,'defaultColWidth',0);
+    const defRowH=+val(fmtPr,'defaultRowHeight',0);
+    const sheetView=one(one(root,'sheetViews'),'sheetView');
     const base={...pageDefaults,cells:Object.create(null),widths:{},heights:{},merges:[],locked:[],color:'',
       rowStyles:{},columnStyles:columnStyles(root),
+      defaultColWidth:defColW>0?this.colWidthToPx(defColW):0,
+      defaultRowHeight:defRowH>0?Math.round(defRowH*4/3):0,
+      hideGridlines:val(sheetView,'showGridLines','1')==='0',
       protected:isTrue(val(one(root,'sheetProtection'),'sheet','0')), hasFormulas:false, structured:false};
     base.color=tabColor(tab?.attrs,this.palette);
     const dim=val(one(root,'dimension'),'ref','');
     function extend(r,c){base.maxRow=Math.min(MAX_ROWS,Math.max(base.maxRow,r));base.maxCol=Math.min(MAX_COLS,Math.max(base.maxCol,c));}
     if(dim){const a=rect(dim);extend(a.r2,a.c2);}
     for (const col of kids(one(root,'cols'),'col')) {
-      const width=isTrue(col.attrs.hidden)?0:Math.max(1,Math.round(+val(col,'width',10)*7+5));
+      const width=isTrue(col.attrs.hidden)?0:this.colWidthToPx(+val(col,'width',10));
       for(let i=Math.max(1,+col.attrs.min);i<=Math.min(MAX_COLS,+col.attrs.max);i++)base.widths[i]=width;
     }
     for(const m of kids(one(root,'mergeCells'),'mergeCell')) {
@@ -304,7 +319,7 @@ export class WorkbookModel {
     for(const a of s.edits.keys())if(!cells[a])cells[a]=this.cell(s,a);
     const widths={...b.widths},heights={...b.heights};
     for(const [key,v] of s.sizes)(key[0]==='r'?heights:widths)[key.slice(1)]=v;
-    return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:s.merges??b.merges,protected:b.protected || this.readOnly};
+    return {id,name:s.name,color:s.color??b.color,maxRow:b.maxRow,maxCol:b.maxCol,cells,widths,heights,merges:s.merges??b.merges,defaultColWidth:b.defaultColWidth,defaultRowHeight:b.defaultRowHeight,hideGridlines:b.hideGridlines,protected:b.protected || this.readOnly};
   }
   txn(forward,backward) {
     const act={forward,backward,before:this.version,after:++this.clock};forward();
@@ -530,7 +545,7 @@ export class WorkbookModel {
         Object.assign(row(idx).attrs,{ht:String(v*0.75),customHeight:'1',hidden:'0'}); continue;
       }
       const cols=ensure(root,'cols',['sheetData']),old=kids(cols,'col').find(n=>+n.attrs.min<=idx && idx<=+n.attrs.max);
-      const width=String(Math.max(0.1,(v-5)/7));const attrs={min:String(idx),max:String(idx),width,customWidth:'1',hidden:'0'};
+      const width=String(this.pxToColWidth(v));const attrs={min:String(idx),max:String(idx),width,customWidth:'1',hidden:'0'};
       if(old){
         const middle=clone(old);Object.assign(middle.attrs,attrs);
         const range=[];

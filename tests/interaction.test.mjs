@@ -19,3 +19,8 @@ test('manually resized row stays fixed even if content wraps',()=>{
   h.measure('A2',2,2,100);h.measure('A3',3,3,50);
   assert.deepEqual([...h.offsets()],[0,24,49,99]);
 });
+test('every built-in reload shortcut is recognised so unsaved work is never dropped', async () => {
+  const { isReloadKey } = await import('../src/lib/keys.js');
+  for (const code of ['F5', 'Shift+F5', 'Mod+F5', 'Mod+Shift+F5', 'Mod+R', 'Mod+Shift+R']) assert.ok(isReloadKey(code), code);
+  for (const code of ['R', 'Shift+R', 'Alt+R', 'F6', 'Mod+S', '']) assert.ok(!isReloadKey(code), code);
+});

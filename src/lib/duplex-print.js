@@ -3,9 +3,9 @@
 // luôn bắt đầu ở mặt trước của tờ giấy mới.
 
 export const DUPLEX_COLORS = Object.freeze({
-  red: Object.freeze(['#EA3323', '#FF0000']),
+  red: Object.freeze(['#EA3323', '#FF0000', '#C00000', '#EA4335', '#CC0000', '#D93025', '#990000', '#DC2626', '#B91C1C']),
   white: Object.freeze(['', '#FFFFFF']),
-  green: Object.freeze(['#00FF00', '#34A853', '#00B050', '#008000']),
+  green: Object.freeze(['#00FF00', '#34A853', '#00B050', '#008000', '#16A34A', '#15803D']),
 });
 
 export const DUPLEX_FILTERS = Object.freeze([
@@ -17,14 +17,16 @@ export const DUPLEX_FILTERS = Object.freeze([
 ]);
 
 export const DUPLEX_SPEED_MODES = Object.freeze([
-  { value: 4, label: 'Nhanh', hint: '4 luồng song song' },
-  { value: 2, label: 'Vừa', hint: '2 luồng song song' },
-  { value: 1, label: 'An toàn', hint: '1 luồng tuần tự' },
+  { value: 4, label: 'Nhanh', hint: 'Phù hợp với hầu hết máy' },
+  { value: 2, label: 'Vừa', hint: 'Nhẹ máy hơn' },
+  { value: 1, label: 'An toàn', hint: 'Xuất từng sheet; dùng khi máy yếu hoặc Google báo quá tải' },
 ]);
 
 export const DUPLEX_CONCURRENCY = 4;
 export const DUPLEX_STAGGER_MS = 120;
 export const DUPLEX_PAUSE_MS = 0;
+export const DUPLEX_STOPPED = 'Đã dừng theo yêu cầu.';
+const RATE_LIMIT_RETRIES = 3;
 
 function isRateLimitError(err) {
   const msg = String(err?.message || err || '').toLowerCase();
@@ -43,12 +45,14 @@ export function formatEta(ms) {
 /**
  * Xuất PDF nhiều sheet song song có kiểm soát, giữ đúng thứ tự sheet,
  * tự hạ luồng nếu gặp giới hạn tốc độ (429) từ Google và hỗ trợ dừng giữa chừng.
+ * cache (Map id -> bytes) giữ PDF đã xuất để lần thử lại chỉ xuất phần còn thiếu.
  */
 export async function exportDuplexBatch(selected, exportOne, options = {}) {
   const {
     concurrency = DUPLEX_CONCURRENCY,
     staggerMs = DUPLEX_STAGGER_MS,
     rateLimitPauseMs = 2500,
+    cache = new Map(),
     isCancelled = () => false,
     onProgress = () => {},
     sleep = ms => new Promise(r => setTimeout(r, ms)),
@@ -66,31 +70,40 @@ export async function exportDuplexBatch(selected, exportOne, options = {}) {
   let throttled = false;
   let fatalError = null;
   let cooldownUntil = 0;
+  let exportedNow = 0;
   const startedAt = Date.now();
 
   async function runOne(idx) {
     const tab = selected[idx];
-    let retriedAfterThrottle = false;
+    if (cache.has(tab.id)) {
+      parts[idx] = { name: tab.name, bytes: cache.get(tab.id) };
+      doneCount++;
+      onProgress({ done: doneCount, total, tab, elapsedMs: Date.now() - startedAt, etaMs: 0, throttled });
+      return;
+    }
+    let throttleTries = 0;
     while (true) {
-      if (isCancelled()) throw Error('Đã dừng theo yêu cầu.');
-      const wait = cooldownUntil - Date.now();
-      if (wait > 0) await sleep(wait);
-      if (isCancelled()) throw Error('Đã dừng theo yêu cầu.');
+      // Chờ theo nhịp ngắn để nút Dừng phản hồi ngay; sheet khác đã lỗi hẳn thì không thử tiếp.
+      for (let wait; (wait = cooldownUntil - Date.now()) > 0 && !isCancelled() && !fatalError;) await sleep(Math.min(500, wait));
+      if (fatalError) return;
+      if (isCancelled()) throw Error(DUPLEX_STOPPED);
       try {
         const bytes = await exportOne(tab, idx);
         parts[idx] = { name: tab.name, bytes };
+        cache.set(tab.id, bytes);
         doneCount++;
+        exportedNow++;
         const elapsedMs = Date.now() - startedAt;
-        const avgMs = elapsedMs / doneCount;
+        const avgMs = elapsedMs / exportedNow;
         const etaMs = doneCount < total ? avgMs * (total - doneCount) : 0;
         onProgress({ done: doneCount, total, tab, elapsedMs, etaMs, throttled });
         return;
       } catch (err) {
-        if (!retriedAfterThrottle && isRateLimitError(err) && !isCancelled()) {
-          retriedAfterThrottle = true;
+        if (throttleTries < RATE_LIMIT_RETRIES && isRateLimitError(err) && !isCancelled()) {
+          throttleTries++;
           throttled = true;
           activeLimit = 1;
-          cooldownUntil = Math.max(cooldownUntil, Date.now() + rateLimitPauseMs);
+          cooldownUntil = Math.max(cooldownUntil, Date.now() + rateLimitPauseMs * throttleTries);
           onProgress({ done: doneCount, total, tab, elapsedMs: Date.now() - startedAt, etaMs: 0, throttled: true });
           continue;
         }
@@ -124,7 +137,7 @@ export async function exportDuplexBatch(selected, exportOne, options = {}) {
   }
 
   await Promise.all(Array.from({ length: maxWorkers }, (_, i) => worker(i)));
-  if (isCancelled()) throw Error('Đã dừng theo yêu cầu.');
+  if (isCancelled()) throw Error(DUPLEX_STOPPED);
   if (fatalError) throw fatalError;
   return parts;
 }
@@ -147,9 +160,9 @@ export function isPrintableName(name) {
 }
 
 /** Giữ đúng thứ tự sheet, gồm cả sheet ẩn; gắn loại màu cho từng tab. */
-export function printableTabs(tabs) {
+export function printableTabs(tabs, { includeNonNumeric = false } = {}) {
   return (tabs || [])
-    .filter(t => isPrintableName(t.name))
+    .filter(t => includeNonNumeric || isPrintableName(t.name))
     .map(t => ({ ...t, color: normalizeColor(t.color), colorType: colorType(t.color) }));
 }
 
@@ -165,15 +178,15 @@ export function filterTabs(tabs, filter = 'red', query = '') {
 }
 
 /** Kiểm tra tên/vị trí sheet chưa đổi giữa lúc chọn và lúc xuất. */
-export function verifySelection(selected, freshTabs) {
+export function verifySelection(selected, freshTabs, { includeNonNumeric = false } = {}) {
   const byId = new Map(freshTabs.map(t => [t.id, t]));
   for (const tab of selected) {
     const now = byId.get(tab.id);
     if (!now) throw Error('Không tìm thấy sheet: ' + tab.name + '. Hãy tải lại danh sách.');
     if (now.name !== tab.name) throw Error('Tên sheet đã thay đổi: ' + tab.name + '. Hãy tải lại danh sách.');
-    if (!isPrintableName(now.name)) throw Error('Sheet không bắt đầu bằng số: ' + now.name);
+    if (!includeNonNumeric && !isPrintableName(now.name)) throw Error('Sheet không bắt đầu bằng số: ' + now.name);
   }
-  return selected.map(tab => ({ ...tab, ...printableTabs([byId.get(tab.id)])[0] }));
+  return selected.map(tab => ({ ...tab, ...printableTabs([byId.get(tab.id)], { includeNonNumeric })[0] }));
 }
 
 /**
@@ -199,17 +212,14 @@ export async function mergeDuplex(parts, PDFDocument, onPart = () => {}) {
     }
     const entry = { name: part.name, pages, blank };
     entries.push(entry);
-    onPart(entry);
+    // Chờ onPart để giao diện kịp vẽ và nhận lệnh Dừng giữa các hồ sơ.
+    await onPart(entry);
   }
   const totalPages = out.getPageCount();
   if (entries.length !== parts.length || totalPages !== originalPages + blankPages || totalPages % 2 !== 0) {
     throw Error('Kết quả không khớp số lượng hồ sơ.');
   }
   return { bytes: await out.save(), entries, originalPages, blankPages, totalPages, sheets: totalPages / 2 };
-}
-
-export function duplexLogLine(entry) {
-  return `${entry.name} | ${entry.pages} trang | ${entry.blank ? 'Thêm 1 trang trắng' : 'Không cần thêm trang trắng'}`;
 }
 
 /** Giải nén buffer nhị phân [count:u32LE]([len:u32LE][bytes])... từ Rust local_excel_pdf. */
@@ -238,22 +248,14 @@ export function duplexFileName(bookName, count) {
   return `IN_2_MAT - ${bookName} - ${count} HO SO.pdf`;
 }
 
-export function duplexSummary({ selected, merged, colors, nonRed = 0, redLeft }) {
-  const lines = [
-    'HOÀN TẤT XUẤT PDF!',
-    '',
-    `Số hồ sơ đã chọn: ${selected}`,
-    `Số hồ sơ đã xuất: ${merged.entries.length}`,
-    `Số trang gốc: ${merged.originalPages}`,
-    `Trang trắng đã chèn: ${merged.blankPages}`,
-    `Tổng số trang PDF: ${merged.totalPages}`,
-    `Số tờ giấy in hai mặt: ${merged.sheets}`,
-  ];
-  if (colors) {
-    lines.push(`Số sheet đỏ đã chuyển trắng: ${colors.cleared.length}`);
-    lines.push(`Số sheet giữ nguyên màu: ${colors.kept.length + nonRed}`);
-    if (colors.skipped.length) lines.push(`Bỏ qua (đổi tên/xóa): ${colors.skipped.length}`);
+/** Ghi chú sau khi lưu PDF, chỉ gồm điều người dùng cần biết. colors = null: không đổi màu. */
+export function duplexColorNotes(colors, { local = false } = {}) {
+  if (!colors) return [];
+  const notes = [];
+  if (colors.cleared.length) {
+    notes.push(`Đã bỏ màu đỏ của ${colors.cleared.length} sheet.` + (local ? ' Nhấn Ctrl+S để lưu thay đổi này vào tệp Excel.' : ''));
   }
-  if (redLeft !== undefined) lines.push(`Số sheet đỏ còn lại theo danh sách: ${redLeft}`);
-  return lines.join('\n');
+  if (colors.kept.length) notes.push(`Giữ nguyên màu vì sheet đã được đổi màu trong lúc xuất: ${colors.kept.join(', ')}.`);
+  if (colors.skipped.length) notes.push(`Không đổi màu vì sheet đã đổi tên hoặc bị xóa: ${colors.skipped.join(', ')}.`);
+  return notes;
 }

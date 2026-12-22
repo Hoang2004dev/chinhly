@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  tabsInRange, runCatalogBatch, cleanError, batchSummary, batchCounts, formatDuration, RATE_LIMIT_WAITS
+  tabsInRange, runCatalogBatch, cleanError, batchCounts, formatDuration, RATE_LIMIT_WAITS
 } from '../src/lib/catalog-batch.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
 
@@ -41,7 +41,7 @@ test('batch paces requests, waits on rate limit, skips wrong templates and conti
   assert.ok(events.includes('wait'));
   // 20s rate-limit wait in 500ms slices plus 3 pauses of 1000ms in 500ms slices.
   assert.equal(slept.reduce((a, b) => a + b, 0), RATE_LIMIT_WAITS[0] + 3000);
-  assert.match(batchSummary(results, true), /^Đã chuẩn hóa 3\/4 sheet · 3 ô chuyển về chữ · 1 sheet sai mẫu/);
+  assert.deepEqual(batchCounts(results), { ok: 3, skipped: 1, error: 0, cancelled: 0, fixed: 3, removed: 0, warnings: 0 });
 });
 
 test('unknown write outcome or cancel stops the remaining tabs', async () => {
