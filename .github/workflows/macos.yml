@@ -21,7 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          # Bản arm64 build chéo trên máy Intel: máy arm64 của GitHub hay hết chỗ.
+          - runner: macos-15-intel
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -35,7 +36,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - name: Test and package DMG
-        run: bash DONG_GOI_MACOS.sh
+        run: bash DONG_GOI_MACOS.sh ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: Doi-Chieu-Excel-PDF-macOS-${{ matrix.arch }}

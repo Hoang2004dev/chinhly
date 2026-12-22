@@ -25,7 +25,7 @@ Máy người dùng không cần Node.js, Rust hay Visual Studio; kết nối Go
 
 ## Đóng gói trên macOS
 
-Trên máy Mac, cài Node.js >= 22.13, Rust stable và Xcode Command Line Tools (`xcode-select --install`), rồi chạy `bash DONG_GOI_MACOS.sh` tại thư mục mã nguồn. Bộ cài `.dmg` nằm trong `RELEASE/macOS_<kien-truc>_<thoi-diem>/`; log ở `build-logs/macos_*.txt`.
+Trên máy Mac, cài Node.js >= 22.13, Rust stable và Xcode Command Line Tools (`xcode-select --install`), rồi chạy `bash DONG_GOI_MACOS.sh` tại thư mục mã nguồn. Thêm `arm64` hoặc `x86_64` vào cuối lệnh để đóng gói cho kiến trúc khác với máy đang chạy. Bộ cài `.dmg` nằm trong `RELEASE/macOS_<kien-truc>_<thoi-diem>/`; log ở `build-logs/macos_*.txt`.
 
 Trên GitHub, workflow **Build macOS desktop** tạo cả hai bản. Workflow tự chạy khi push thay đổi `macos.yml`, `DONG_GOI_MACOS.sh` hoặc `tauri.macos.conf.json`. Khi workflow đã có trên nhánh mặc định, có thể chạy tay tại **Actions → Build macOS desktop → Run workflow** và chọn nhánh. Tải artifact `Doi-Chieu-Excel-PDF-macOS-arm64` cho Apple Silicon hoặc `Doi-Chieu-Excel-PDF-macOS-x86_64` cho Intel.
 
