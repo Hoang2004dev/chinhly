@@ -29,7 +29,8 @@
   // Bước 1
   let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
   let fromId = '', toId = '';
-  let removeEmptyRows = true, trimGrid = true, whiteBackground = false, hideExtraCols = false, showExtraCols = false;
+  let removeEmptyRows = true, trimGrid = true, blackText = true, whiteBackground = false;
+  let hideExtraCols = false, showExtraCols = false;
 
   // Bước 2–3
   let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
@@ -43,7 +44,8 @@
   $: target = eligible.filter(t => chosen.has(t.id));
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
   $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
-  $: options = { removeEmptyRows, trimGrid, whiteBackground, hideExtraCols, showExtraCols };
+  $: options = { removeEmptyRows, trimGrid, blackText, whiteBackground, hideExtraCols, showExtraCols };
+  $: colorAction = blackText ? 'đổi chữ sang màu đen' : 'giữ màu chữ hiện có';
 
   $: results = step === 'done' ? applied : checks;
   $: counts = groupCounts(batch, results);
@@ -278,6 +280,7 @@
         <label><input type="checkbox" bind:checked={trimGrid} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
         <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
         <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
+        <label><input type="checkbox" bind:checked={blackText} /><span>Đổi màu chữ thành màu đen<small>Áp dụng cho tiêu đề, số thứ tự và nội dung.</small></span></label>
         <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
       </fieldset>
       <details>
@@ -294,13 +297,13 @@
       {:else if step === 'review'}
         <p class="lead" role="status">
           {#if okTabs.length}
-            Sẽ chuẩn hóa <b>{okTabs.length}/{batch.length}</b> sheet{#if totals.fixed}, sửa <b>{totals.fixed}</b> ô về chữ{/if}{#if totals.removed}, xóa <b>{totals.removed}</b> hàng trống{/if}. Bỏ tích sheet không muốn sửa.
+            Sẽ chuẩn hóa <b>{okTabs.length}/{batch.length}</b> sheet, {colorAction}{#if totals.fixed}, sửa <b>{totals.fixed}</b> ô về chữ{/if}{#if totals.removed}, xóa <b>{totals.removed}</b> hàng trống{/if}. Bỏ tích sheet không muốn sửa.
           {:else}
             Chưa có sheet nào sẵn sàng để chuẩn hóa.
           {/if}
         </p>
       {:else}
-        <p class="lead" role="status">Đã chuẩn hóa <b>{doneCounts.ok}/{batch.length}</b> sheet{#if doneCounts.fixed}, sửa <b>{doneCounts.fixed}</b> ô về chữ{/if}{#if doneCounts.removed}, xóa <b>{doneCounts.removed}</b> hàng trống{/if}.</p>
+        <p class="lead" role="status">Đã chuẩn hóa <b>{doneCounts.ok}/{batch.length}</b> sheet{#if doneCounts.ok}, {colorAction}{/if}{#if doneCounts.fixed}, sửa <b>{doneCounts.fixed}</b> ô về chữ{/if}{#if doneCounts.removed}, xóa <b>{doneCounts.removed}</b> hàng trống{/if}.</p>
       {/if}
 
       {#if message}<div class="note error" role="alert">{message}</div>{/if}

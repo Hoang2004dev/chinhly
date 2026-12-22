@@ -26,6 +26,19 @@ export function tabsInRange(tabs, fromId, toId, { digitsOnly = true, skipHidden 
   return tabs.slice(a, b + 1).filter(t => (!digitsOnly || /^\d/.test(t.name)) && (!skipHidden || !t.hidden));
 }
 
+export function isCatalogTab(tab) {
+  return !tab.hidden && /^\d/.test(tab.name);
+}
+
+export function tabsForScope(tabs, {scope, fromId, toId}, activeSheetId) {
+  if (scope === 'current') return tabs.filter(tab => tab.id === activeSheetId);
+  if (scope !== 'range') return tabs;
+  // Check both endpoints before applying the color filter. A missing tab must never widen the range.
+  const range = tabsInRange(tabs.filter(isCatalogTab), fromId, toId);
+  if (!range.length) throw Error('Hãy chọn lại tab đầu và tab cuối trong danh sách tab hiển thị có tên bắt đầu bằng số.');
+  return range;
+}
+
 export function estimateSeconds(count, apply) {
   const perTab = (apply ? APPLY_PACE_MS + 1500 : PREVIEW_PACE_MS + 600) / 1000;
   return Math.max(1, Math.round(count * perTab));
@@ -181,8 +194,7 @@ function progress(options, current, total, name) {
 async function preview(source, options, backup) {
   const stopped = options.isCancelled || never;
   const originals = backup ? new Map(backup.rows.map(row => [row.id, row])) : null;
-  const scoped = source.settings.scope === 'current'
-    ? source.tabs.filter(t => t.id === source.activeSheetId) : source.tabs;
+  const scoped = tabsForScope(source.tabs, source.settings, source.activeSheetId);
   const tabs = backup ? backup.rows : source.acceptTab ? scoped.filter(t => source.acceptTab(t,source.settings)) : scoped;
   if (!tabs.length) throw Error('Không có tab phù hợp với phạm vi và màu đã chọn.');
   const available = new Map(source.tabs.map(t => [t.id, t.name]));
@@ -201,7 +213,12 @@ async function preview(source, options, backup) {
     progress(options, rows.length, tabs.length, group.at(-1).name);
     await yieldUI();
   }
-  return {rows, ...source.settings, restore:!!backup, createdAt:backup?.createdAt, cancelled:stopped()};
+  const report = {rows, ...source.settings, restore:!!backup, createdAt:backup?.createdAt, cancelled:stopped()};
+  if (source.settings.scope === 'range') {
+    report.fromName = scoped[0].name;
+    report.toName = scoped.at(-1).name;
+  }
+  return report;
 }
 
 async function applyPlans(source, report, prior, key, storage, options) {
@@ -221,7 +238,9 @@ async function applyPlans(source, report, prior, key, storage, options) {
     report = {...report, rows};
   }
   const targets = report.rows.filter(t => t.status === 'ready');
-  const available = new Map(source.tabs.filter(t => !source.acceptTab || source.acceptTab(t,source.settings)).map(t => [t.id,t.name]));
+  // A tab may have moved out of the range since preview. A current-tab preview stays on its original tab.
+  const scoped = source.settings.scope === 'range' ? tabsForScope(source.tabs, source.settings) : source.tabs;
+  const available = new Map(scoped.filter(t => !source.acceptTab || source.acceptTab(t,source.settings)).map(t => [t.id,t.name]));
   const results = new Map();
   const backup = {key, createdAt:new Date().toISOString(), skipBlanks:report.skipBlanks, rows:[]};
   const finish = (row, status, reason) => results.set(row.id, {...row, status, reason});

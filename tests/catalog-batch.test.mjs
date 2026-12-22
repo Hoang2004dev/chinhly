@@ -68,7 +68,7 @@ test('client applies a tab range once, blocks edits meanwhile and reloads the ac
     async gsheetUpdateCells() { return {}; },
     async gsheetFormatCatalog(sid, id, name, options, apply) {
       assert.equal(client.structureBusy, apply);
-      calls.push(['fmt', id, apply, options.trimGrid]);
+      calls.push(['fmt', id, apply, options.trimGrid, options.blackText]);
       return report({ sheetTitle: name, applied: apply });
     },
   };
@@ -77,12 +77,14 @@ test('client applies a tab range once, blocks edits meanwhile and reloads the ac
   await client.sheet('1');
   calls.length = 0;
   const range = [{ id: '1', name: '12-01' }, { id: '3', name: '12-02', hidden: true }];
-  const preview = await client.formatCatalogTabs(range, { options: { trimGrid: true }, sleep: async () => {} });
+  const options = { trimGrid: true, blackText: false };
+  const preview = await client.formatCatalogTabs(range, { options, sleep: async () => {} });
   assert.equal(preview.results.length, 2);
   assert.equal(preview.info, undefined);
+  assert.deepEqual(calls, [['fmt', '1', false, true, false], ['fmt', '3', false, true, false]]);
   calls.length = 0;
-  const out = await client.formatCatalogTabs(range, { apply: true, options: { trimGrid: true }, sleep: async () => {} });
-  assert.deepEqual(calls, [['fmt', '1', true, true], ['fmt', '3', true, true], 'open', 'read:1']);
+  const out = await client.formatCatalogTabs(range, { apply: true, options, sleep: async () => {} });
+  assert.deepEqual(calls, [['fmt', '1', true, true, false], ['fmt', '3', true, true, false], 'open', 'read:1']);
   assert.equal(out.sheet.id, '1');
   assert.equal(client.structureBusy, false);
   client.close();

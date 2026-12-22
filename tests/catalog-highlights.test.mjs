@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHighlightTask, planHighlights } from '../src/lib/catalog-highlights.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
+import { buildIssueReport } from '../src/lib/issue-report.js';
 
 const red = '#EA3323';
 const cell = (text, fill = '') => ({text:String(text),fill});
@@ -202,6 +203,48 @@ test('scans only selected tab colors, treating unset and white together', async 
   assert.deepEqual(both.rows.map(r=>r.id),['0','1']);
   await assert.rejects(task.scan({tabColors:[]}),/ít nhất một màu/);
   await assert.rejects(task.scan({scope:'current',tabColors:['#FFFF00']}),/Không có tab/);
+});
+
+test('a reversed range includes both ends in workbook order and skips tabs moved outside before filling', async () => {
+  const {task, tabs, reads, writes} = mock(7);
+  tabs[2].name = 'Report';
+  tabs[4].hidden = true;
+  const preview = await task.scan({scope:'range', fromId:'5', toId:'1', columns:['B']});
+  assert.deepEqual(preview.rows.map(row => row.id), ['1', '3', '5']);
+  assert.deepEqual(reads.flat().map(tab => tab.id), ['1', '3', '5']);
+
+  tabs.push(...tabs.splice(3, 1));
+  const result = await task.apply(preview);
+  assert.deepEqual(result.rows.map(row => row.status), ['applied', 'changed', 'applied']);
+  assert.deepEqual(writes.flat().map(tab => tab.id), ['1', '5']);
+});
+
+test('range boundaries precede color filtering for reports and whole-tab clearing', async () => {
+  const {task, tabs, writes} = mock(5);
+  tabs[1].color = tabs[3].color = '#FFFF00';
+  const options = {scope:'range', fromId:'1', toId:'3', tabColors:['']};
+  const scan = await task.scan(options);
+  assert.deepEqual(scan.rows.map(tab => tab.id), ['2']);
+  assert.match(buildIssueReport(scan).summary, /Từ tab 1-2 đến tab 1-4/);
+  await task.clearAll(options);
+  assert.deepEqual(writes, [[{id:'2', changes:[], clear:true, whole_sheet:true}]]);
+});
+
+test('a range can target one tab and never expands when a boundary is missing or ineligible', async () => {
+  const {task, tabs, writes} = mock();
+  const preview = await task.scan({scope:'range', fromId:'0', toId:'0'});
+  assert.deepEqual(preview.rows.map(row => row.id), ['0']);
+  tabs[1].hidden = true;
+  tabs[2].name = 'Ghi chú';
+  for (const toId of [undefined, 'missing', '1', '2']) {
+    const options = {scope:'range', fromId:'0', toId};
+    await assert.rejects(task.scan(options), /tab đầu và tab cuối/);
+    await assert.rejects(task.clearAll(options), /tab đầu và tab cuối/);
+  }
+  const next = await task.scan({scope:'range', fromId:'0', toId:'3'});
+  tabs.pop();
+  await assert.rejects(task.apply(next), /tab đầu và tab cuối/);
+  assert.deepEqual(writes, []);
 });
 
 test('will not write when a selected tab no longer matches the color filter', async () => {

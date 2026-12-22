@@ -73,9 +73,11 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Khôi phục STT cho xem trước lượt gần nhất trên máy theo đường dẫn tệp
    Excel hoặc mã bảng Google Sheets. Tab đã thay đổi sẽ được bỏ qua.
 8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
-   Chọn sheet đang mở, tất cả sheet hoặc từng sheet (tìm theo tên, lọc theo màu),
-   chọn nội dung cần kiểm tra rồi bấm Quét. Bước này chỉ đọc dữ liệu.
-   Chỉ kiểm tra được sheet có tên bắt đầu bằng số.
+   Chọn sheet đang mở, tất cả sheet, từng sheet (tìm theo tên, lọc theo màu)
+   hoặc “Từ tab… đến tab…”. Khoảng tab gồm cả hai đầu và các tab ở giữa
+   theo thứ tự trong bảng. Chỉ quét tab hiển thị có tên bắt đầu bằng số.
+   Khi chọn tất cả hoặc một khoảng tab, bạn có thể lọc thêm theo màu tab.
+   Chọn nội dung cần kiểm tra rồi bấm Quét. Bước này chỉ đọc dữ liệu.
    Ứng dụng quét từ dòng 5, bỏ qua dòng trống không có STT và phần STT
    đánh sẵn sau dòng cuối có dữ liệu ở B–H.
    - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.
@@ -114,6 +116,8 @@ GOOGLE SHEET – CHUẨN HÓA VÀ IN 2 MẶT
    ngày/số tờ). Thực hiện theo 3 bước:
    - Chọn sheet: tích từng sheet (giữ Shift để chọn cả dãy), chọn dãy “Từ … đến …”
      hoặc chọn tất cả. Sheet đang mở được chọn sẵn.
+     “Đổi màu chữ thành màu đen” được bật sẵn cho cả tiêu đề và dữ liệu.
+     Bỏ tích để giữ màu chữ hiện có. Bạn có thể chọn nền trắng riêng.
    - Tùy chọn “Ẩn cột H trở đi”: tích để ẩn các cột sau cột G, dữ liệu vẫn được giữ.
      Muốn mở lại, tích “Hiện lại cột H trở đi”. Chỉ chọn được một trong hai;
      không tích ô nào thì app giữ nguyên cột đang ẩn hoặc đang hiện.

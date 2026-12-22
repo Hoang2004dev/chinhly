@@ -647,7 +647,8 @@
           {#if excelFile?.liveSync}
             <hr>
             <button disabled={busy||state.frozen||!state.canReorderSheets} on:click={()=>menuAction(()=>openCatalogTool('sortTabs'))}>Sắp xếp tất cả tab…</button>
-            <button disabled={busy||state.frozen||state.readOnly} on:click={()=>menuAction(()=>openCatalogTool('catalogFormat'))}>Chuẩn hóa định dạng mục lục…</button>
+            <button disabled={busy||!state.canFormatCatalog} title={state.editReason}
+              on:click={()=>menuAction(()=>openCatalogTool('catalogFormat'))}>Chuẩn hóa định dạng mục lục…</button>
           {/if}
         </div>
       {/if}
