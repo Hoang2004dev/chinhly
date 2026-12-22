@@ -54,8 +54,10 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 - Bấm Tải từ máy trong Báo cáo lỗi để mở lại tệp Excel báo cáo đã xuất từ
   ứng dụng. Các liên kết vẫn dùng được với nút Đi tới.
 - Các thao tác sửa ô vẫn theo tùy chọn Lưu Google Sheet thủ công trong Cài đặt.
-  Khi gửi bản nháp, nếu ô đã thay đổi trên Google Sheet kể từ lúc bắt đầu sửa,
-  ứng dụng báo địa chỉ xung đột và giữ bản nháp trên máy.
+  Khi gửi bản nháp, các ô không xung đột vẫn được đồng bộ. Chọn Xử lý xung đột
+  để so sánh từng ô và quyết định dùng giá trị Google Sheet hay bản nháp.
+  Chọn Để sau để giữ bản nháp trên máy. Ứng dụng kiểm tra lại giá trị trên
+  Google Sheet trước khi gửi bản nháp đã chọn.
 - Chấm xanh "Đã đồng bộ": các sửa đổi đã lên Google Sheet. Chấm vàng "Đang
   đồng bộ…": đang gửi dữ liệu. Chấm đỏ "Lỗi đồng bộ · Thử lại": bấm vào nút
   hoặc nhấn Ctrl+S để gửi lại các ô đang chờ sau khi xử lý lỗi.

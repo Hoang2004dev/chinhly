@@ -267,7 +267,17 @@
         if(result.status==='error')throw Error(result.error);
         return true;
       }
+      catch(error){
+        if(book.getSyncState().status==='conflict')return false;
+        throw error;
+      }
       finally{state(await book.info());}
+    });
+  }
+  export function resolveGoogleDraftConflict(conflict,keepDraft){
+    return serial(async()=>{
+      await book.resolveDraftConflict(conflict,keepDraft);
+      state(await book.info());
     });
   }
   export async function setGoogleManualSave(enabled){

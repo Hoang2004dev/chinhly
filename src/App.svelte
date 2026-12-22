@@ -139,8 +139,11 @@
   async function saveInlineAndFile(copy=false){if(await saveOverlayEdit())await run(()=>save(copy,true));}
   let enterDown=true;
   let manualGoogleSave=false, discardGoogleDialog;
+  let googleConflictDialog, googleConflictError='';
   let pdfToolsCollapsed=false;
   $: liveSyncState=state.syncState||{status:'synced',pending:0,error:''};
+  $: googleConflict=liveSyncState.conflicts?.[0];
+  $: footerStatus=excelFile?.liveSync&&googleConflict?liveSyncState.error:status;
   $: unsaved=excelFile?.liveSync?(liveSyncState.pending>0||!!overlayEditTarget||(liveSyncState.manual&&!!state.dirty)):(!!state.dirty||!!overlayEditTarget);
   let container, prefs, leave, help, about, gsheetDialog, menu=false, viewMenu=false, settingsMenu=false, settingsMenuRight=false, dirtyChoice, recording='', draft={}, keyIssue='', dragging=false, draggingKind='';
   const labels={excelUp:'Cuộn Excel lên',excelDown:'Cuộn Excel xuống',pdfUp:'Cuộn PDF lên',pdfDown:'Cuộn PDF xuống',pdfPrev:'PDF: trang trước',pdfNext:'PDF: trang sau',pdfFirst:'PDF: trang đầu',pdfLast:'PDF: trang cuối',pdfFilePrev:'PDF: tệp trước',pdfFileNext:'PDF: tệp sau',pdfRotate:'PDF: xoay 180°',overlayRowDec:'Từ hàng: giảm 1',overlayRowInc:'Từ hàng: tăng 1'};
@@ -258,7 +261,11 @@
     if(excelFile.liveSync){
       if(copy){tell('Dùng '+mod+'+S để lưu Google Sheet.');return false;}
       if(liveSyncState.manual&&!sendGoogleDrafts){tell('Nhấn '+mod+'+S để gửi bản nháp lên Google Sheet.');return false;}
-      await excel.retryGoogleSync();
+      if(!await excel.retryGoogleSync()){
+        await tick();
+        if(googleConflict)show(googleConflictDialog);
+        return false;
+      }
       tell('Đã đồng bộ Google Sheet '+excelFile.name+'.');
       return true;
     }
@@ -302,6 +309,19 @@
     discardGoogleDialog.close();
     void run(async()=>{
       if(await excel.reloadGoogleSheet(true))tell('Đã bỏ bản nháp và tải lại Google Sheet.');
+    });
+  }
+  function resolveGoogleDraftConflict(keepDraft){
+    const conflict=googleConflict;
+    if(!conflict)return;
+    void run(async()=>{
+      googleConflictError='';
+      try{await excel.resolveGoogleDraftConflict(conflict,keepDraft);}
+      catch(e){googleConflictError=e?.message||String(e);return;}
+      await tick();
+      if(googleConflict)return;
+      googleConflictDialog.close();
+      await save(false,true);
     });
   }
   async function run(fn){
@@ -818,7 +838,10 @@
         {/if}
       </div>{/if}
     </div>
-    <i></i>{#if excelFile?.liveSync&&liveSyncState.manual}
+    <i></i>{#if excelFile?.liveSync&&googleConflict}
+      <button class="sync-pill conflict" disabled={busy} title={liveSyncState.error}
+        on:click={()=>show(googleConflictDialog)}>Xử lý xung đột ({liveSyncState.conflicts.length})</button>
+    {:else if excelFile?.liveSync&&liveSyncState.manual}
       <span class="sync-pill manual" class:syncing={liveSyncState.status==='syncing'} class:error={liveSyncState.status==='error'}
         title={liveSyncState.error||'Nhấn '+mod+'+S để gửi bản nháp lên Google Sheet'} role="status">
         {liveSyncState.status==='syncing'?'Đang lưu…':liveSyncState.status==='error'?'Lỗi đồng bộ · '+mod+'+S':liveSyncState.drafts>0?liveSyncState.drafts+' ô chờ · '+mod+'+S':'Google Sheet · Lưu thủ công'}
@@ -948,7 +971,7 @@
     <div class="manager-slot" class:parked={!managerVisible} bind:this={managerSlot} inert={!managerVisible||busy||!!overlayEditTarget}
       style:grid-column={workspacePaneColumn(activePanes,'manager')} style:--park-width={parked.manager.width+'px'} style:--park-height={parked.manager.height+'px'}><SheetManagerPane bind:this={manager} dark={theme==='dark'} activeSpreadsheetUrl={excelFile?.liveSync?excelFile.url:''} onopenaccount={()=>gsheetDialog.open()} onopentabinexcel={async (url,tabId)=>{if(excelFile?.liveSync&&tabId&&url.includes('/d/'+excelFile.spreadsheetId+'/')&&state.sheets?.some(s=>s.id===String(tabId))){revealPane('excel');await tick();await excel?.selectSheet?.(String(tabId));}else{await openGoogleSheet(url);}}} onjumptoerror={jumpToAuditError} onreloadspreadsheet={sid=>{if(excelFile?.liveSync&&excelFile?.spreadsheetId===sid)void excel?.reloadGoogleSheet?.(false);}} onstatus={tell}/></div>
   </div>
-  <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
+  <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={footerStatus}>{unsaved?'Chưa lưu · ':''}{footerStatus}</span>
     {#if pdfPageDirection}
       {@const up=pdfPageDirection==='up'}
       <span class="pdf-direction" role="status" title={'Hướng chuyển trang PDF gần nhất · '+(up?'Trang trước':'Trang sau')+' ('+readable(up?keymap.pdfPrev:keymap.pdfNext)+')'}>
@@ -969,6 +992,23 @@
   <h2 id="discard-google-title">Bỏ bản nháp Google Sheet?</h2>
   <p>{liveSyncState.drafts} ô đang chờ gửi sẽ bị xóa khỏi bản nháp trên máy.</p>
   <div class="dialog-buttons"><button on:click={()=>discardGoogleDialog.close()}>Giữ bản nháp</button><button on:click={discardGoogleDrafts}>Bỏ bản nháp</button></div>
+</dialog>
+<dialog class="google-conflict-dialog" bind:this={googleConflictDialog} aria-labelledby="google-conflict-title"
+  on:close={()=>{googleConflictError=''}}>
+  {#if googleConflict}
+    <h2 id="google-conflict-title">Ô {googleConflict.address} trong “{googleConflict.sheetName}”</h2>
+    <p>{liveSyncState.conflicts.length} ô cần chọn giá trị. Ứng dụng sẽ gửi các bản nháp đã chọn sau khi xử lý xong.</p>
+    <dl class="google-conflict-values">
+      <div><dt>Trên Google Sheet</dt><dd>{googleConflict.remote || '(trống)'}</dd></div>
+      <div><dt>Bản nháp trên máy</dt><dd>{googleConflict.local || '(trống)'}</dd></div>
+    </dl>
+    {#if googleConflictError}<p role="alert">{googleConflictError}</p>{/if}
+    <div class="dialog-buttons">
+      <button disabled={busy} on:click={()=>googleConflictDialog.close()}>Để sau</button>
+      <button disabled={busy} on:click={()=>resolveGoogleDraftConflict(false)}>Dùng giá trị Google Sheet</button>
+      <button disabled={busy} class="primary" on:click={()=>resolveGoogleDraftConflict(true)}>Dùng bản nháp</button>
+    </div>
+  {/if}
 </dialog>
 <dialog class="preferences" bind:this={prefs} on:close={()=>{recording='';keyIssue=''}}><h2>Phím tắt thao tác nhanh</h2><p class="pref-lead">Chọn phím bên phải rồi nhấn phím hoặc tổ hợp mới để gán.</p>
   {#each Object.entries(labels) as [id,label]}
@@ -1045,8 +1085,13 @@
   .gsheet-btn{font-size:12px;color:var(--green-pill-text);border-color:var(--green-btn-border);background:var(--green-btn-bg)}
   .sync-pill{font-size:12px;color:var(--green-pill-text);background:var(--green-pill-bg);border-color:var(--green-pill-border);font-weight:600}
   .sync-pill.manual{padding:3px 8px;border:1px solid var(--blue-manual-border);border-radius:4px;background:var(--blue-manual-bg);color:var(--blue-manual-text);white-space:nowrap}
-  .sync-pill.syncing{color:var(--warn-text);background:var(--warn-bg);border-color:var(--warn-border)}
+  .sync-pill.syncing,.sync-pill.conflict{color:var(--warn-text);background:var(--warn-bg);border-color:var(--warn-border)}
   .sync-pill.error{color:var(--danger-text);background:var(--danger-bg);border-color:var(--danger-border)}
+  .google-conflict-dialog{width:580px;max-width:calc(100vw - 72px)}
+  .google-conflict-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .google-conflict-values dt{margin-bottom:5px;font-weight:600}
+  .google-conflict-values dd{margin:0;padding:8px;max-height:12rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--border-control);border-radius:4px;background:var(--bg-elevated)}
+  .google-conflict-dialog .dialog-buttons{flex-wrap:wrap}
   .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:var(--sheet-tabline-switch-bg);border-bottom:1px solid var(--sheet-tabline-switch-border);min-width:0}.sheet-switch>button{flex:none}
   .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:var(--text-secondary)}.preference-hint{color:var(--text-muted);font-size:12px;margin:12px 0 0}
   .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}

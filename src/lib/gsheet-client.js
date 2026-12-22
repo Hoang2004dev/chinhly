@@ -96,11 +96,12 @@ export class GoogleSheetClient {
     this.activeEdits = 0;
     this.metadataUncertain = false;
     this.timer = null;
-    this.syncState = { status: 'synced', pending: 0, error: '', lastSyncedAt: 0, metadataUncertain: false };
+    this.syncState = { status: 'synced', pending: 0, error: '', conflicts: [], lastSyncedAt: 0, metadataUncertain: false };
   }
 
   _emitSync(patch = {}) {
-    this.syncState = { ...this.syncState, ...patch, manual: this._usesDrafts(), drafts: this._draftCount() };
+    const conflicts = patch.status && patch.status !== 'conflict' ? [] : this.syncState.conflicts;
+    this.syncState = { ...this.syncState, conflicts, ...patch, manual: this._usesDrafts(), drafts: this._draftCount() };
     this.onSyncState(this.syncState);
   }
 
@@ -126,6 +127,17 @@ export class GoogleSheetClient {
 
   _draftStatus() {
     this._emitSync({ status: this.drafts.size ? 'draft' : 'synced', pending: this._pendingCount(), error: '' });
+  }
+
+  _reportDraftConflicts(conflicts) {
+    const { address, sheetName, base } = conflicts[0];
+    const location = address + ' trong “' + sheetName + '”';
+    const reason = base == null
+      ? 'Chưa xác minh được giá trị gốc của ô ' + location
+      : 'Ô ' + location + ' đã thay đổi trên Google Sheet';
+    const error = reason + '. Bản nháp vẫn được lưu trên máy.';
+    this._emitSync({ status: 'conflict', pending: this._pendingCount(), error, conflicts });
+    return error;
   }
 
   async _loadDrafts() {
@@ -156,7 +168,11 @@ export class GoogleSheetClient {
         for (const job of this.failedQueue) {
           const existing = next.get(job.sheetId);
           const changes = new Map(existing?.changes);
-          for (const change of job.changes) changes.set(addr(change.r, change.c), { ...change, base: null });
+          for (const change of job.changes) {
+            const key = addr(change.r, change.c);
+            const base = changes.has(key) ? changes.get(key).base : job.bases.get(key);
+            changes.set(key, { ...change, base });
+          }
           next.set(job.sheetId, { grid: existing?.grid || gridShape(this.sheets.get(job.sheetId)), changes });
         }
         await this._storeDrafts(next);
@@ -449,7 +465,10 @@ export class GoogleSheetClient {
         throw err;
       }
       // Transient network / rate-limit error: keep optimistic edit and queue for retry.
-      this.failedQueue.push({ sheetId: id, sheetTitle: tab.name, changes: apiPayload });
+      this.failedQueue.push({
+        sheetId: id, sheetTitle: tab.name, changes: apiPayload,
+        bases: new Map(before.map(({ key, value }) => [key, value])),
+      });
       if (recordUndo) {
         this.undos.push({ sheetId: id, before, after });
         if (this.undos.length > MAX_UNDO) this.undos.shift();
@@ -512,6 +531,7 @@ export class GoogleSheetClient {
     this.structureBusy = true;
     this.structureVersion++;
     this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
+    const conflicts = [];
     try {
       const fresh = await this.api.gsheetOpen(this.url);
       const targets = [];
@@ -523,48 +543,94 @@ export class GoogleSheetClient {
         if (!sameGridValue(draft.grid, gridShape(remote))) {
           throw Error('Hàng, cột hoặc vùng gộp của “' + tab.name + '” đã thay đổi. Bản nháp vẫn được lưu trên máy.');
         }
-        for (const [key, change] of draft.changes) {
-          const current = cellValue(remote.cells[key]);
-          if (change.base != null && current !== change.base && current !== change.value) {
-            throw Error('Ô ' + key + ' trong “' + tab.name + '” đã thay đổi trên Google Sheet. Bản nháp vẫn được lưu trên máy.');
+        const matching = new Map();
+        const changes = [];
+        for (const [address, change] of draft.changes) {
+          const remoteCell = remote.cells[address] ?? null;
+          const current = cellValue(remoteCell);
+          if (current === change.value) {
+            matching.set(address, remoteCell);
+          } else if (current === change.base) {
+            changes.push(change);
+          } else {
+            conflicts.push({ sheetId: id, sheetName: tab.name, address, base: change.base, local: change.value, remote: current, remoteCell });
           }
         }
-        targets.push({ tab, changes: [...draft.changes.values()] });
+        targets.push({ tab, matching, changes });
       }
-      for (const { tab, changes } of targets) {
+      for (const { tab, matching, changes } of targets) {
+        if (matching.size) await this._retireDraftCells(tab.id, matching);
         for (let start = 0; start < changes.length; start += DRAFT_BATCH_SIZE) {
           const batch = changes.slice(start, start + DRAFT_BATCH_SIZE).map(({ r, c, value }) => ({ r, c, value }));
           const response = await this.api.gsheetUpdateCells(fresh.spreadsheetId, tab.name, batch);
-          const current = this.drafts.get(tab.id);
-          const remaining = new Map(current.changes);
-          for (const change of batch) remaining.delete(addr(change.r, change.c));
-          const next = new Map(this.drafts);
-          if (remaining.size) next.set(tab.id, { ...current, changes: remaining });
-          else next.delete(tab.id);
-          await this._storeDrafts(next);
-
           const sheet = this.sheets.get(tab.id);
-          const patch = {};
-          for (const change of batch) {
-            const key = addr(change.r, change.c);
-            this._bumpCellEpoch(tab.id, key);
+          const saved = new Map();
+          for (const { r, c } of batch) {
+            const key = addr(r, c);
+            const local = sheet?.cells[key];
             const cell = response?.[key];
-            if (sheet && cell) {
-              if (sheet.cells[key] || cell.raw || cell.text) {
-                sheet.cells[key] = { style: {}, ...sheet.cells[key], ...cell };
-              }
-              patch[key] = sheet.cells[key] ?? null;
-            }
+            saved.set(key, cell && (local || cell.raw || cell.text) ? { style: {}, ...local, ...cell } : local ?? null);
           }
-          if (Object.keys(patch).length) this.onRemoteUpdate(tab.id, patch);
-          this._emitSync({ pending: this._pendingCount() });
+          await this._retireDraftCells(tab.id, saved);
         }
       }
-      this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
-      return true;
     } catch (error) {
       this._emitSync({ status: 'error', pending: this._pendingCount(), error: String(error?.message || error) });
       throw error;
+    } finally {
+      this.structureBusy = false;
+    }
+    if (conflicts.length) throw Error(this._reportDraftConflicts(conflicts));
+    this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
+    return true;
+  }
+
+  async _retireDraftCells(id, cells) {
+    const draft = this.drafts.get(id);
+    const remaining = new Map(draft.changes);
+    for (const key of cells.keys()) remaining.delete(key);
+    const next = new Map(this.drafts);
+    if (remaining.size) next.set(id, { ...draft, changes: remaining });
+    else next.delete(id);
+    await this._storeDrafts(next);
+
+    const sheet = this.sheets.get(id);
+    for (const [key, cell] of cells) {
+      this._bumpCellEpoch(id, key);
+      if (!sheet) continue;
+      if (cell) sheet.cells[key] = cell;
+      else delete sheet.cells[key];
+    }
+    if (sheet) this.onRemoteUpdate(id, Object.fromEntries(cells));
+    this._emitSync({ pending: this._pendingCount() });
+  }
+
+  async resolveDraftConflict(conflict, keepDraft) {
+    if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
+    const [current, ...remaining] = this.syncState.conflicts;
+    if (!current || current !== conflict) throw Error('Thông tin xung đột đã thay đổi. Hãy đồng bộ lại Google Sheet.');
+    const { sheetId, address, remote, remoteCell } = current;
+    this.structureBusy = true;
+    this.structureVersion++;
+    try {
+      if (keepDraft) {
+        const draft = this.drafts.get(sheetId);
+        const changes = new Map(draft.changes);
+        changes.set(address, { ...changes.get(address), base: remote });
+        await this._storeDrafts(new Map(this.drafts).set(sheetId, { ...draft, changes }));
+      } else {
+        await this._retireDraftCells(sheetId, new Map([[address, remoteCell]]));
+      }
+      // History for the resolved cell used a baseline from before the conflict.
+      const otherCell = ({ r, c }) => addr(r, c) !== address;
+      const trimHistory = entries => entries.map(entry => entry.sheetId !== sheetId || entry.grid
+        ? entry
+        : { ...entry, before: entry.before.filter(otherCell), after: entry.after.filter(otherCell) })
+        .filter(entry => entry.after.length);
+      this.undos = trimHistory(this.undos);
+      this.redos = trimHistory(this.redos);
+      if (remaining.length) this._reportDraftConflicts(remaining);
+      else this._draftStatus();
     } finally {
       this.structureBusy = false;
     }
@@ -572,7 +638,7 @@ export class GoogleSheetClient {
 
   async retryFailed() {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
-    if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật.');
+    if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
     if (this.drafts.size) return this._flushDrafts();
     if (!this.failedQueue.length) {
       this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });

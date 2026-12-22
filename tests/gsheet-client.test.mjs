@@ -707,6 +707,109 @@ test('manual save retires successful tabs and keeps rejected tabs available for 
   client.close();
 });
 
+test('a conflict retains only conflicting drafts and accepts a cleared Google cell without writing it', async () => {
+  const api = makeFakeApi();
+  const remote = api.sheetData['10'].cells;
+  remote.D5 = { raw: 'Original', text: 'Original' };
+  const draftStore = draftStorage();
+  const spreadsheetId = '1AbC_dEf-1234567890';
+  const client = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
+  await client.open(spreadsheetId);
+  await client.edit('10', [
+    { r: 5, c: 4, value: 'Draft for D5' },
+    { r: 2, c: 2, value: 'Safe change' },
+    { r: 3, c: 3, value: '=1+2' },
+  ]);
+  delete remote.D5;
+  remote.C3 = { raw: '=1+2', text: '3', formula: true };
+
+  await assert.rejects(client.retryFailed(), /Ô D5.*đã thay đổi/);
+  const state = client.getSyncState();
+  assert.equal(state.status, 'conflict');
+  assert.equal(state.pending, 1);
+  assert.deepEqual(api.calls.update.map(call => call.changes), [[{ r: 2, c: 2, value: 'Safe change' }]]);
+  assert.deepEqual([...((await draftStore.load(spreadsheetId)).get('10').changes.keys())], ['D5']);
+  const sheet = await client.sheet('10');
+  assert.equal(sheet.cells.D5.raw, 'Draft for D5');
+  assert.equal(sheet.cells.C3.text, '3');
+
+  await client.resolveDraftConflict(state.conflicts[0], false);
+  assert.equal(sheet.cells.D5, undefined);
+  assert.equal((await draftStore.load(spreadsheetId)).size, 0);
+  assert.equal(client.getSyncState().status, 'synced');
+  await client.undo();
+  assert.equal(api.calls.update.length, 1);
+  assert.equal(sheet.cells.D5, undefined);
+  assert.equal(sheet.cells.B2.raw, '100');
+  assert.equal(client.getSyncState().pending, 2);
+  client.close();
+});
+
+test('using the local draft rechecks Google before writing and persists the chosen baseline', async () => {
+  const api = makeFakeApi();
+  const remote = api.sheetData['10'].cells;
+  const draftStore = draftStorage();
+  const spreadsheetId = '1AbC_dEf-1234567890';
+  const client = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore });
+  await client.open(spreadsheetId);
+  await client.edit('10', [{ r: 2, c: 2, value: 'Local' }]);
+  remote.B2.raw = 'First remote change';
+  await assert.rejects(client.retryFailed(), /Ô B2/);
+  const [conflict] = client.getSyncState().conflicts;
+  assert.equal(conflict.local, 'Local');
+  assert.equal(conflict.remote, 'First remote change');
+  await client.resolveDraftConflict(conflict, true);
+  assert.equal((await draftStore.load(spreadsheetId)).get('10').changes.get('B2').base, 'First remote change');
+  remote.B2.raw = 'Second remote change';
+  await assert.rejects(client.retryFailed(), /Ô B2/);
+  assert.equal(api.calls.update.length, 0);
+  const [latest] = client.getSyncState().conflicts;
+  assert.equal(latest.remote, 'Second remote change');
+  await assert.rejects(client.resolveDraftConflict(conflict, true), /Thông tin xung đột đã thay đổi/);
+  await client.resolveDraftConflict(latest, true);
+  await client.retryFailed();
+  assert.deepEqual(api.calls.update[0].changes, [{ r: 2, c: 2, value: 'Local' }]);
+  assert.equal(client.getSyncState().drafts, 0);
+  client.close();
+});
+
+test('an interrupted write which Google already applied is retired without resending', async () => {
+  const api = makeFakeApi();
+  const update = api.gsheetUpdateCells;
+  api.gsheetUpdateCells = async (...args) => {
+    const result = await update(...args);
+    api.sheetData['10'].cells.B2 = result.B2;
+    throw Error('NETWORK: response lost');
+  };
+  const client = new GoogleSheetClient(api, { pollMs: 0, manualSave: true, draftStore: draftStorage() });
+  await client.open('1AbC_dEf-1234567890');
+  await client.edit('10', [{ r: 2, c: 2, value: 'Saved by Google' }]);
+  await assert.rejects(client.retryFailed(), /NETWORK/);
+  assert.equal(client.getSyncState().drafts, 1);
+  await client.retryFailed();
+  assert.equal(api.calls.update.length, 1);
+  assert.equal(client.getSyncState().drafts, 0);
+  client.close();
+});
+
+test('turning queued live edits into drafts keeps the original server baseline', async () => {
+  const api = makeFakeApi();
+  api.gsheetUpdateCells = async () => { throw Error('NETWORK: offline'); };
+  const draftStore = draftStorage();
+  const spreadsheetId = '1AbC_dEf-1234567890';
+  const client = new GoogleSheetClient(api, { pollMs: 0, draftStore });
+  await client.open(spreadsheetId);
+  await client.edit('10', [{ r: 2, c: 2, value: 'First local change' }]);
+  await client.edit('10', [{ r: 2, c: 2, value: 'Latest local change' }]);
+  await client.setManualSave(true);
+  const change = (await draftStore.load(spreadsheetId)).get('10').changes.get('B2');
+  assert.equal(change.base, '100');
+  assert.equal(change.value, 'Latest local change');
+  api.sheetData['10'].cells.B2.raw = 'Changed on Google';
+  await assert.rejects(client.retryFailed(), /Ô B2/);
+  client.close();
+});
+
 test('evicting inactive sheet snapshots restores local drafts and keeps queued live edits available', async () => {
   const api = makeFakeApi();
   const open = api.gsheetOpen;
