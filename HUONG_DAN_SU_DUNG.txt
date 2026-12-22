@@ -19,23 +19,30 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Dùng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
    Khi chỉ xem PDF, thanh chuyển sheet vẫn hoạt động.
    Chuyển sheet không tự đổi PDF đang mở.
-4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
-   Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
-   Khi hai khung cùng mở, Excel tự cuộn dọc để hiển thị hàng của Chữ nổi trên
-   trang PDF hiện tại. Ô đang chọn và vị trí cuộn ngang được giữ nguyên.
-   Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền, địa chỉ ô.
-   Kéo tay nắm ✥ từng ô hoặc cả hàng; tọa độ tự lưu theo cột.
-   Nhấp đúp ✥ cạnh địa chỉ ô để tô nền ô tương ứng trong bảng tính. Nhấp đúp lần nữa để xóa màu.
+4. Bật Chữ nổi (Alt+8) khi có cả Excel và PDF.
+   Cột: bấm “Nội dung B–F” hoặc tích từng cột; tên cột lấy từ hàng tiêu đề.
+   Hàng đầu: hàng Excel của văn bản đầu tiên (thường 5), dùng cho mọi hồ sơ.
+   Có hai kiểu xem:
+   - Nổi trên trang: chữ nằm trên bản scan. Rê chuột vào chữ để hiện nút Sửa, Đánh dấu.
+   - Bảng dò: chữ nằm trong bảng dưới bản scan, không che và không làm mờ ảnh.
+     Nút ✎ để sửa, nút ⚑ để đánh dấu ô sai.
+   Khi hai khung cùng mở, Excel tự cuộn dọc để hiển thị hàng của trang PDF hiện
+   tại. Ô đang chọn và vị trí cuộn ngang được giữ nguyên.
+   Khớp trang với hàng: dòng “Trang … ↔ hàng …” cho biết trang đang xem ứng với hàng nào.
+   - Văn bản nhiều trang: ở trang nối tiếp bấm − (Alt+9) để giữ hàng trên.
+   - Bấm + (Alt+0) để tiến một hàng, hoặc gõ thẳng số hàng rồi nhấn Enter.
+   - Chỉ trang đang xem và các trang sau dời theo; các trang trước giữ nguyên.
+   - App nhớ riêng cho từng sheet và tệp PDF. Bấm “Bỏ … chỗ chỉnh hàng” để làm lại.
+   Tới hàng đang chọn: cuộn PDF tới trang khớp với ô đang chọn bên Excel.
+   Đánh dấu: tô nền ô tương ứng trong bảng tính; bấm Bỏ dấu để xóa màu.
    Để đổi màu đỏ mặc định, mở Cài đặt → Màu đánh dấu ô.
-   Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau.
-   Chọn Dùng lại để khôi phục vị trí từng cột, vị trí mặc định và kiểu neo.
-   Các bộ vẫn còn sau khi mở lại ứng dụng; có thể dùng cho tài liệu khác.
-   Lưu bộ mới không ghi đè bộ cũ. Dùng lại giữ cột, hàng đầu, màu và cỡ chữ.
-   Cũng có thể mở danh sách từ Tùy chọn → Vị trí chữ nổi đã lưu…
-   Khóa vị trí giữ nguyên chữ. Neo theo trang hoặc cố định màn hình.
-   Nhấp đúp chữ/ô trống để sửa; Enter nhận ngay, không cần tích xác nhận.
-   Shift+Enter xuống dòng, Esc hủy.
-   Kiểm tra cảnh báo khi số dòng và số trang không khớp.
+   Sửa (hoặc nhấp đúp chữ): Enter nhận ngay, Shift+Enter xuống dòng, Esc hủy.
+   Tùy chỉnh: cỡ chữ, độ rõ ảnh/chữ, nền trắng, tên cột, lăn chuột chuyển từng trang.
+   Kéo tay nắm ✥ để dời chữ; vị trí tự lưu theo cột. Có thể khóa vị trí, và cho
+   chữ bám theo trang PDF hoặc cố định màn hình.
+   Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau; chọn
+   Dùng lại để khôi phục. Lưu bộ mới không ghi đè bộ cũ. Dùng lại giữ cột, hàng
+   đầu, màu và cỡ chữ. Cũng mở được từ Tùy chọn → Vị trí chữ nổi đã lưu…
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
    App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
    F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
@@ -66,33 +73,33 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Khôi phục STT cho xem trước lượt gần nhất trên máy theo đường dẫn tệp
    Excel hoặc mã bảng Google Sheets. Tab đã thay đổi sẽ được bỏ qua.
 8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
-   Chọn từng cột cần kiểm tra và bấm Quét lỗi. Bước này chỉ đọc dữ liệu.
-   Có thể chọn tab hiện tại hoặc tất cả tab hiển thị có tên bắt đầu bằng số.
+   Chọn sheet đang mở, tất cả sheet hoặc từng sheet (tìm theo tên, lọc theo màu),
+   chọn nội dung cần kiểm tra rồi bấm Quét. Bước này chỉ đọc dữ liệu.
+   Chỉ kiểm tra được sheet có tên bắt đầu bằng số.
    Ứng dụng quét từ dòng 5, bỏ qua dòng trống không có STT và phần STT
    đánh sẵn sau dòng cuối có dữ liệu ở B–H.
    - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.
    - B · Số, ký hiệu bắt buộc có số ở đầu. Chấp nhận 123 hoặc 123/QĐ.
      Được phép nhảy số. Trong dãy 1, 3, 5, 7, 6 chỉ số 6 bị báo giảm.
      Các số trùng trong cùng tab đều được báo, kể cả 123 và 00123/QĐ.
-   - C · Ngày tháng bắt buộc đúng dd/mm/yyyy và có thật trên lịch.
-     Ví dụ 01/02/2024 hợp lệ, 1/2/2024 và 31/04/2024 có lỗi.
+   - C · Ngày tháng viết ngày/tháng/năm và có thật trên lịch.
+     Ví dụ 2/12/2022 và 05/09/2024 hợp lệ, 31/04/2024 có lỗi.
      Các ngày có thể khác năm.
    - F · Tờ số / Trang số nhận một số hoặc một khoảng, ví dụ 1-2, 3, 4-6.
      Ô trống, chữ “Khuyết”, số tờ bị thiếu, trùng hoặc lùi đều được báo lỗi.
      Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
      Nếu F6 trống, ứng dụng báo cả F6 và F5 vì chưa xác định được tờ cuối
-     của hồ sơ trước. Chọn cả hai ô để bôi đỏ. Chỉ tô ô trống sẽ chỉ tô F6
-     nếu F5 đã có nội dung.
-   Nhấp tên tab rồi chọn một lỗi để đi đến ô tương ứng. Danh sách lỗi
-   nằm dưới bảng để bạn sửa ô, chuyển trang hoặc chọn tab có lỗi khác.
-   Bấm Mở rộng hoặc Kiểm tra để xem lại kết quả và các ô đã tích.
-   Sau khi sửa, bấm Quét lỗi nếu muốn cập nhật danh sách.
-   Sau mỗi lần quét, chưa ô nào được chọn. Tích ô vuông bên cạnh lỗi cần tô
-   hoặc dùng Chọn tất cả cho mọi tab và mọi trang trong phạm vi đã quét.
-   Chỉ tô ô trống chọn các ô trống có thể tô và bỏ chọn các ô có nội dung.
-   Bạn vẫn có thể bỏ chọn từng ô trống. Tắt tùy chọn này sẽ giữ các ô đã chọn.
-   Kiểm tra số ô và số tab trên nút Bôi đỏ trước khi bấm. Ứng dụng chỉ đổi
-   nền ô đã chọn, giữ nguyên giá trị, STT và thứ tự hồ sơ.
+     của hồ sơ trước.
+   Bước “Xem lỗi”: lọc theo loại lỗi, ô trống hoặc gõ để tìm sheet, ô, nội dung.
+   Bấm vào một lỗi (hoặc “Sửa lần lượt”) để tới ô đó. Danh sách chuyển xuống
+   dưới bảng để bạn sửa ngay. Sửa xong, sheet đó được tự kiểm tra lại và lỗi
+   đã sửa biến mất khỏi danh sách. Bấm “Lỗi tiếp” để đi tiếp, tự sang sheet khác.
+   Nếu đang bật Chữ nổi đúng hồ sơ, PDF mở theo trang của hàng có lỗi.
+   Bấm “Danh sách” để quay lại danh sách đầy đủ.
+   Muốn đánh dấu: mọi lỗi được tích sẵn, bỏ tích ô không muốn tô rồi bấm Tô đỏ.
+   Khi đang lọc, “Chỉ giữ mục đang lọc” bỏ tích mọi lỗi khác. Ứng dụng chỉ đổi
+   nền ô đã tích, giữ nguyên giá trị, STT và thứ tự hồ sơ.
+   “Chép danh sách” chép các lỗi đang hiện để dán vào Excel hoặc tin nhắn.
    Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
    Với Google Sheets, bấm Tạo tab Report để lưu mọi lỗi đã quét vào tab mới,
    kể cả ô chưa chọn. Tên tab kèm ngày giờ tạo theo giờ Việt Nam.
@@ -107,6 +114,9 @@ GOOGLE SHEET – CHUẨN HÓA VÀ IN 2 MẶT
    ngày/số tờ). Thực hiện theo 3 bước:
    - Chọn sheet: tích từng sheet (giữ Shift để chọn cả dãy), chọn dãy “Từ … đến …”
      hoặc chọn tất cả. Sheet đang mở được chọn sẵn.
+   - Tùy chọn “Ẩn cột H trở đi”: tích để ẩn các cột sau cột G, dữ liệu vẫn được giữ.
+     Muốn mở lại, tích “Hiện lại cột H trở đi”. Chỉ chọn được một trong hai;
+     không tích ô nào thì app giữ nguyên cột đang ẩn hoặc đang hiện.
    - Xem trước: app chỉ đọc và cho biết từng sheet sẽ đổi gì. Bỏ tích sheet không
      muốn sửa. Sheet sai mẫu không bị sửa; bấm “Mở sheet” để sửa rồi bấm lại
      “Chuẩn hóa” để tiếp tục.

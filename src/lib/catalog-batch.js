@@ -359,7 +359,25 @@ export function createCatalogTask(book, key, tool) {
       return report;
     });
   }
+  // Kiểm tra lại vài tab sau khi người dùng sửa. Chỉ đọc và không khóa bảng;
+  // khi ghi, apply vẫn đọc lại và so dấu vân tay như bình thường.
+  async function refresh(report, ids) {
+    if (busy || !settings) throw Error('Đang xử lý ' + label + '.');
+    const tabs = report.rows.filter(row => ids.includes(row.id)).map(tabRef);
+    const using = settings;
+    const sheets = tabs.length ? await tool.read(book, tabs) : [];
+    const plans = new Map();
+    for (const tab of tabs) {
+      const sheet = sheets.find(s => s.id === tab.id);
+      if (sheet?.name !== tab.name) throw Error('Tab đã đổi tên hoặc bị xóa.');
+      plans.set(tab.id, await tool.plan(sheet, using));
+    }
+    const next = {...report, rows:report.rows.map(row => plans.get(row.id) || row)};
+    if (last === report) last = next;
+    return next;
+  }
   return {
+    refresh,
     scan: options => scan(options),
     ...(storage ? {restorePreview: options => scan(options, true)} : {}),
     apply(report, options = {}) {

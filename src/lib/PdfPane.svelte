@@ -5,9 +5,10 @@
   import {readRange} from './files.js';
   import {RenderCache,renderPlan,pageKey} from './pdf-cache.js';
   import {layoutPages, pageAt, wheelAmount, capturePageAnchor, restorePageAnchor} from './pdf-view.js';
-  import {overlaySurfaceHeight,defaultOverlay,makeOverlayMemo} from './text-overlay.js';
+  import {overlaySurfaceHeight,overlayHeading,defaultOverlay,makeOverlayMemo} from './text-overlay.js';
   const overlayCells=makeOverlayMemo();
   import PageOverlay from './PageOverlay.svelte';
+  import OverlayPanel from './OverlayPanel.svelte';
   import ColorMenu from './ColorMenu.svelte';
   import ZoomCombo from './ui/ZoomCombo.svelte';
   import SelectMenu from './ui/SelectMenu.svelte';
@@ -21,13 +22,17 @@
     stepLoupeZoom, findPaperHit, computeLoupeBox, computeTileSpec, tileCovers, drawCanvasRegion
   } from './pdf/pdf-loupe.js';
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-  const DRAG_MODES=[{value:'cell',label:'Kéo: Từng ô'},{value:'row',label:'Kéo: Cả hàng'},{value:'off',label:'Khóa vị trí'}];
+  const DRAG_MODES=[{value:'cell',label:'Dời từng ô'},{value:'row',label:'Dời tất cả ô'},{value:'off',label:'Khóa vị trí'}];
+  const VIEWS=[{value:'float',label:'Nổi trên trang'},{value:'panel',label:'Bảng dò'}];
+  const ANCHORS=[{value:'page',label:'Trang PDF'},{value:'screen',label:'Màn hình'}];
+  const SLIDERS=[['size','Cỡ chữ',12,90,'px'],['imageOpacity','Độ rõ ảnh',0,100,'%'],['textOpacity','Độ rõ chữ',10,100,'%']];
+  const DISPLAY_DEFAULTS=Object.fromEntries(['size','color','imageOpacity','textOpacity','backgroundEnabled','backgroundOpacity','labels','pageStep'].map(k=>[k,defaultOverlay[k]]));
   export let scrollStep=160, paneActive=true;
   export let pageKeys=defaultKeys;
   export let onmessage=()=>{};
   export let overlayOn=false, canOverlay=false, ontoggleoverlay=()=>{}, overlaySettings={...defaultOverlay}, overlay={}, overlayMaxCol=1;
   export let onpage=()=>{}, onoverlaychange=()=>{}, onoverlayedit=()=>{}, onoverlayhighlight=()=>{};
-  export let onpresets=()=>{};
+  export let onpresets=()=>{}, onrow=()=>{}, onresetrows=()=>{}, onlocate=()=>{}, highlightColor='';
   export let overlaySnapshot=null, overlayBusy=false, editTarget=null, draft='', saving=false, editError='';
   export let onmoveoverlay=()=>{}, ondraft=()=>{}, onapply=()=>{}, oncancel=()=>{};
   export let folderName='', folderEntries=[], activeFolderEntryId='', loadingEntryId='', autoMatchSheet=true, hasExcel=false, sheets=[], isLiveSheet=false;
@@ -35,6 +40,7 @@
   let fileTabs;
   $: openPdfStatus=title?resolvePdfEntryStatus({name:title},sheets):{sheetDone:false,matchedSheet:null};
   export function findPdfFile(){return fileTabs?.openFinder?.();}
+  $: columnHeadings=Array.from({length:Math.min(26,overlayMaxCol)},(_,i)=>overlayHeading(overlaySnapshot?.model,overlaySettings.firstRow,i+1));
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
   function toggleSettings(e){
@@ -48,6 +54,18 @@
     settingsOpen=false;zoomMenu=false;colMenu=false;
     colorMenuRight=shouldAlignRight(e.currentTarget.closest('.color-picker-wrap'),'.pdf-pane',216);
     colorMenu=true;
+  }
+  $: panelView=overlaySettings.view==='panel';
+  $: scanOpacity=overlayOn&&!panelView?overlaySettings.imageOpacity/100:1;
+  $: canMatch=overlayOn&&!!pdf&&!!overlaySnapshot?.model&&currentPage>0;
+  $: shiftCount=Object.keys(overlaySettings.shifts||{}).length;
+  $: panelPage=editTarget?.page||currentPage;
+  const keyText=id=>(pageKeys[id]||defaultKeys[id]).replace('Mod','Ctrl');
+  function commitRow(e){
+    const text=e.currentTarget.value.trim();
+    if(/^\d{1,6}$/.test(text)&&Number(text)>0)onrow(Number(text));
+    // Luôn hiện lại hàng thật khi số nhập không dùng được.
+    tick().then(()=>{e.target.value=overlay.row??'';});
   }
   function pickOverlayColor(hex){colorMenu=false;onoverlaychange({color:hex});}
   function currentScale(){
@@ -474,20 +492,24 @@
   </header>
   <div class="overlay-bar" aria-label="Cấu hình chữ nổi PDF" inert={!!editTarget||overlayBusy}>
     <div class="bar-group" role="group" aria-label="Nguồn chữ nổi">
-      <button type="button" class="overlay-toggle-btn" aria-pressed={overlayOn} disabled={overlayBusy||!canOverlay} title={canOverlay?'Hiện/ẩn chữ Excel trên ảnh PDF':'Mở cả Excel và PDF để bật chữ nổi'} on:click={ontoggleoverlay}>
+      <button type="button" class="overlay-toggle-btn" aria-pressed={overlayOn} disabled={overlayBusy||!canOverlay} title={canOverlay?'Hiện/ẩn nội dung Excel cạnh bản scan ('+keyText('overlayToggle')+')':'Mở cả Excel và PDF để bật chữ nổi'} on:click={ontoggleoverlay}>
         <span class="toggle-dot" aria-hidden="true"></span><span>Chữ nổi</span>
       </button>
       <ColumnPicker
         column={overlaySettings.column}
         selectedColumns={overlaySettings.columns}
         maxCol={overlayMaxCol}
+        headings={columnHeadings}
         bind:open={colMenu}
         onopen={()=>{settingsOpen=false;colorMenu=false;zoomMenu=false;}}
         onchange={onoverlaychange}
       />
-      <label title={'Hàng Excel tương ứng với trang 1 PDF (Giảm 1: '+(pageKeys.overlayRowDec||defaultKeys.overlayRowDec).replace('Mod','Ctrl')+' · Tăng 1: '+(pageKeys.overlayRowInc||defaultKeys.overlayRowInc).replace('Mod','Ctrl')+')'}><span>Từ hàng</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
+      <label title="Hàng Excel của văn bản đầu tiên, dùng cho mọi hồ sơ"><span>Hàng đầu</span><input class="row-input" aria-label="Hàng Excel ứng với trang 1" type="number" min="-100000" max="100000" value={overlaySettings.firstRow} on:change={e=>onoverlaychange({firstRow:e.currentTarget.value})}/></label>
     </div>
+    {#if overlayOn}
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
+      <SelectMenu size="sm" width="124px" ariaLabel="Kiểu hiện chữ" title="Nổi trên trang: chữ nằm trên bản scan. Bảng dò: chữ nằm dưới, không che bản scan." value={overlaySettings.view} options={VIEWS} onchange={view=>onoverlaychange({view})}/>
+      {#if !panelView}
       <div class="color-picker-wrap">
         <button type="button" class="color-tool" class:pressed={colorMenu} title="Màu chữ nổi" aria-label="Màu chữ nổi" aria-expanded={colorMenu} aria-haspopup="dialog" on:click={toggleColorMenu}>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -499,45 +521,54 @@
           <ColorMenu activeColor={overlaySettings.color} alignRight={colorMenuRight} ariaLabel="Chọn màu chữ nổi" resetLabel="Màu mặc định (Đỏ)" resetColor={defaultOverlay.color} onpick={pickOverlayColor}/>
         {/if}
       </div>
-      <button type="button" class="background-toggle" aria-pressed={overlaySettings.backgroundEnabled} title="Bật/tắt nền trắng phía sau chữ" on:click={()=>onoverlaychange({backgroundEnabled:!overlaySettings.backgroundEnabled})}>Nền chữ</button>
+      {/if}
       <div class="opacity-pop-wrap">
-        <button type="button" class:pressed={settingsOpen} aria-expanded={settingsOpen} aria-haspopup="dialog" on:click={toggleSettings}>Độ mờ {settingsOpen?'▴':'▾'}</button>
-        {#if settingsOpen}<div class="overlay-settings" class:align-right={settingsRight} role="dialog" aria-label="Thiết lập độ mờ và hiển thị chữ nổi" inert={!!editTarget||overlayBusy}>
-          {#each [['size','Cỡ chữ',12,90,'px'],['imageOpacity','Độ rõ ảnh',0,100,'%'],['textOpacity','Độ rõ chữ',10,100,'%'],['x','Ngang mặc định',0,85,'%'],['y','Dọc mặc định',0,80,'%']] as [key,label,min,max,unit]}
+        <button type="button" class:pressed={settingsOpen} aria-expanded={settingsOpen} aria-haspopup="dialog" on:click={toggleSettings}>Tùy chỉnh {settingsOpen?'▴':'▾'}</button>
+        {#if settingsOpen}<div class="overlay-settings" class:align-right={settingsRight} role="dialog" aria-label="Tùy chỉnh chữ nổi" inert={!!editTarget||overlayBusy}>
+          <h3>Hiển thị</h3>
+          {#each panelView?SLIDERS.slice(0,1):SLIDERS as [key,label,min,max,unit]}
             <label class="pop-slider"><span>{label}</span><input aria-label={label} type="range" {min} {max} value={overlaySettings[key]} on:input={e=>onoverlaychange({[key]:Number(e.currentTarget.value)})}/><output>{overlaySettings[key]}{unit}</output></label>
           {/each}
-          <label class="pop-slider"><span>Độ trắng nền</span><input aria-label="Độ trắng nền chữ" type="range" min="0" max="100" value={overlaySettings.backgroundOpacity} disabled={!overlaySettings.backgroundEnabled} on:input={e=>onoverlaychange({backgroundOpacity:Number(e.currentTarget.value)})}/><output>{overlaySettings.backgroundOpacity}%</output></label>
+          {#if !panelView}
+          <label class="pop-slider"><span class="with-check"><input type="checkbox" aria-label="Nền trắng sau chữ" checked={overlaySettings.backgroundEnabled} on:change={()=>onoverlaychange({backgroundEnabled:!overlaySettings.backgroundEnabled})}/> Nền trắng</span><input aria-label="Độ trắng nền chữ" type="range" min="0" max="100" value={overlaySettings.backgroundOpacity} disabled={!overlaySettings.backgroundEnabled} on:input={e=>onoverlaychange({backgroundOpacity:Number(e.currentTarget.value)})}/><output>{overlaySettings.backgroundOpacity}%</output></label>
+          {/if}
+          <label class="check"><input type="checkbox" checked={overlaySettings.labels} on:change={e=>onoverlaychange({labels:e.currentTarget.checked})}/> {panelView?'Hiện địa chỉ ô':'Hiện tên cột và địa chỉ ô'}</label>
+          <label class="check"><input type="checkbox" checked={overlaySettings.pageStep} on:change={e=>onoverlaychange({pageStep:e.currentTarget.checked})}/> Lăn chuột chuyển từng trang</label>
+          {#if !panelView}
+          <h3>Vị trí chữ</h3>
+          <div class="pop-row"><span>Khi kéo ✥</span><SelectMenu size="sm" width="150px" ariaLabel="Kiểu kéo chữ nổi" value={overlaySettings.dragMode} options={DRAG_MODES} onchange={dragMode=>onoverlaychange({dragMode})}/></div>
+          <div class="pop-row"><span>Bám theo</span><SelectMenu size="sm" width="150px" ariaLabel="Chữ bám theo" value={overlaySettings.anchor} options={ANCHORS} onchange={anchor=>onoverlaychange({anchor})}/></div>
           <div class="pop-actions">
-            <label class="check"><input type="checkbox" checked={overlaySettings.pageStep} on:change={e=>onoverlaychange({pageStep:e.currentTarget.checked})}/> Cuộn từng trang</label>
-            <label class="check"><input type="checkbox" checked={overlaySettings.labels} on:change={e=>onoverlaychange({labels:e.currentTarget.checked})}/> Hiện địa chỉ ô</label>
-            <button type="button" class="pop-reset" on:click={()=>onoverlaychange({...defaultOverlay})}>Đặt lại</button>
+            <button type="button" aria-haspopup="dialog" on:click={()=>{settingsOpen=false;onpresets();}}>Vị trí đã lưu…</button>
+            <button type="button" disabled={!Object.keys(overlaySettings.positions).length} title="Bỏ các vị trí đã kéo, xếp chữ lại từ đầu trang" on:click={()=>onoverlaychange({positions:{}})}>Xếp lại từ đầu</button>
           </div>
+          {/if}
+          <button type="button" class="pop-reset" title="Giữ nguyên cột, hàng và vị trí chữ" on:click={()=>onoverlaychange(DISPLAY_DEFAULTS)}>Hiển thị mặc định</button>
         </div>{/if}
       </div>
     </div>
-    <div class="bar-group" role="group" aria-label="Vị trí chữ nổi">
-      <SelectMenu size="sm" width="132px" ariaLabel="Kiểu kéo chữ nổi" title="Chế độ kéo chữ trên trang PDF" value={overlaySettings.dragMode} options={DRAG_MODES} onchange={dragMode=>onoverlaychange({dragMode})}/>
-      <button type="button" aria-haspopup="dialog" title="Lưu nhiều bộ vị trí chữ nổi và chọn dùng lại" on:click={onpresets}>Vị trí đã lưu</button>
-      <button type="button" class="reset-pos-btn" title="Đặt lại tọa độ chữ nổi về vị trí mặc định" on:click={()=>onoverlaychange({positions:{}})}>
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 8a5 5 0 1 0 1.4-3.45"/><path d="M3 2.5V5.6H6.1"/>
-        </svg>
-        <span>Đặt lại</span>
-      </button>
-    </div>
+    {/if}
   </div>
   {#if overlayOn}
-    <div class="overlay-status" class:warn={!!overlay.warning||!overlay.ready} title={overlay.warning||overlay.reason}>
-      {#if overlay.ready}<strong>{overlay.sheet} · {overlay.address} ↔ PDF {overlay.page}/{overlay.total}</strong>{:else}{overlay.reason}{/if}
-      {#if overlay.warning}<span>{overlay.warning}</span>{/if}
+    <div class="overlay-status" class:warn={!overlay.ready}>
       {#if editTarget}
-        <span>Đang sửa {editTarget.sheet} · {editTarget.address} · PDF {editTarget.page}</span>
+        <strong>Đang sửa {editTarget.address} · trang {editTarget.page}</strong>
         <button disabled={saving} on:click={onapply}>Nhận sửa</button><button disabled={saving} on:click={oncancel}>Hủy (Esc)</button>
         {#if editError}<span role="alert">{editError}</span>{/if}
-      {:else}<span>✥ Kéo chữ · Nhấp đúp để sửa · Tọa độ tự lưu</span>{/if}
+      {:else}
+        <div class="row-match" role="group" aria-label="Hàng Excel của trang đang xem">
+          <span>Trang <b>{currentPage}</b> ↔ hàng</span>
+          <button type="button" aria-label="Lùi một hàng từ trang này" disabled={!canMatch} title={'Trang này vẫn thuộc hàng trên (văn bản nhiều trang). Các trang sau dời theo · '+keyText('overlayRowDec')} on:click={()=>onrow(overlay.row-1)}>−</button>
+          <input class="row-input" aria-label="Hàng Excel khớp với trang này" title="Gõ số hàng Excel của trang đang xem rồi nhấn Enter" type="text" inputmode="numeric" disabled={!canMatch} value={overlay.row??''} on:change={commitRow} on:keydown={e=>{if(e.key==='Enter')e.currentTarget.blur();}}/>
+          <button type="button" aria-label="Tiến một hàng từ trang này" disabled={!canMatch} title={'Trang này thuộc hàng dưới. Các trang sau dời theo · '+keyText('overlayRowInc')} on:click={()=>onrow(overlay.row+1)}>+</button>
+        </div>
+        <button type="button" disabled={!canMatch} title="Cuộn PDF tới trang khớp với ô đang chọn bên Excel" on:click={onlocate}>Tới hàng đang chọn</button>
+        {#if shiftCount}<button type="button" title="Đưa về cách tính ban đầu: mỗi trang một hàng" on:click={onresetrows}>Bỏ {shiftCount} chỗ chỉnh hàng</button>{/if}
+        <span class="note" title={overlay.warning||overlay.reason}>{overlay.ready?overlay.warning:overlay.reason}</span>
+      {/if}
     </div>
   {/if}
-  <div class="pdf-stage" class:overlay-active={overlayOn} bind:this={stageEl} use:wheel>
+  <div class="pdf-stage" class:overlay-active={overlayOn&&!panelView} bind:this={stageEl} use:wheel>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="viewport" class:editing={!!editTarget} class:loupe-active={loupeActive} bind:this={host} use:resize on:scroll={onScroll}
     on:pointerdown={loupePointerDown} on:pointermove={e=>{if(loupeActive)updateLoupeFromPoint(e.clientX,e.clientY);else lastPointer={clientX:e.clientX,clientY:e.clientY};}}
@@ -547,11 +578,11 @@
     {#if pdf}
       <div class="surface" style:width={layout.width+'px'} style:height={surfaceHeight+'px'}>
         {#each visible as p (p.n)}
-          <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={overlayOn?overlaySettings.imageOpacity/100:1}
+          <div class="paper" aria-label={'Trang '+p.n} style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'} style:opacity={scanOpacity}
             use:paint={{doc:pdf,n:p.n,width:p.width,height:p.height,rotation}}></div>
-          {#if overlayOn&&overlaySnapshot&&overlaySettings.anchor==='page'}
+          {#if overlayOn&&!panelView&&overlaySnapshot&&overlaySettings.anchor==='page'}
             <div class="page-layer" style:left={(layout.width-p.width)/2+'px'} style:top={p.y+'px'} style:width={p.width+'px'} style:height={p.height+'px'}>
-              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
+              <PageOverlay cells={overlayCells(overlaySnapshot,{page:p.n,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={p.n} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} {highlightColor} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
             </div>
           {/if}
         {/each}
@@ -570,10 +601,13 @@
       </div>
     {/if}
   </div>
-  {#if overlayOn&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
+  {#if overlayOn&&!panelView&&overlaySnapshot&&pdf&&overlaySettings.anchor==='screen'}
     <div class="screen-layer">
-      <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
+      <PageOverlay cells={overlayCells(overlaySnapshot,{page:editTarget?.page||currentPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={editTarget?.page||currentPage} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} {highlightColor} onmove={onmoveoverlay} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
     </div>
+  {/if}
+  {#if overlayOn&&panelView&&overlaySnapshot&&pdf}
+    <OverlayPanel cells={overlayCells(overlaySnapshot,{page:panelPage,total:pdf.numPages},overlaySettings)} settings={overlaySettings} page={panelPage} reason={overlay.reason} blocked={overlayBusy} {editTarget} {draft} {saving} error={editError} {highlightColor} onedit={onoverlayedit} onhighlight={onoverlayhighlight} {ondraft} {onapply} {oncancel}/>
   {/if}
   {#if loupeActive&&loupePos}
     <div class="loupe-lens" aria-hidden="true" style:left={loupePos.left+'px'} style:top={loupePos.top+'px'} style:width={LOUPE_WIDTH+'px'} style:height={LOUPE_HEIGHT+'px'}>
@@ -655,21 +689,27 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}
 .overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:#248a5b}
-.overlay-toggle-btn[aria-pressed="true"],.background-toggle[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
+.overlay-toggle-btn[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
 .color-picker-wrap{position:relative;display:inline-flex;align-items:center}
 .overlay-bar .color-tool{width:27px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-.reset-pos-btn{display:inline-flex;align-items:center;gap:4px}
 .opacity-pop-wrap{position:relative;display:inline-flex;align-items:center}
 .overlay-settings{position:absolute;top:calc(100% + 5px);left:0;z-index:25;display:grid;gap:8px;width:min(300px,86vw);padding:10px 12px;background:#fff;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
 .overlay-settings.align-right{left:auto;right:0}
 .overlay-settings label.pop-slider{display:grid;grid-template-columns:96px 1fr 40px;align-items:center;gap:8px;font-size:12px}
 .overlay-settings input[type=range]{width:100%;accent-color:#467b65;padding:0;border:0;background:transparent}
 .overlay-settings output{text-align:right;color:#466052;font-variant-numeric:tabular-nums}
-.pop-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding-top:6px;border-top:1px solid #e6edf2}
+.pop-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;}
 .overlay-settings .check{display:flex;align-items:center;gap:4px;font-size:12px}
 .overlay-settings .check input{width:auto;margin:0}
-.pop-reset{margin-left:auto}
-.overlay-status{display:flex;gap:8px;flex-wrap:wrap;background:#edf5f0;color:#385b48;padding:4px 9px;font-size:11px;line-height:1.35}.overlay-status strong{max-width:100%;color:inherit}.overlay-status.warn{background:#fff3df;color:#85561c}
+.pop-actions button{flex:1}.pop-reset{justify-self:start}
+.overlay-settings h3{margin:2px 0 0;font-size:11px;font-weight:650;color:#52667a}.overlay-settings h3:not(:first-child){padding-top:8px;border-top:1px solid #e6edf2}
+.pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#425666}
+.with-check{display:flex;align-items:center;gap:4px}.with-check input{width:auto;margin:0}
+.overlay-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:#edf5f0;color:#2f5140;padding:3px 7px;font-size:12px;line-height:1.35;border-bottom:1px solid #d3e3d9;flex:none}.overlay-status strong{flex:none;color:inherit}.overlay-status.warn{background:#fff3df;color:#7a4c14}
+.overlay-status button{height:24px;padding:0 8px;font-size:12px}
+.row-match{display:inline-flex;align-items:center;gap:3px}.row-match span{margin-right:3px;white-space:nowrap}.row-match b{display:inline-block;min-width:1.4em;text-align:center}.row-match button{width:24px;padding:0;font-size:15px;line-height:1}
+.row-match .row-input{width:46px;height:24px;box-sizing:border-box;padding:0 3px;text-align:center;font-size:13px;font-weight:650}
+.overlay-status .note{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7a4c14}
 .page-layer{position:absolute;pointer-events:none;z-index:2;overflow:hidden}
 .viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px 0 0;pointer-events:none;z-index:3;overflow:hidden}
 </style>

@@ -38,7 +38,7 @@
   export let scrollStep = 80, onstate = () => {}, onoverlay = () => {}, onzoomchange = () => {};
   export let localDocId = '';
   export let providerFactory = createLocalSheetProvider;
-  export let oncheckcatalog = () => {}, onshowexcel = () => {};
+  export let oncheckcatalog = () => {}, onshowexcel = () => {}, onauditjump = () => {};
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
   let dirty=false, canUndo=false, canRedo=false, pending=0, frozen=false, tools=true;
   let syncState={status:'synced',pending:0,error:'',lastSyncedAt:0};
@@ -1359,6 +1359,7 @@
     }
     if(!await goToLocation({sheetId:target.sheetId,cell:target.address}))return false;
     status=target.sheetName+' · '+target.address+' · '+target.message;
+    await tick();onauditjump(target);
     return true;
   }
   async function changeAxis(kind,action){
@@ -1524,7 +1525,8 @@
       {fileName} liveSync={!!info.liveSync}
       {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
         : {activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
-          onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
+          currentSheetId:sheetId,model,syncing:pending>0||!!editMode||(!!info.liveSync&&(syncState.pending>0||syncState.status!=='synced')),
+          onrefresh:catalogTask.refresh,onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
       onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
     />
   {/if}

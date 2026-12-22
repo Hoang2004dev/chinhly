@@ -41,6 +41,10 @@ pub struct CatalogFormatOptions {
     pub remove_empty_rows: bool,
     /// Cắt bỏ hàng/cột trống thừa ngoài bảng (rowCount/columnCount).
     pub trim_grid: bool,
+    /// Ẩn các cột từ `H` trở đi; dữ liệu vẫn được giữ. Tắt thì giữ nguyên trạng thái ẩn/hiện.
+    pub hide_extra_cols: bool,
+    /// Hiện lại các cột đang ẩn từ `H` trở đi. Bỏ qua nếu `hide_extra_cols` cũng bật.
+    pub show_extra_cols: bool,
 }
 
 impl Default for CatalogFormatOptions {
@@ -49,6 +53,8 @@ impl Default for CatalogFormatOptions {
             white_background: false,
             remove_empty_rows: true,
             trim_grid: true,
+            hide_extra_cols: false,
+            show_extra_cols: false,
         }
     }
 }
@@ -69,6 +75,10 @@ pub struct CatalogFormatReport {
     pub removed_rows: Vec<u32>,
     pub trimmed_rows: u32,
     pub trimmed_cols: u32,
+    /// Số cột từ `H` trở đi được ẩn.
+    pub hidden_cols: u32,
+    /// Số cột đang ẩn từ `H` trở đi được hiện lại.
+    pub shown_cols: u32,
     pub merged_title_rows: Vec<u32>,
     pub unmerged: u32,
     pub warnings: Vec<String>,
@@ -603,6 +613,38 @@ pub fn plan_catalog_format(
         }
     }
 
+    // Ẩn/hiện sau khi cắt cột, chỉ trên các cột còn lại của sheet.
+    let first_extra = CATALOG_COL_WIDTHS.len();
+    let cols_left = cur_cols.saturating_sub(report.trimmed_cols as usize);
+    if options.hide_extra_cols && cols_left > first_extra {
+        if frozen_cols >= first_extra {
+            // Google không cho ẩn hết các cột không cố định.
+            report.warnings.push("Các cột A–G đều đang cố định; không ẩn được cột H trở đi.".into());
+        } else {
+            report.hidden_cols = (cols_left - first_extra) as u32;
+            requests.push(json!({"updateDimensionProperties": {"range": {"sheetId": sheet_id,
+                "dimension": "COLUMNS", "startIndex": first_extra, "endIndex": cols_left},
+                "properties": {"hiddenByUser": true}, "fields": "hiddenByUser"}}));
+        }
+    } else if options.show_extra_cols && cols_left > first_extra {
+        let hidden = sheet
+            .pointer("/data/0/columnMetadata")
+            .and_then(Value::as_array)
+            .map_or(0, |cols| {
+                cols.iter()
+                    .take(cols_left)
+                    .skip(first_extra)
+                    .filter(|c| c["hiddenByUser"] == true)
+                    .count()
+            });
+        if hidden > 0 {
+            report.shown_cols = hidden as u32;
+            requests.push(json!({"updateDimensionProperties": {"range": {"sheetId": sheet_id,
+                "dimension": "COLUMNS", "startIndex": first_extra, "endIndex": cols_left},
+                "properties": {"hiddenByUser": false}, "fields": "hiddenByUser"}}));
+        }
+    }
+
     for (idx, px) in CATALOG_COL_WIDTHS.iter().enumerate() {
         requests.push(json!({"updateDimensionProperties": {"range": {"sheetId": sheet_id,
             "dimension": "COLUMNS", "startIndex": idx, "endIndex": idx + 1},
@@ -811,6 +853,97 @@ mod tests {
             assert!(field_list.contains(&"userEnteredFormat.textFormat"));
             assert!(field_list.contains(&"textFormatRuns"));
         }
+    }
+
+    #[test]
+    fn hides_columns_from_h_only_when_asked() {
+        let make = |with_h: bool, note: bool, grid: Value| {
+            let mut rows = base_rows();
+            if with_h {
+                rows[3].push(s("Hồ sơ kèm theo"));
+            }
+            let mut row = vec![n(1.0, "1"), s("1/QĐ"), s("02/01/2008"), s("Quyết định"), s("UBND"), s("1"), s("")];
+            if note {
+                row.extend([s(""), s("ghi tay")]);
+            }
+            rows.push(row);
+            sheet(rows, grid, json!([]))
+        };
+        let run = |sh: &Value, hide_extra_cols: bool, trim_grid: bool| {
+            let options = CatalogFormatOptions { hide_extra_cols, trim_grid, ..Default::default() };
+            let plan = plan_catalog_format(sh, options).unwrap();
+            let ranges: Vec<(u64, u64)> = plan
+                .requests
+                .iter()
+                .filter_map(|q| q.get("updateDimensionProperties"))
+                .filter(|u| u["fields"] == "hiddenByUser")
+                .map(|u| {
+                    assert_eq!(u["properties"], json!({"hiddenByUser": true}));
+                    (u["range"]["startIndex"].as_u64().unwrap(), u["range"]["endIndex"].as_u64().unwrap())
+                })
+                .collect();
+            (plan.report, ranges)
+        };
+        let grid = json!({"rowCount": 50, "columnCount": 26});
+        // Không tích: không đụng tới trạng thái ẩn/hiện.
+        assert_eq!(run(&make(true, false, grid.clone()), false, true).1, vec![]);
+        // Có cột H: phần thừa bị cắt, chỉ còn H để ẩn.
+        let (r, ranges) = run(&make(true, false, grid.clone()), true, true);
+        assert_eq!((r.trimmed_cols, r.hidden_cols, ranges), (18, 1, vec![(7, 8)]));
+        // Cắt xong không còn cột H.
+        let (r, ranges) = run(&make(false, false, grid.clone()), true, true);
+        assert_eq!((r.trimmed_cols, r.hidden_cols, ranges), (19, 0, vec![]));
+        // Không cắt được hoặc không chọn cắt: ẩn từ H tới cột cuối.
+        assert_eq!(run(&make(false, true, grid.clone()), true, true).1, vec![(7, 26)]);
+        assert_eq!(run(&make(false, false, grid), true, false).1, vec![(7, 26)]);
+        // Cố định hết A–G thì Google từ chối ẩn phần còn lại.
+        let frozen = json!({"rowCount": 50, "columnCount": 26, "frozenColumnCount": 7});
+        let (r, ranges) = run(&make(false, false, frozen), true, false);
+        assert_eq!((r.hidden_cols, ranges), (0, vec![]));
+        assert!(r.warnings.iter().any(|w| w.contains("không ẩn được")), "{:?}", r.warnings);
+        // Tên tùy chọn gửi từ giao diện.
+        let options: CatalogFormatOptions = serde_json::from_value(json!({"hideExtraCols": true})).unwrap();
+        assert!(options.hide_extra_cols && options.trim_grid);
+    }
+
+    #[test]
+    fn shows_hidden_columns_from_h_only_when_asked() {
+        let mut rows = base_rows();
+        rows[3].push(s("Hồ sơ kèm theo"));
+        rows.push(vec![n(1.0, "1"), s("1/QĐ"), s("02/01/2008"), s("Quyết định"), s("UBND"), s("1"), s("")]);
+        let mut sh = sheet(rows, json!({"rowCount": 50, "columnCount": 10}), json!([]));
+        // Cột B, H, I đang ẩn; B nằm trong bảng nên không bị đụng tới.
+        let cols: Vec<Value> = (0..10)
+            .map(|c| if [1, 7, 8].contains(&c) { json!({"hiddenByUser": true}) } else { json!({}) })
+            .collect();
+        sh["data"][0]["columnMetadata"] = json!(cols);
+        let run = |sh: &Value, show_extra_cols: bool, hide_extra_cols: bool, trim_grid: bool| {
+            let options = CatalogFormatOptions { show_extra_cols, hide_extra_cols, trim_grid, ..Default::default() };
+            let plan = plan_catalog_format(sh, options).unwrap();
+            let updates: Vec<(u64, u64, bool)> = plan
+                .requests
+                .iter()
+                .filter_map(|q| q.get("updateDimensionProperties"))
+                .filter(|u| u["fields"] == "hiddenByUser")
+                .map(|u| {
+                    let range = &u["range"];
+                    (range["startIndex"].as_u64().unwrap(), range["endIndex"].as_u64().unwrap(),
+                        u["properties"]["hiddenByUser"].as_bool().unwrap())
+                })
+                .collect();
+            (plan.report.shown_cols, plan.report.hidden_cols, updates)
+        };
+        assert_eq!(run(&sh, false, false, false), (0, 0, vec![]));
+        assert_eq!(run(&sh, true, false, false), (2, 0, vec![(7, 10, false)]));
+        // Cột I, J trống bị cắt trước, chỉ còn H.
+        assert_eq!(run(&sh, true, false, true), (1, 0, vec![(7, 8, false)]));
+        // Chọn cả hai thì ẩn được ưu tiên.
+        assert_eq!(run(&sh, true, true, false), (0, 3, vec![(7, 10, true)]));
+        // Không có cột nào đang ẩn từ H: không cần yêu cầu nào.
+        sh["data"][0]["columnMetadata"] = json!([{}, {"hiddenByUser": true}]);
+        assert_eq!(run(&sh, true, false, false), (0, 0, vec![]));
+        let options: CatalogFormatOptions = serde_json::from_value(json!({"showExtraCols": true})).unwrap();
+        assert!(options.show_extra_cols && !options.hide_extra_cols);
     }
 
     #[test]

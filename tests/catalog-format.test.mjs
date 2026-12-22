@@ -26,6 +26,15 @@ test('catalog format describes the shared template once and lists changes per sh
   assert.match(text, /Gộp ô tiêu đề hàng 1, 2, 3 \(A:G\)/);
   assert.match(text, /Bỏ 1 vùng gộp/);
   assert.match(catalogFormatChanges({ ...report, fixedCount: 50 })[0], /C9…$/);
+  assert.doesNotMatch(text, /Ẩn/);
+  assert.match(catalogFormatChanges({ ...report, hiddenCols: 2 }).join('\n'), /Ẩn 2 cột từ H trở đi/);
+  assert.equal(catalogFormatBrief({ dataRows: 5, hiddenCols: 1 }), '5 dòng · ẩn 1 cột từ H');
+  assert.doesNotMatch(text, /Hiện lại/);
+  assert.match(catalogFormatChanges({ ...report, shownCols: 2 }).join('\n'), /Hiện lại 2 cột đang ẩn từ H trở đi/);
+  assert.equal(catalogFormatBrief({ dataRows: 5, shownCols: 1 }), '5 dòng · hiện lại 1 cột từ H');
+  assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{hideExtraCols\}/);
+  assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{showExtraCols\}/);
+  assert.match(read('src-tauri/src/google_sheets.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);
   assert.equal(catalogFormatBrief(report), '36 dòng · 3 ô sửa về chữ · xóa 1 hàng trống');
   assert.equal(catalogFormatBrief({ dataRows: 5, fixedCount: 0, removedRows: [] }), '5 dòng · chỉ chỉnh định dạng');
 });
