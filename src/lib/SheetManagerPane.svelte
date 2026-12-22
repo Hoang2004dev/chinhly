@@ -120,7 +120,6 @@
   let dateCell = 'C5';
   let checkFolios = false;
   let folioCell = 'F5';
-  let reportMissingFolioEnd = false;
   let checkAttachments = true;
   let attachmentCell = 'H5';
   let highlightBlankCodes = false;
@@ -541,7 +540,6 @@
         if (!enabled) continue;
         parseCell(cellVal);
         const entry = { cell: cellVal.trim().toUpperCase().replaceAll('$', '') };
-        if (key === 'folios') entry.report_missing_end = reportMissingFolioEnd;
         if (key === 'attachment_codes') entry.highlight_blanks = highlightBlankCodes;
         if (key === 'authors') {
           if (!authorPhrase.trim()) throw Error('Nhập tên xã hoặc cụm từ cần tìm.');
@@ -598,9 +596,7 @@
       if (c.symbols) lines.push(`• Số, ký hiệu từ ${c.symbols.cell} (tô đỏ 2 ô lỗi & ô trống)`);
       if (c.dates) lines.push(`• Ngày tháng từ ${c.dates.cell} (chuẩn hóa dd/mm/yyyy, tô đỏ lỗi)`);
       if (c.folios) {
-        lines.push(
-          `• Số tờ từ ${c.folios.cell} (chuẩn hóa khoảng, tô đỏ lỗi${c.folios.report_missing_end === false ? ', bỏ qua thiếu mốc kết thúc' : ''})`,
-        );
+        lines.push(`• Số tờ từ ${c.folios.cell} (chuẩn hóa định dạng, kiểm tra trùng/ngược số tờ, tô đỏ lỗi)`);
       }
       if (c.attachment_codes) lines.push(`• Mã kèm theo từ ${c.attachment_codes.cell}` + (c.attachment_codes.highlight_blanks ? ' (tô đỏ ô trống)' : ''));
       if (c.authors) lines.push(`• Tác giả từ ${c.authors.cell} (thiếu “${c.authors.phrase}”)`);
@@ -1615,7 +1611,6 @@
               <label>Ô <input class="xs" type="text" bind:value={dateCell} disabled={busy} /></label>
               <label class="chk"><input type="checkbox" bind:checked={checkFolios} disabled={busy} /> Số tờ</label>
               <label>Ô <input class="xs" type="text" bind:value={folioCell} disabled={busy} /></label>
-              <label class="chk" title="Báo lỗi khi một dòng chỉ có 1 số và dòng kế tiếp bị trống/lỗi nên không suy được số tờ kết thúc"><input type="checkbox" bind:checked={reportMissingFolioEnd} disabled={busy} /> Báo thiếu mốc kết thúc</label>
             </div>
             <div class="audit-row">
               <label class="chk"><input type="checkbox" bind:checked={checkAttachments} disabled={busy} /> Mã kèm theo</label>

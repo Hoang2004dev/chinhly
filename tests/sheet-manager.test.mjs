@@ -125,13 +125,40 @@ test('planDates normalizes dd/mm/yyyy, skips mm/yy, checks order and blanks', ()
 });
 
 test('planFolios, planAttachmentCodes, planClearColumn, planAuthors and planForm work accurately', () => {
-  const [fGrid, fRaw] = makeGrid([1, '2', 5], 'F5');
+  const [fGrid, fRaw] = makeGrid([1, '2', 3, '4-5'], 'F5');
   const fPlan = planFolios(TAB, fGrid, { cell: 'F5' }, fRaw);
   assert.equal(fPlan.issues.length, 0);
+  assert.equal(fPlan.requests.length, 0);
+
+  const [overlapGrid, overlapRaw] = makeGrid(['1-2', '2-3', '3-4', '4-5'], 'F5');
+  const overlapPlan = planFolios(TAB, overlapGrid, { cell: 'F5' }, overlapRaw);
   assert.deepEqual(
-    fPlan.requests[0].updateCells.rows.map(r => r.values[0].userEnteredValue.stringValue),
-    ['1-2', '2-5'],
+    overlapPlan.issues.map(i => [i.cell, i.value]),
+    [
+      ['F5', '1-2'],
+      ['F6', '2-3'],
+      ['F7', '3-4'],
+      ['F8', '4-5'],
+    ],
   );
+  assert.equal(overlapPlan.requests.filter(r => r.updateCells).length, 0);
+  assert.equal(overlapPlan.requests[0].repeatCell.cell.userEnteredFormat.backgroundColorStyle.rgbColor, RED);
+
+  const [normFolioGrid, normFolioRaw] = makeGrid([' 1 ', '2 – 3', '4,5, 6', '7-8'], 'F5');
+  const normFolioPlan = planFolios(TAB, normFolioGrid, { cell: 'F5' }, normFolioRaw);
+  assert.equal(normFolioPlan.issues.length, 0);
+  assert.deepEqual(
+    normFolioPlan.requests[0].updateCells.rows.map(r => r.values[0].userEnteredValue.stringValue),
+    ['1', '2-3', '4, 5, 6'],
+  );
+
+  const [dupSingleGrid, dupSingleRaw] = makeGrid([1, 2, 2, '5-3', 6], 'F5');
+  const dupSinglePlan = planFolios(TAB, dupSingleGrid, { cell: 'F5' }, dupSingleRaw);
+  assert.deepEqual(
+    dupSinglePlan.issues.map(i => i.cell),
+    ['F6', 'F7', 'F8'],
+  );
+  assert.match(dupSinglePlan.issues[2].reason, /nhỏ hơn số đầu/);
 
   const [aGrid, aRaw] = makeGrid(['1,2', '1, 3, 4, 7, 11', '1,3,4,7,11', null], 'H5');
   const aPlan = planAttachmentCodes(TAB, aGrid, { cell: 'H5', highlight_blanks: true }, aRaw);
@@ -186,7 +213,7 @@ test('project tools cleanName, tabStatistics, planRenames, sequenceRequest and s
 test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Excel report', async () => {
   const [symGrid, raw] = makeGrid(['600/2013', '602/2013', '601/2013'], 'B5');
   const [dateGrid] = makeGrid(['10/05/2020', '05/05/2020', '06/05/2020'], 'C5');
-  const [folioGrid] = makeGrid(['1A, 2, 3', '3-5', '5-8'], 'F5');
+  const [folioGrid] = makeGrid(['1A, 2, 3', '4-5', '6-8'], 'F5');
   const [attGrid] = makeGrid(['1A, 2, 3', '3', '4'], 'H5');
   const [invalidListGrid, invalidListRaw] = makeGrid(['1A, 501'], 'F5');
   assert.match(planFolios(TAB, invalidListGrid, { cell: 'F5' }, invalidListRaw).issues[0].reason, /vượt quá 500/);
@@ -256,6 +283,46 @@ test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Exc
   assert.match(sheet1Xml, /Tác giả khác xã/);
   const rels1Xml = await zip.file('xl/worksheets/_rels/sheet1.xml.rels').async('string');
   assert.match(rels1Xml, /https:\/\/docs\.google\.com\/spreadsheets\/d\/sid-test\/edit#gid=10&amp;range=B6/);
+
+  const [validSingleGrid, validSingleRaw] = makeGrid([1, '2', 3, '4-5'], 'F5');
+  const [overlapAuditGrid, overlapAuditRaw] = makeGrid(['1-2', '2-3', '3-4', '4-5'], 'F5');
+  for (const [label, grid, rawRows, expectedCells] of [
+    ['valid', validSingleGrid, validSingleRaw, []],
+    ['overlap', overlapAuditGrid, overlapAuditRaw, ['F5', 'F6', 'F7', 'F8']],
+  ]) {
+    const folioApi = {
+      metadata: async () => ({ sheets: [{ properties: TAB, merges: [] }] }),
+      valuesGet: async () => ({ valueRanges: [{ values: rawRows }] }),
+      valuesFilter: async () => ({ valueRanges: [] }),
+      gridGet: async () => ({ sheets: [{ properties: TAB, data: [grid] }] }),
+      batchUpdate: async () => {
+        throw Error(`Preview (${label}) must not write`);
+      },
+    };
+    const folioRunner = new SheetRunner(folioApi, 'sid-folio', new AbortController().signal);
+    folioRunner.waitMs = async () => {};
+    const foliosRes = await folioRunner.run({
+      sid: 'sid-folio',
+      mode: 'folios',
+      options: { batch: 100, cell: 'F5' },
+      ids: [10],
+      index: 0,
+      pending: [],
+      results: {},
+    }, null, true);
+    assert.deepEqual((foliosRes.results['10'].issues || []).map(i => i.cell), expectedCells);
+
+    const auditFolioRes = await folioRunner.run({
+      sid: 'sid-folio',
+      mode: 'audit',
+      options: { batch: 100, checks: { folios: { cell: 'F5' } } },
+      ids: [10],
+      index: 0,
+      pending: [],
+      results: {},
+    }, null, true);
+    assert.deepEqual(auditFolioRes.reportTabItems.map(i => i.cell), expectedCells);
+  }
 });
 
 test('local report import restores issues and duplicate links from an exported Excel file', async () => {
@@ -299,7 +366,7 @@ test('App.svelte and desktop.rs wire SheetManagerPane and manager commands clean
   assert.match(pane, /'Kiểm tra và chuẩn hóa số tờ'/);
   assert.match(pane, /'Kiểm tra ký tự 3 chấm \(\.\.\.\)'/);
   assert.match(pane, /Ký tự 3 chấm \(\.\.\.\)/);
-  assert.match(pane, /Báo thiếu mốc kết thúc/);
+  assert.doesNotMatch(pane, /Báo thiếu mốc kết thúc/);
   assert.match(pane, /'Chạy lại số thứ tự'/);
   assert.match(pane, /Báo cáo lỗi/);
   assert.match(pane, /user-select:\s*none/);
@@ -570,7 +637,7 @@ test('planEllipsis checks columns B-H excluding E and G from row 5, ignores shor
   assert.match(sheetXml, /D6/);
 });
 
-test('HYPERLINK separator adapts to sheet locale and falls back on #ERROR!, and folio report_missing_end is optional', async () => {
+test('HYPERLINK separator adapts to sheet locale and falls back on #ERROR!, and single folios keep single numbers across blanks', async () => {
   assert.equal(formulaArgSeparator('vi_VN'), ';');
   assert.equal(formulaArgSeparator('fr_FR'), ';');
   assert.equal(formulaArgSeparator('de_DE'), ';');
@@ -582,16 +649,16 @@ test('HYPERLINK separator adapts to sheet locale and falls back on #ERROR!, and 
   assert.equal(semi, '=HYPERLINK("#gid=10&range=B6"; "Mở ""tab"" 1!B6")');
   assert.deepEqual(parseInternalHyperlink(semi), { sheetId: '10', cell: 'B6' });
 
-  const [fGrid, fRaw] = makeGrid([1, null, 4], 'F5');
+  const [fGrid, fRaw] = makeGrid([
+    { userEnteredValue: { formulaValue: '=ROW()-4' }, effectiveValue: { numberValue: 1 }, formattedValue: '1' },
+    null,
+    4,
+  ], 'F5');
   const defaultFolio = planFolios(TAB, fGrid, { cell: 'F5' }, fRaw);
   assert.deepEqual(defaultFolio.issues.map(i => [i.cell, i.reason]), [
-    ['F5', 'Thiếu mốc để xác định số tờ kết thúc.'],
     ['F6', 'Ô số tờ trống.'],
   ]);
-  const skippedMissingEnd = planFolios(TAB, fGrid, { cell: 'F5', report_missing_end: false }, fRaw);
-  assert.deepEqual(skippedMissingEnd.issues.map(i => [i.cell, i.reason]), [
-    ['F6', 'Ô số tờ trống.'],
-  ]);
+  assert.equal(defaultFolio.requests.filter(r => r.updateCells).length, 0);
 
   const reportTab = { sheetId: 777, title: 'BAO_CAO_KIEM_TRA', index: 0, gridProperties: { rowCount: 50, columnCount: 9 } };
   const writes = [];

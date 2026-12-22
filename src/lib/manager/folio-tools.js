@@ -11,13 +11,13 @@ import {
   rowHas,
 } from './sheet-ops.js';
 
-export function readFolio(data = {}, nextStart = null) {
+export function readFolio(data = {}) {
   const entered = data.userEnteredValue || {};
   const value = data.effectiveValue ?? ('formulaValue' in entered ? {} : entered);
   const text = 'formattedValue' in data ? String(data.formattedValue) : String(Object.values(value)[0] ?? '');
   const numberType = data.effectiveFormat?.numberFormat?.type;
   if ('numberValue' in value && (numberType === 'DATE' || numberType === 'DATE_TIME' || numberType === 'TIME')) {
-    return { text, start: null, end: null, writable: false, error: 'Ô đang lưu ngày hoặc giờ, cần kiểm tra lại số tờ.', repaired: false };
+    return { text, start: null, end: null, writable: false, error: 'Ô đang lưu ngày hoặc giờ, cần kiểm tra lại số tờ.', normalized: null };
   }
   let source;
   if ('numberValue' in value) {
@@ -26,37 +26,47 @@ export function readFolio(data = {}, nextStart = null) {
   } else {
     source = String(value.stringValue || '');
   }
-  if (!source.trim() && (!Object.keys(value).length || 'stringValue' in value)) {
-    return { text, start: null, end: null, writable: false, error: 'Ô số tờ trống.', repaired: false };
+  const trimmed = source.trim();
+  if (!trimmed && (!Object.keys(value).length || 'stringValue' in value)) {
+    return { text, start: null, end: null, writable: false, error: 'Ô số tờ trống.', normalized: null };
   }
-  const match = /^([0-9]+)(?:\s*[-–—−‑‒]\s*([0-9]+))?$/.exec(source.trim());
-  const list = /^[0-9]+[A-Za-z]?(?:\s*,\s*[0-9]+[A-Za-z]?)+$/.test(source.trim());
+  const match = /^([0-9]+)(?:\s*[-\u2013\u2014\u2212\u2011\u2012]\s*([0-9]+))?$/.exec(trimmed);
+  const list = /^[0-9]+[A-Za-z]?(?:\s*,\s*[0-9]+[A-Za-z]?)+$/.test(trimmed);
   if (!match && !list) {
-    return { text, start: null, end: null, writable: false, error: 'Sai định dạng. Cần số nguyên, khoảng như 2-5 hoặc danh sách như 1A, 2, 3.', repaired: false };
+    return { text, start: null, end: null, writable: false, error: 'Sai định dạng. Cần số nguyên, khoảng như 2-5 hoặc danh sách như 1A, 2, 3.', normalized: null };
   }
-  const rawGroups = list ? source.trim().split(/\s*,\s*/).map(page => page.replace(/[A-Za-z]$/, ''))
+  const rawGroups = list
+    ? trimmed.split(/\s*,\s*/).map(page => page.replace(/[A-Za-z]$/, ''))
     : [match[1], match[2]].filter(g => g !== undefined);
   const digits = rawGroups.map(n => n.replace(/^0+/, '') || '0');
   if (digits.some(n => n.length > 3 || Number(n) > 500)) {
-    return { text, start: null, end: null, writable: false, error: 'Số tờ vượt quá 500.', repaired: false };
+    return { text, start: null, end: null, writable: false, error: 'Số tờ vượt quá 500.', normalized: null };
   }
   if (digits.includes('0')) {
-    return { text, start: null, end: null, writable: false, error: 'Số tờ phải bắt đầu từ 1.', repaired: false };
+    return { text, start: null, end: null, writable: false, error: 'Số tờ phải bắt đầu từ 1.', normalized: null };
   }
   const numbers = digits.map(Number);
   const start = numbers[0];
-  const end = numbers.length > 1 ? numbers.at(-1) : null;
+  const end = numbers.at(-1);
   if (list && numbers.some((number, i) => i > 0 && number < numbers[i - 1])) {
-    return { text, start: null, end: null, writable: false, error: 'Số tờ trong danh sách phải theo thứ tự tăng dần.', repaired: false };
+    return { text, start: null, end: null, writable: false, error: 'Số tờ trong danh sách phải theo thứ tự tăng dần.', normalized: null };
+  }
+  if (end < start) {
+    return { text, start: null, end: null, writable: false, error: `Số cuối ${end} nhỏ hơn số đầu ${start}.`, normalized: null };
   }
   const writable = 'stringValue' in entered || 'numberValue' in entered;
-  if (end !== null && end < start) {
-    if (writable && nextStart !== null && nextStart > start) {
-      return { text, start, end: nextStart - 1, writable, error: '', repaired: true };
+  let normalized = null;
+  if (writable && 'stringValue' in entered) {
+    const canonical = list
+      ? trimmed.split(/\s*,\s*/).join(', ')
+      : match[2] !== undefined
+        ? `${match[1]}-${match[2]}`
+        : match[1];
+    if (entered.stringValue !== canonical) {
+      normalized = canonical;
     }
-    return { text, start: null, end: null, writable, error: `Số cuối ${end} nhỏ hơn số đầu ${start}.`, repaired: false };
   }
-  return { text, start, end, writable, error: '', repaired: false };
+  return { text, start, end, writable, error: '', normalized };
 }
 
 export function planFolios(tab, grid, options, raw = []) {
@@ -75,54 +85,56 @@ export function planFolios(tab, grid, options, raw = []) {
     }
   }
   const cells = new Map(columnCells(grid, firstRow, column));
-  const reportMissingEnd = options.report_missing_end !== false;
-  const entries = [];
-  let nextStart = null;
-  for (let row = stop - 1; row >= firstRow; row--) {
-    const entry = readFolio(cells.get(row) || {}, nextStart);
-    entries.push(entry);
-    nextStart = entry.start;
-  }
-  entries.reverse();
-
   const letter = colToLetters(column);
   const issues = new Map();
   const edits = new Map();
   let previous = null;
 
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index];
-    const row = firstRow + index;
-    const start = entry.start;
-    let end = entry.end;
-    let reason = entry.error;
-    if (!reason && previous) {
-      const [prevRow, prevEnd] = previous;
-      if (start < prevEnd) {
-        reason = `Số đầu ${start} nhỏ hơn số cuối ${prevEnd} ở ${letter}${prevRow + 1}.`;
-      }
-    }
-    if (!reason && end === null && index + 1 < entries.length) {
-      end = entries[index + 1].start;
-      if (!entry.writable) {
-        reason = 'Kết quả công thức chỉ có một số. Cần bổ sung mốc kết thúc trong công thức.';
-      } else if (end === null) {
-        if (!reportMissingEnd) continue;
-        reason = 'Thiếu mốc để xác định số tờ kết thúc.';
-      } else if (end < start) {
-        reason = `Mốc kế tiếp ${end} nhỏ hơn số đầu ${start}.`;
-      }
-    }
-    if (reason) {
-      issues.set(row, { cell: `${letter}${row + 1}`, value: entry.text, reason });
+  for (let row = firstRow; row < stop; row++) {
+    const entry = readFolio(cells.get(row) || {});
+    if (entry.error) {
+      issues.set(row, { cell: `${letter}${row + 1}`, value: entry.text, reason: entry.error });
       continue;
     }
-    if (end !== null) {
-      if (entry.repaired || entry.end === null) {
-        edits.set(row, `${start}-${end}`);
+    const { start, end, text, normalized } = entry;
+    if (previous !== null) {
+      const [prevRow, prevEnd, prevText] = previous;
+      if (start < prevEnd) {
+        if (!issues.has(prevRow)) {
+          issues.set(prevRow, {
+            cell: `${letter}${prevRow + 1}`,
+            value: prevText,
+            reason: `Số cuối ${prevEnd} lớn hơn số đầu ${start} ở ${letter}${row + 1}.`,
+          });
+        }
+        issues.set(row, {
+          cell: `${letter}${row + 1}`,
+          value: text,
+          reason: `Số đầu ${start} nhỏ hơn số cuối ${prevEnd} ở ${letter}${prevRow + 1}.`,
+        });
+      } else if (start === prevEnd) {
+        if (!issues.has(prevRow)) {
+          issues.set(prevRow, {
+            cell: `${letter}${prevRow + 1}`,
+            value: prevText,
+            reason: `Số cuối ${prevEnd} trùng với số đầu ${start} ở ${letter}${row + 1}.`,
+          });
+        }
+        issues.set(row, {
+          cell: `${letter}${row + 1}`,
+          value: text,
+          reason: `Số đầu ${start} trùng với số cuối ${prevEnd} ở ${letter}${prevRow + 1}.`,
+        });
       }
-      previous = [row, end];
     }
+    if (normalized !== null && !issues.has(row)) {
+      edits.set(row, normalized);
+    }
+    previous = [row, end, text];
+  }
+
+  for (const row of issues.keys()) {
+    edits.delete(row);
   }
 
   const requests = [];
@@ -135,12 +147,14 @@ export function planFolios(tab, grid, options, raw = []) {
       },
     });
   }
-  for (const block of consecutiveRows([...issues.keys()].sort((a, b) => a - b))) {
+  const orderedRows = [...issues.keys()].sort((a, b) => a - b);
+  for (const block of consecutiveRows(orderedRows)) {
     requests.push(
       fmt(rng(sheetId, block[0], block[block.length - 1] + 1, column, column + 1),
         { backgroundColorStyle: { rgbColor: RED } }, ['backgroundColorStyle']),
     );
   }
-  const detail = `Từ ${address}, chuẩn hóa ${edits.size} ô, phát hiện ${issues.size} ô lỗi.`;
-  return makePlan(sheetId, name, detail, requests, 'OK', [...issues.values()]);
+  const orderedIssues = orderedRows.map(row => issues.get(row));
+  const detail = `Từ ${address}, chuẩn hóa ${edits.size} ô, phát hiện ${orderedIssues.length} ô lỗi.`;
+  return makePlan(sheetId, name, detail, requests, 'OK', orderedIssues);
 }
