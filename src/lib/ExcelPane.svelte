@@ -19,6 +19,7 @@
   import { googleCellBorders } from './gsheet-borders.js';
   import { cellEditValue } from './cell-edit-value.js';
   import { rangeTSV } from './clipboard-range.js';
+  import {wrappedLines,rowPixels} from './text-lines.js';
   import CatalogFormatDialog from './CatalogFormatDialog.svelte';
   let catalogDialog;
   import DuplexPrintDialog from './DuplexPrintDialog.svelte';
@@ -69,7 +70,7 @@
   $: editReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi chỉnh sửa.':
     info.readOnly?'Workbook đang ở chế độ chỉ đọc.':model?.protected?'Sheet đang được bảo vệ.':'';
   $: editDisabled=!model||frozen||!!editReason;
-  $: canFormatCatalog=!!info.liveSync&&!editDisabled;
+  $: canFormatCatalog=!editDisabled;
   $: canEditNote=!!model&&!frozen&&!editReason&&!!info.liveSync;
   $: noteReadOnlyReason=!info.liveSync?'Hiện chỉ hỗ trợ thêm/trả lời/Resolve cmt trực tiếp trên Google Sheet (Excel cục bộ chỉ xem cmt có sẵn).':editReason;
   // Value and formatting patches preserve notes. Only a new sheet snapshot
@@ -992,34 +993,20 @@
       const style=content.style||{}, px=(Number(style.size)||11)*4/3;
       const family=String(style.font||'Calibri').replace(/["\\]/g,'');
       ctx.font=(style.italic?'italic ':'')+(style.bold?'bold ':'')+px+'px "'+family+'"';
-      let lines=0;
-      for(const line of String(content.text).split('\n')){
-        lines++;
-        if(!style.wrap)continue;
-        let current=0;
-        for(const word of line.split(/(\s+)/)){
-          const w=ctx.measureText(word).width;
-          if(current>0&&current+w>width){lines++;current=0;}
-          if(w>width){const over=Math.ceil(w/width)-1;lines+=over;current=w-over*width;}
-          else current+=w;
-        }
-      }
-      sizes[p.r]=Math.min(545,Math.max(sizes[p.r]||16,Math.ceil(lines*px*1.22+5)));
+      const lines=wrappedLines(content.text,width,s=>ctx.measureText(s).width,!!style.wrap);
+      sizes[p.r]=Math.max(sizes[p.r]||16,rowPixels(lines,px));
     }
     if(Object.keys(sizes).length)await applyLayout(id,{rows:sizes});
   }
   // Chuẩn hóa mục lục 01-01: sheet đang mở hoặc "từ tab … đến tab …" (kiểm tra trước, rồi mới ghi).
   function openCatalogFormat(){
     if(!ready())return;
-    if(!info.liveSync||typeof book?.formatCatalogTabs!=='function'){
-      status='Chuẩn hóa định dạng hiện chỉ hỗ trợ Google Sheet. Hãy mở bảng bằng “Mở Google Sheet…”.';
-      return;
-    }
     fire(catalogDialog?.show());
   }
   async function runCatalogFormat(tabs,{apply,options,onProgress,isCancelled}){
     const target=book;
-    if(!target?.formatCatalogTabs)throw Error('Chưa mở Google Sheet.');
+    if(!target?.formatCatalogTabs)throw Error('Chưa mở Google Sheet hoặc tệp Excel.');
+    if(!info.liveSync)await syncDraft();
     if(!apply)return target.formatCatalogTabs(tabs,{apply:false,options,onProgress,isCancelled});
     await syncDraft();
     frozen=true;pending++;
@@ -1027,6 +1014,10 @@
       return await serial(async()=>{
         remember();
         const out=await target.formatCatalogTabs(tabs,{apply:true,options,onProgress,isCancelled});
+        if(!target.liveSync&&target===book&&out.results.some(r=>r.status==='ok')){
+          state(await book.info());
+          out.info=await book.info();out.sheet=await book.sheet(sheetId);
+        }
         if(target===book&&out.info&&out.sheet){
           info=out.info;
           fixedRows.clear();
@@ -1034,7 +1025,7 @@
           hits=[];queryVersion++;
         }
         const ok=out.results.filter(r=>r.status==='ok').length;
-        status='Đã chuẩn hóa '+ok+'/'+out.results.length+' sheet mục lục.';
+        status='Đã chuẩn hóa '+ok+'/'+out.results.length+' sheet mục lục.'+(!target.liveSync&&ok?' Nhấn Ctrl+S để lưu Excel.':'');
         return out;
       });
     }finally{pending--;frozen=false;}
@@ -1289,7 +1280,7 @@
       info=await book.info();
       state(info);hits=[];queryVersion++;
       model=await book.sheet(sheetId);
-      status='Đã sắp xếp và xác minh thứ tự tab trên Google Sheets. '+count+' tab đổi vị trí.';
+      status=(report.restoreAt?'Đã khôi phục':'Đã sắp xếp')+' và xác minh thứ tự tab trên Google Sheets. '+count+' tab đổi vị trí.';
     });
   }
   function closeTabSort(){
@@ -1450,7 +1441,7 @@
       oncommentlist={()=>fire(openNoteList())}
       {oncheckcatalog}
       {canFormatCatalog}
-      formatCatalogTitle={info.liveSync ? editReason || 'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa' : 'Chỉ hỗ trợ khi mở bằng “Mở Google Sheet…”'}
+      formatCatalogTitle={editReason||'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa'}
       onformatcatalog={openCatalogFormat}
       canDuplexPrint={!!model&&!frozen}
       onduplexprint={openDuplexPrint}
@@ -1521,6 +1512,7 @@
   </div>
   {#if SortTabsDialog}
     <svelte:component this={SortTabsDialog} {fileName} onscan={()=>book.previewTabSort()}
+      onrestore={()=>book.previewTabRestore()} getBackupAt={()=>book.tabSortBackupAt()}
       onapply={applyTabSort} onclose={closeTabSort}/>
   {/if}
   {#if MissingVolumesDialog}
@@ -1607,11 +1599,12 @@
   </div>
 {/if}
 
-{#if info.liveSync}
+{#if model}
   <CatalogFormatDialog
     bind:this={catalogDialog}
-    spreadsheetId={info.spreadsheetId||''}
-    api={gsheetApi}
+    spreadsheetId={info.liveSync?(info.spreadsheetId||''):localDocId}
+    liveSync={!!info.liveSync}
+    api={duplexApi}
     currentSheetId={sheetId}
     run={runCatalogFormat}
     onopensheet={selectSheet}

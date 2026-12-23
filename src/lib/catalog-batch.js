@@ -39,7 +39,9 @@ export function tabsForScope(tabs, {scope, fromId, toId}, activeSheetId) {
   return range;
 }
 
-export function estimateSeconds(count, apply) {
+/** Tệp cục bộ không phải giãn nhịp theo quota Google. */
+export function estimateSeconds(count, apply, local = false) {
+  if (local) return Math.max(1, Math.round(count * 0.15));
   const perTab = (apply ? APPLY_PACE_MS + 1500 : PREVIEW_PACE_MS + 600) / 1000;
   return Math.max(1, Math.round(count * perTab));
 }
@@ -103,12 +105,13 @@ export async function runCatalogBatch({
 }
 
 export function batchCounts(results) {
-  const count = { ok: 0, skipped: 0, error: 0, cancelled: 0, fixed: 0, removed: 0, warnings: 0 };
+  const count = { ok: 0, skipped: 0, error: 0, cancelled: 0, fixed: 0, removed: 0, notes: 0, warnings: 0 };
   for (const r of results) {
     count[r.status]++;
     if (r.report) {
       count.fixed += r.report.fixedCount || 0;
       count.removed += r.report.removedRows?.length || 0;
+      count.notes += r.report.clearedNotes || 0;
       count.warnings += r.report.warnings?.length || 0;
     }
   }

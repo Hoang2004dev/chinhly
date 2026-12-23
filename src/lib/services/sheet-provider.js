@@ -1,4 +1,5 @@
 import { WorkbookClient } from '../workbook-client.js';
+import { runCatalogBatch } from '../catalog-batch.js';
 
 export const SHEET_PROVIDER_METHODS = Object.freeze([
   'open',
@@ -62,6 +63,12 @@ export class LocalWorkbookProvider {
   writeSerials(batches, restore = false) { return this.client.writeSerials(batches, restore); }
   readHighlights(tabs) { return this.client.readHighlights(tabs); }
   writeHighlights(batches) { return this.client.writeHighlights(batches); }
+  // Cùng giao diện với GoogleSheetClient.formatCatalogTabs; khung Excel tự tải lại sheet đang mở.
+  async formatCatalogTabs(tabs, { apply = false, options = {}, onProgress, isCancelled } = {}) {
+    const group = apply ? crypto.randomUUID() : '';
+    const call = tab => this.client.formatCatalog(tab.id, tab.name, options, apply, group);
+    return { results: await runCatalogBatch({ tabs, call, apply, paceMs: 0, onProgress, isCancelled }) };
+  }
   rows(id, options) { return this.client.rows(id, options); }
   cols(id, options) { return this.client.cols(id, options); }
   merge(id, range, mode = 'merge') { return this.client.merge(id, range, mode); }

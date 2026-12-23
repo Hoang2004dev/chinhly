@@ -28,6 +28,7 @@ export class WorkbookClient {
   writeSerials(batches,restore=false){return this.call('writeSerials',batches,restore);}
   readHighlights(tabs){return this.call('readHighlights',tabs);}
   writeHighlights(batches){return this.call('writeHighlights',batches);}
+  formatCatalog(id,name,options,apply=false,group=''){return this.call('formatCatalog',id,name,options,apply,group);}
   rows(id,options){return this.call('rows',id,options);}
   cols(id,options){return this.call('cols',id,options);}
   merge(id,range,mode='merge'){return this.call('merge',id,range,mode);}

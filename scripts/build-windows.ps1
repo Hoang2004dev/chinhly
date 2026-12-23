@@ -13,6 +13,7 @@ $log = Join-Path $logs "build_$stamp.txt"
 $target = 'x86_64-pc-windows-msvc'
 $oldTarget = $env:CARGO_TARGET_DIR
 $oldPath = $env:Path
+$oldEncoding = [Console]::OutputEncoding
 $env:CARGO_TARGET_DIR = Join-Path $root 'src-tauri\target'
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $stage = $null
@@ -20,10 +21,25 @@ $started = $false
 $code = 1
 function Run-Checked([string]$Exe, [string[]]$Arguments) {
     Write-Host "`n> $Exe $($Arguments -join ' ')" -ForegroundColor Cyan
-    & $Exe @Arguments
+    # Pipe through Write-Host: the transcript misses output that native programs
+    # write straight to the console, which would hide the actual build error.
+    # 'Continue' is local: PowerShell 5.1 otherwise treats any stderr line as fatal.
+    $ErrorActionPreference = 'Continue'
+    & $Exe @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
 }
+function Run-WithRetry([string]$Exe, [string[]]$Arguments, [int]$Attempts = 3) {
+    for ($n = 1; ; $n++) {
+        try { Run-Checked $Exe $Arguments; return }
+        catch {
+            if ($n -ge $Attempts) { throw }
+            Write-Host "Attempt $n/$Attempts failed: $($_.Exception.Message) Retrying in 10 seconds..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 10
+        }
+    }
+}
 try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
     Start-Transcript -Path $log | Out-Null
     $started = $true
     Write-Host 'DOI CHIEU EXCEL PDF R5.5 - TAURI WINDOWS x64'
@@ -47,12 +63,14 @@ try {
     $nsis = Join-Path $release 'bundle\nsis'
     # Only remove generated installers in our explicitly assigned target directory.
     if ((-not $PortableOnly) -and (Test-Path -LiteralPath $nsis)) { Remove-Item -LiteralPath $nsis -Recurse -Force }
-    $buildArgs = @('run','tauri','--','build','--target',$target)
-    if ($PortableOnly) { $buildArgs += '--no-bundle' }
-    else { $buildArgs += @('--bundles','nsis') }
-    if ($OnlineInstaller) { $buildArgs += @('--config','src-tauri/online-installer.json') }
-    $buildArgs += @('--','--locked')
-    Run-Checked npm.cmd $buildArgs
+    $config = @()
+    if ($OnlineInstaller) { $config = @('--config','src-tauri/online-installer.json') }
+    Run-Checked npm.cmd (@('run','tauri','--','build','--target',$target,'--no-bundle') + $config + @('--','--locked'))
+    # Bundling contacts Microsoft for WebView2 and rewrites fresh executables, so it can
+    # fail on a network drop or a file briefly held by antivirus. Retry without recompiling.
+    if (-not $PortableOnly) {
+        Run-WithRetry npm.cmd (@('run','tauri','--','bundle','--target',$target,'--bundles','nsis') + $config)
+    }
     $bin = Join-Path $release 'doi-chieu-excel-pdf.exe'
     if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw "Missing executable: $bin" }
     $setup = @()
@@ -98,5 +116,6 @@ try {
     if ($started) { Stop-Transcript | Out-Null }
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:Path = $oldPath
+    [Console]::OutputEncoding = $oldEncoding
 }
 exit $code

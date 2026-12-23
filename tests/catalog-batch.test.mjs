@@ -41,7 +41,8 @@ test('batch paces requests, waits on rate limit, skips wrong templates and conti
   assert.ok(events.includes('wait'));
   // 20s rate-limit wait in 500ms slices plus 3 pauses of 1000ms in 500ms slices.
   assert.equal(slept.reduce((a, b) => a + b, 0), RATE_LIMIT_WAITS[0] + 3000);
-  assert.deepEqual(batchCounts(results), { ok: 3, skipped: 1, error: 0, cancelled: 0, fixed: 3, removed: 0, warnings: 0 });
+  assert.equal(batchCounts([{ status: 'ok', report: report({ clearedNotes: 4 }) }]).notes, 4);
+  assert.deepEqual(batchCounts(results), { ok: 3, skipped: 1, error: 0, cancelled: 0, fixed: 3, removed: 0, notes: 0, warnings: 0 });
 });
 
 test('unknown write outcome or cancel stops the remaining tabs', async () => {

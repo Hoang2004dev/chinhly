@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGoogleSheetUrl, loadRecentSheets, rememberRecentSheet } from '../src/lib/gsheet-url.js';
+import { createTabOrderBackups } from '../src/lib/tab-order-backups.js';
+import {
+  MAX_RECENT, filterRecentSheets, formatOpenedAt, loadRecentSheets, parseGoogleSheetUrl, rememberRecentSheet, removeRecentSheet, saveRecentSheets, togglePinnedSheet
+} from '../src/lib/gsheet-url.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
 
 function memoryStorage() {
@@ -130,6 +133,36 @@ test('tab sorting refuses another workbook, modified plans and pending edits wit
   assert.equal(api.calls.update.length, 0);
 });
 
+test('the order before a sort is saved, can be restored and survives a new client', async () => {
+  const storage = memoryStorage();
+  const {client, api, remote} = sortFixture();
+  client.tabOrderBackups = createTabOrderBackups(() => storage);
+  const ids = () => remote.sheets.map(t => t.id);
+  const original = ids();
+  await client.open('catalog');
+  assert.equal(client.tabSortBackupAt(), null);
+  await assert.rejects(client.previewTabRestore(), /Chưa có thứ tự cũ/);
+  // Lỗi chắc chắn chưa ghi thì không để lại bản lưu sai.
+  const stale = await client.previewTabSort();
+  remote.sheets[1].name = 'DM';
+  await assert.rejects(client.applyTabSort(stale), /đã thay đổi/);
+  assert.equal(client.tabSortBackupAt(), null);
+
+  await client.applyTabSort(await client.previewTabSort());
+  const sorted = ids();
+  assert.notDeepEqual(sorted, original);
+  const reopened = new GoogleSheetClient(api, {pollMs: 0, tabOrderBackups: createTabOrderBackups(() => storage)});
+  await reopened.open('catalog');
+  const report = await reopened.previewTabRestore();
+  assert.equal(report.restoreAt, client.tabSortBackupAt());
+  await assert.rejects(reopened.applyTabSort({...report, restoreAt: 1}), /không còn khớp/);
+  await reopened.applyTabSort(report);
+  assert.deepEqual(ids(), original);
+  // Khôi phục cũng hoàn tác được.
+  await reopened.applyTabSort(await reopened.previewTabRestore());
+  assert.deepEqual(ids(), sorted);
+});
+
 test('a stale tab preview requires a fresh review without retrying or locking editing', async () => {
   const {client, remote, writes} = sortFixture();
   await client.open('catalog');
@@ -182,7 +215,7 @@ test('parseGoogleSheetUrl parses full URLs with gid, query params, raw IDs and r
   assert.throws(() => parseGoogleSheetUrl('   '));
 });
 
-test('rememberRecentSheet deduplicates by spreadsheetId, orders newest first and caps at 5', () => {
+test('rememberRecentSheet deduplicates by spreadsheetId, orders newest first and keeps every sheet', () => {
   const storage = memoryStorage();
   for (let i = 1; i <= 6; i++) {
     rememberRecentSheet(storage, {
@@ -196,10 +229,41 @@ test('rememberRecentSheet deduplicates by spreadsheetId, orders newest first and
     name: 'Sheet 3 Updated',
     url: 'https://docs.google.com/spreadsheets/d/1AbC_dEf-1234567893/edit',
   });
-  assert.equal(list.length, 5);
+  assert.equal(list.length, 6);
   assert.equal(list[0].spreadsheetId, '1AbC_dEf-1234567893');
   assert.equal(list[0].name, 'Sheet 3 Updated');
-  assert.equal(loadRecentSheets(storage).length, 5);
+  assert.equal(loadRecentSheets(storage).length, 6);
+});
+
+test('recent sheets can be pinned, removed, restored and searched without accents', () => {
+  const storage = memoryStorage();
+  const id = i => '1AbC_dEf-' + String(i).padStart(10, '0');
+  const entry = (i, name) => ({ spreadsheetId: id(i), name, url: 'https://docs.google.com/spreadsheets/d/' + id(i) + '/edit' });
+  rememberRecentSheet(storage, entry(1, 'Mục lục Đất đai 2008'));
+  rememberRecentSheet(storage, entry(2, 'Hộ tịch'));
+  assert.equal(togglePinnedSheet(storage, id(1)).find(x => x.spreadsheetId === id(1)).pinned, true);
+  // Mở lại bảng đã ghim không làm mất ghim.
+  assert.equal(rememberRecentSheet(storage, entry(1, 'Mục lục Đất đai 2008'))[0].pinned, true);
+  const before = loadRecentSheets(storage);
+  assert.deepEqual(filterRecentSheets(before, ' dat  MUC ').map(x => x.spreadsheetId), [id(1)]);
+  assert.equal(filterRecentSheets(before, '').length, 2);
+  assert.equal(filterRecentSheets(before, 'không có').length, 0);
+  assert.deepEqual(removeRecentSheet(storage, id(1)).map(x => x.spreadsheetId), [id(2)]);
+  saveRecentSheets(storage, before);
+  assert.deepEqual(loadRecentSheets(storage), before);
+  // Đầy danh sách: bảng cũ chưa ghim bị bỏ trước, bảng ghim luôn còn.
+  const many = Array.from({ length: MAX_RECENT + 5 }, (_, i) => entry(i + 10, 'S' + i));
+  const kept = saveRecentSheets(storage, [...many, { ...entry(1, 'Ghim'), pinned: true }]);
+  assert.equal(kept.length, MAX_RECENT);
+  assert.equal(kept.at(-1).name, 'Ghim');
+});
+
+test('opened time reads as today, yesterday or a full date', () => {
+  const now = new Date(2026, 0, 1, 9, 0).getTime();
+  assert.equal(formatOpenedAt(new Date(2026, 0, 1, 8, 5).getTime(), now), 'Hôm nay 08:05');
+  assert.equal(formatOpenedAt(new Date(2025, 11, 31, 23, 59).getTime(), now), 'Hôm qua 23:59');
+  assert.equal(formatOpenedAt(new Date(2025, 11, 30, 7, 0).getTime(), now), '30/12/2025 07:00');
+  assert.equal(formatOpenedAt(undefined, now), '');
 });
 
 test('optimistic edit pushes only edited cells, applies formatted response and marks synced', async () => {

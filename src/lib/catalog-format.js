@@ -6,7 +6,7 @@ export const CATALOG_STANDARD = Object.freeze([
   'Toàn bảng Times New Roman 15, căn giữa, tự ngắt dòng. Mặc định dùng chữ đen tuyền (#000000).',
   'Hàng 1–4 in đậm; gộp ô tiêu đề hàng 1–3; viền mảnh đen từ hàng 4.',
   `Độ rộng cột A–G: ${CATALOG_COLUMN_WIDTHS.join(' / ')} px; chiều cao hàng tự giãn theo nội dung.`,
-  'Cột từ B trở đi khóa dạng chữ để Google không tự đổi thành ngày tháng hoặc số.',
+  'Cột từ B trở đi khóa dạng chữ để không bị tự đổi thành ngày tháng hoặc số.',
 ]);
 
 const list = (items, max = 12) =>
@@ -20,6 +20,7 @@ export function catalogFormatChanges(r) {
     const more = r.fixedCount > cells.length && cells.length <= 12 ? '…' : '';
     lines.push(`Ghi lại ${r.fixedCount} ô thành chữ (chống lỗi ngày/số): ${list(cells)}${more}`);
   }
+  if (r.clearedNotes) lines.push(`Xóa nội dung ${r.clearedNotes} ô ở cột Ghi chú (G)`);
   if (r.removedRows?.length) lines.push(`Xóa ${r.removedRows.length} hàng trống giữa bảng: hàng ${list(r.removedRows)}`);
   if (r.trimmedRows || r.trimmedCols) lines.push(`Cắt ${r.trimmedRows || 0} hàng và ${r.trimmedCols || 0} cột trống ngoài bảng`);
   if (r.hiddenCols) lines.push(`Ẩn ${r.hiddenCols} cột từ H trở đi (dữ liệu vẫn được giữ)`);
@@ -33,6 +34,7 @@ export function catalogFormatChanges(r) {
 export function catalogFormatBrief(r) {
   const parts = [r.dataRows ? `${r.dataRows} dòng` : 'Chưa có dòng dữ liệu'];
   if (r.fixedCount) parts.push(`${r.fixedCount} ô sửa về chữ`);
+  if (r.clearedNotes) parts.push(`xóa ${r.clearedNotes} ghi chú`);
   if (r.removedRows?.length) parts.push(`xóa ${r.removedRows.length} hàng trống`);
   if (r.hiddenCols) parts.push(`ẩn ${r.hiddenCols} cột từ H`);
   if (r.shownCols) parts.push(`hiện lại ${r.shownCols} cột từ H`);

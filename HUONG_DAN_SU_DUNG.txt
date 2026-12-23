@@ -110,8 +110,8 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
 
-GOOGLE SHEET – CHUẨN HÓA VÀ IN 2 MẶT
-7. Nút “Chuẩn hóa”: định dạng lại tab mục lục theo mẫu 01-01 (Times New Roman 15,
+CHUẨN HÓA VÀ IN 2 MẶT (GOOGLE SHEET VÀ EXCEL)
+7. Nút “Chuẩn hóa” (Google Sheet và tệp Excel trên máy): định dạng lại tab mục lục theo mẫu 01-01 (Times New Roman 15,
    cột A–G 46/140/100/310/110/75/70 px, viền, gộp tiêu đề hàng 1–3, chống lỗi
    ngày/số tờ). Thực hiện theo 3 bước:
    - Chọn sheet: tích từng sheet (giữ Shift để chọn cả dãy), chọn dãy “Từ … đến …”
@@ -121,11 +121,18 @@ GOOGLE SHEET – CHUẨN HÓA VÀ IN 2 MẶT
    - Tùy chọn “Ẩn cột H trở đi”: tích để ẩn các cột sau cột G, dữ liệu vẫn được giữ.
      Muốn mở lại, tích “Hiện lại cột H trở đi”. Chỉ chọn được một trong hai;
      không tích ô nào thì app giữ nguyên cột đang ẩn hoặc đang hiện.
+   - Tùy chọn “Xóa hết nội dung cột Ghi chú”: xóa cột G từ hàng 5, giữ tiêu đề. Hàng
+     chỉ có ghi chú được coi là hàng trống. Sheet có ô G4 không phải “Ghi chú” thì
+     cột G được giữ nguyên. Mỗi lần mở hộp thoại phải tích lại.
    - Xem trước: app chỉ đọc và cho biết từng sheet sẽ đổi gì. Bỏ tích sheet không
      muốn sửa. Sheet sai mẫu không bị sửa; bấm “Mở sheet” để sửa rồi bấm lại
      “Chuẩn hóa” để tiếp tục.
    - Kết quả: xem sheet đã xong; sheet lỗi hoặc chưa chạy có thể kiểm tra lại.
-   Sau khi chuẩn hóa không hoàn tác được bằng Ctrl+Z; muốn quay lại hãy dùng
+   Với tệp Excel trên máy: một lần Ctrl+Z hoàn tác cả lượt chuẩn hóa; nhấn Ctrl+S
+   để lưu vào tệp. Nếu Excel đã đổi số tờ như “1-2” thành ngày tháng, app suy ra lại
+   số tờ và ghi ở phần Lưu ý để bạn đối chiếu. Tệp có biểu đồ, macro hoặc bảng nâng
+   cao vẫn được định dạng nhưng giữ nguyên hàng, cột thừa.
+   Với Google Sheet: không hoàn tác được bằng Ctrl+Z; muốn quay lại hãy dùng
    Tệp → Nhật ký phiên bản trên Google Sheet. App tự chờ khi Google giới hạn
    tốc độ; có nút Dừng.
 8. Nút “In 2 mặt” (Google Sheet và Excel cục bộ), thực hiện theo 3 bước:

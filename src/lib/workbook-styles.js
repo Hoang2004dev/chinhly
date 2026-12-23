@@ -22,13 +22,15 @@ const borderStyleMap = {
 function validateFormat(f) {
   for (const [k,v] of Object.entries(f)) {
     let valid;
-    if (['bold','italic','underline','wrap'].includes(k)) valid=typeof v==='boolean';
+    if (['bold','italic','underline','strike','wrap'].includes(k)) valid=typeof v==='boolean';
     else if (k==='fill' && v===null) valid=true;
     else if (['color','fill'].includes(k)) valid=/^#[\da-f]{6}$/i.test(v);
     else if (k==='size') valid=Number.isFinite(v) && v>=1 && v<=409;
     else if (k==='font') valid=typeof v==='string' && v.trim().length>0 && v.length<=100 && !/[\x00-\x1f]/.test(v);
     else if (k==='align') valid=['left','center','right','general','justify'].includes(v);
     else if (k==='valign') valid=['top','center','bottom'].includes(v);
+    else if (k==='numFmt') valid=v==='@';
+    else if (k==='borders') valid=!!v && Object.entries(v).every(([side,e])=>['left','right','top','bottom'].includes(side) && e?.style==='SOLID' && /^#[\da-f]{6}$/i.test(e.color));
     if (!valid) throw Error('Định dạng ô không hợp lệ: '+k);
   }
 }
@@ -85,14 +87,17 @@ export class Styles {
     if (this.cache.has(key)) return this.cache.get(key);
     if (!this.root || !this.xfs[base]) throw Error('Workbook thiếu bảng định dạng chuẩn.');
     const xf=clone(this.xfs[base]);
-    if (['font','size','bold','italic','underline','color'].some(k=>k in format)) {
+    if (['font','size','bold','italic','underline','strike','color'].some(k=>k in format)) {
       const f=clone(this.fonts[+val(xf,'fontId',0)]);
-      for (const [key,tag] of [['font','name'],['size','sz'],['bold','b'],['italic','i'],['underline','u'],['color','color']]) {
+      for (const [key,tag] of [['font','name'],['size','sz'],['bold','b'],['italic','i'],['underline','u'],['strike','strike'],['color','color']]) {
         if (!(key in format)) continue;
         const v=format[key], old=one(f,tag);
         if (old) remove(f,old);
         if (v!==false) insert(f,element(f,tag,typeof v==='boolean'?{}:key==='color'?{rgb:'FF'+v.slice(1)}:{val:String(v)}),['extLst']);
       }
+      // A theme scheme would make Excel ignore the explicit font name.
+      const scheme='font' in format && one(f,'scheme');
+      if (scheme) remove(f,scheme);
       xf.attrs.fontId=String(this.add('fonts',f,this.fonts)); xf.attrs.applyFont='1';
     }
     if ('fill' in format) {
@@ -104,6 +109,17 @@ export class Styles {
       }
       xf.attrs.fillId=String(fillId);xf.attrs.applyFill='1';
     }
+    if (format.borders) {
+      const b=element(this.root,'border');
+      for (const side of ['left','right','top','bottom']) {
+        const line=format.borders[side], edge=element(b,side,line?{style:'thin'}:{});
+        if (line) edge.children.push(element(edge,'color',{rgb:'FF'+line.color.slice(1)}));
+        b.children.push(edge);
+      }
+      b.children.push(element(b,'diagonal'));
+      xf.attrs.borderId=String(this.add('borders',b,this.borders));xf.attrs.applyBorder='1';
+    }
+    if (format.numFmt==='@') {xf.attrs.numFmtId='49';xf.attrs.applyNumberFormat='1';}
     if (['align','valign','wrap'].some(k=>k in format)) {
       const a=ensure(xf,'alignment',['protection','extLst']);
       for (const [key,attr] of [['align','horizontal'],['valign','vertical'],['wrap','wrapText']]) {

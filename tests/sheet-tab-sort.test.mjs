@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {planTabSort} from '../src/lib/sheet-tab-sort.js';
+import {planTabRestore, planTabSort} from '../src/lib/sheet-tab-sort.js';
 
 const tabs = names => names.map((name, i) => ({id: String(i), name, color: i ? '' : '#000000'}));
 const namesAfter = report => report.after.map(tab => tab.name);
@@ -24,7 +24,7 @@ test('box, dossier and optional sub compare numerically and equal keys remain st
   const input = tabs(['10-20', '2-10', '2-2_10', '2-2-2', '02-02.02', '2-2_2', '2-2-0', '2-2', '1-1', '2', '02']);
   const report = planTabSort(input);
   assert.deepEqual(namesAfter(report), [
-    '1-1', '2-2', '2-2-0', '2-2-2', '02-02.02', '2-2_2', '2-2_10', '2', '02', '2-10', '10-20'
+    '1-1', '2-2', '2', '02', '2-2-0', '2-2-2', '02-02.02', '2-2_2', '2-2_10', '2-10', '10-20'
   ]);
   assert.equal(report.hasNumberReset, false);
   assert.doesNotThrow(() => JSON.stringify(report));
@@ -49,17 +49,62 @@ test('annotations preserve original names and equal-key order while parts still 
   assert.equal(report.counts.other, 1);
 });
 
-test('bare dossiers join before the first strictly larger dossier even if a later box restarts numbering', () => {
+test('names after a bare or full code are ignored when sorting', () => {
+  const input = tabs(['12-90', '84 (Đàm Linh)', '11-85 Đàm Linh', '86(Đàm Linh)', '11-84 ()', '11-83', '87-Đàm Linh', '11 - 82 (A)', '11-84.1-Linh', '88 Linh 2', '84a', '84.1.2']);
+  const report = planTabSort(input);
+  assert.deepEqual(namesAfter(report), [
+    '11 - 82 (A)', '11-83', '11-84 ()', '84 (Đàm Linh)', '84a', '11-84.1-Linh', '11-85 Đàm Linh',
+    '86(Đàm Linh)', '87-Đàm Linh', '88 Linh 2', '12-90', '84.1.2'
+  ]);
+  assert.deepEqual(report.counts, {text: 0, full: 6, bare: 5, other: 1});
+  assert.equal(planTabSort(report.after).changed, 0);
+});
+
+test('attached letters and part numbers sort under their dossier, with or without a box', () => {
+  const report = planTabSort(tabs([
+    '11-85', '84.10', '84,1', '84b', '84.2 (Đàm Linh)', '84.1', '84', '84đ', '84A', '84d', '84.1a', '85a', '11-84b', '11-84', '11-84a', '83.5'
+  ]));
+  assert.deepEqual(namesAfter(report), [
+    '83.5', '11-84', '84', '11-84a', '84A', '11-84b', '84b', '84d', '84đ', '84.1', '84.1a', '84,1',
+    '84.2 (Đàm Linh)', '84.10', '11-85', '85a'
+  ]);
+  assert.equal(report.counts.other, 0);
+  assert.equal(planTabSort(report.after).changed, 0);
+});
+
+test('parts of one dossier interleave whether or not the box is written', () => {
+  const report = planTabSort(tabs(['37-158_1', '158', '153.4', '35-153_3', '153.1', '35-153_2', '37-159']));
+  assert.deepEqual(namesAfter(report), ['153.1', '35-153_2', '35-153_3', '153.4', '158', '37-158_1', '37-159']);
+});
+
+test('possible duplicates are reported, except equal numbers in boxes that restart numbering', () => {
+  const names = report => report.duplicates.map(ids => ids.map(id => report.before[Number(id)].name));
+  assert.deepEqual(names(planTabSort(tabs(['11-84', '84 (Đàm Linh)', '84.1', '84,1', '11-85', 'DM', 'DM 2']))), [['11-84', '84 (Đàm Linh)']]);
+  assert.deepEqual(names(planTabSort(tabs(['11-84', '12-84', '12-85']))), [['11-84', '12-84']]);
+  const restarted = ['1-1', '1-2', '2-1', '2-2'];
+  assert.deepEqual(names(planTabSort(tabs(restarted))), []);
+  assert.deepEqual(names(planTabSort(tabs([...restarted, '2-2 (A)', '1 (B)']))), [['1-1', '2-1', '1 (B)'], ['2-2', '2-2 (A)']]);
+});
+
+test('restoring follows the saved ids and keeps newer tabs beside their neighbour', () => {
+  const now = [['n0', 'Mới đầu'], ['a', '1-1 đổi tên'], ['n1', 'Mới'], ['n2', 'Mới 2'], ['b', '1-2'], ['c', 'DM']]
+    .map(([id, name]) => ({id, name, color: ''}));
+  const report = planTabRestore(now, ['c', 'deleted', 'b', 'a']);
+  assert.deepEqual(report.after.map(tab => tab.id), ['n0', 'c', 'b', 'a', 'n1', 'n2']);
+  assert.equal(planTabRestore(report.after, ['c', 'deleted', 'b', 'a']).changed, 0);
+});
+
+test('bare dossiers join before the first larger code even if a later box restarts numbering', () => {
   const report = planTabSort(tabs(['9', '2-1', '5', '1-9', '12', '3-10', '2', '1-9_1']));
-  assert.deepEqual(namesAfter(report), ['2', '5', '1-9', '1-9_1', '2-1', '9', '3-10', '12']);
+  assert.deepEqual(namesAfter(report), ['2', '5', '1-9', '9', '1-9_1', '2-1', '3-10', '12']);
   assert.equal(report.hasNumberReset, true);
   assert.equal(planTabSort(report.after).changed, 0);
 });
 
 test('classifies Unicode letters and unrecognized formats stably, without renaming tabs', () => {
   const report = planTabSort(tabs(['!ghi chú', ' Địa chính', '2-4a', ' 2-4 ', 'Ủy ban', '2-4.1.2', ' 3', 'Án 1', '2_4']));
-  assert.deepEqual(namesAfter(report), [' Địa chính', 'Ủy ban', 'Án 1', ' 3', ' 2-4 ', '!ghi chú', '2-4a', '2-4.1.2', '2_4']);
-  assert.deepEqual(report.counts, {text: 3, full: 1, bare: 1, other: 4});
+  assert.deepEqual(namesAfter(report), [' Địa chính', 'Ủy ban', 'Án 1', '2_4', ' 3', ' 2-4 ', '2-4a', '!ghi chú', '2-4.1.2']);
+  assert.deepEqual(report.counts, {text: 3, full: 2, bare: 2, other: 2});
 });
 
 test('numbers beyond the JS safe integer range keep distinct values', () => {
