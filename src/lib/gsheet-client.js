@@ -1,6 +1,7 @@
 import { addr } from './grid-model.js';
 import { runCatalogBatch } from './catalog-batch.js';
-import { planTabSort } from './sheet-tab-sort.js';
+import { planTabRestore, planTabSort } from './sheet-tab-sort.js';
+import { createTabOrderBackups } from './tab-order-backups.js';
 import {
   applyOptimisticGrid,
   canApplyOptimisticGrid,
@@ -78,6 +79,7 @@ export class GoogleSheetClient {
     this.onRemoteUpdate = options.onRemoteUpdate || (() => {});
     this.getEditingCell = options.getEditingCell || (() => null);
     this.isDocumentHidden = options.isDocumentHidden || (() => typeof document !== 'undefined' && document.hidden);
+    this.tabOrderBackups = options.tabOrderBackups || createTabOrderBackups();
     this.shouldDeferPoll = options.shouldDeferPoll || (() => false);
     this._pollFailures = 0;
     this._backoffUntil = 0;
@@ -1524,17 +1526,37 @@ export class GoogleSheetClient {
     }));
   }
 
+  // Time of the last sort whose previous order can be restored, or null.
+  tabSortBackupAt() {
+    return (this.meta && this.tabOrderBackups.load(this.meta.spreadsheetId)?.at) || null;
+  }
+
+  previewTabRestore() {
+    return this.withCatalogBatch(({tabs}) => {
+      const spreadsheetId = this.meta.spreadsheetId;
+      const backup = this.tabOrderBackups.load(spreadsheetId);
+      if (!backup) throw Error('Chưa có thứ tự cũ để khôi phục cho bảng này trên máy.');
+      return {spreadsheetId, restoreAt: backup.at, ...planTabRestore(tabs, backup.ids)};
+    });
+  }
+
   async applyTabSort(report) {
     this._assertCatalogReady();
     if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
     const id = this.meta.spreadsheetId;
     if (report?.spreadsheetId !== id || !Array.isArray(report.before))
       throw Error('Bản xem trước không thuộc bảng đang mở.');
-    const {before, after, changed} = planTabSort(report.before);
+    const backup = this.tabOrderBackups.load(id);
+    if (report.restoreAt && backup?.at !== report.restoreAt)
+      throw Error('Thứ tự đã lưu không còn khớp. Hãy đọc lại danh sách.');
+    const {before, after, changed} = report.restoreAt
+      ? planTabRestore(report.before, backup.ids) : planTabSort(report.before);
     if (!sameTabOrder(report.after, after) || !before.some(t => t.id === this.activeSheetId))
       throw Error('Danh sách tab không còn khớp. Hãy đọc lại danh sách.');
     if (!changed) return 0;
 
+    // Saved before sending, so a lost response still leaves a way back.
+    this.tabOrderBackups.save(id, {at: Math.max(Date.now(), (backup?.at || 0) + 1), ids: before.map(t => t.id)});
     await this._updateCatalogTabs(async () => {
       // Rust checks the preview against Google immediately before the batch,
       // then reads back the complete order, including hidden tabs.
@@ -1542,6 +1564,9 @@ export class GoogleSheetClient {
       if (fresh?.spreadsheetId !== id || !sameTabOrder(fresh.sheets, after))
         throw Error('OUTCOME_UNKNOWN: Chưa xác minh được thứ tự tab. Hãy tải lại Google Sheet (F5).');
       return fresh;
+    }).catch(err => {
+      if (!this.metadataUncertain) this.tabOrderBackups.save(id, backup);
+      throw err;
     });
     return changed;
   }

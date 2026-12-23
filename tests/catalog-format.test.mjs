@@ -32,6 +32,10 @@ test('catalog format describes the shared template once and lists changes per sh
   assert.doesNotMatch(text, /Hiện lại/);
   assert.match(catalogFormatChanges({ ...report, shownCols: 2 }).join('\n'), /Hiện lại 2 cột đang ẩn từ H trở đi/);
   assert.equal(catalogFormatBrief({ dataRows: 5, shownCols: 1 }), '5 dòng · hiện lại 1 cột từ H');
+  assert.doesNotMatch(text, /Ghi chú/);
+  assert.match(catalogFormatChanges({ ...report, clearedNotes: 4 }).join('\n'), /Xóa nội dung 4 ô ở cột Ghi chú/);
+  assert.equal(catalogFormatBrief({ dataRows: 5, clearedNotes: 4 }), '5 dòng · xóa 4 ghi chú');
+  assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{clearNotes\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{hideExtraCols\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{showExtraCols\}/);
   assert.match(read('src-tauri/src/google_sheets.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);

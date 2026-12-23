@@ -30,6 +30,8 @@ const EXPECTED_HEADERS: [&str; 7] = [
     "Tờ số/ Trang số",
     "Ghi chú",
 ];
+/// Cột G "Ghi chú" (0-based).
+const NOTE_COL: usize = 6;
 const MAX_FIXED_SAMPLE: usize = 30;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -45,6 +47,8 @@ pub struct CatalogFormatOptions {
     pub hide_extra_cols: bool,
     /// Hiện lại các cột đang ẩn từ `H` trở đi. Bỏ qua nếu `hide_extra_cols` cũng bật.
     pub show_extra_cols: bool,
+    /// Xóa toàn bộ nội dung cột G "Ghi chú" từ hàng 5; tiêu đề cột được giữ.
+    pub clear_notes: bool,
 }
 
 impl Default for CatalogFormatOptions {
@@ -55,6 +59,7 @@ impl Default for CatalogFormatOptions {
             trim_grid: true,
             hide_extra_cols: false,
             show_extra_cols: false,
+            clear_notes: false,
         }
     }
 }
@@ -79,10 +84,12 @@ pub struct CatalogFormatReport {
     pub hidden_cols: u32,
     /// Số cột đang ẩn từ `H` trở đi được hiện lại.
     pub shown_cols: u32,
+    /// Số ô có nội dung ở cột "Ghi chú" bị xóa.
+    pub cleared_notes: u32,
     pub merged_title_rows: Vec<u32>,
     pub unmerged: u32,
     pub warnings: Vec<String>,
-    /// Số yêu cầu `updateCells` ghi lại chuỗi (đứng đầu `requests`).
+    /// Số yêu cầu `updateCells` xóa ghi chú và ghi lại chuỗi (đứng đầu `requests`).
     #[serde(skip)]
     pub value_requests: u32,
     pub applied: bool,
@@ -456,7 +463,19 @@ pub fn plan_catalog_format(
         }
     }
 
-    let content = |r: usize| (1..col_count).any(|c| at(r, c).filled());
+    // Chỉ xóa khi G4 đúng là "Ghi chú", tránh xóa nhầm cột khác ở sheet lệch mẫu.
+    let clear_notes = options.clear_notes
+        && header_key(&at(3, NOTE_COL).text) == header_key(EXPECTED_HEADERS[NOTE_COL]);
+    if options.clear_notes && !clear_notes {
+        report
+            .warnings
+            .push("Ô G4 không phải \"Ghi chú\"; không xóa nội dung cột G.".into());
+    }
+
+    // Ghi chú sắp bị xóa thì không còn tính là nội dung của hàng.
+    let content = |r: usize| {
+        (1..col_count).any(|c| !(clear_notes && c == NOTE_COL) && at(r, c).filled())
+    };
     let outside = |r: usize| {
         grid.get(r)
             .map(|row| row.iter().skip(col_count).any(SrcCell::filled))
@@ -498,6 +517,19 @@ pub fn plan_catalog_format(
     // Đặt đầu batchUpdate (tọa độ gốc, trước khi xóa hàng và khóa TEXT) để cả sheet
     // được chuẩn hóa trong MỘT lần ghi nguyên tử: ít tốn quota, không dở dang.
     let mut requests = Vec::new();
+    if clear_notes {
+        // Tới hết vùng có dữ liệu, kể cả ghi chú nằm dưới hàng cuối của bảng.
+        report.cleared_notes = (HEADER_ROWS..grid.len())
+            .filter(|&r| !at(r, NOTE_COL).text.is_empty() || at(r, NOTE_COL).formula)
+            .count() as u32;
+        if report.cleared_notes > 0 {
+            // `updateCells` không kèm `rows` sẽ xóa giá trị của cả vùng.
+            requests.push(json!({"updateCells": {
+                "range": grid_range(sheet_id, HEADER_ROWS, grid.len(), NOTE_COL, NOTE_COL + 1),
+                "fields": "userEnteredValue"
+            }}));
+        }
+    }
     for r in HEADER_ROWS..last {
         if removed.binary_search(&r).is_ok() {
             continue;
@@ -514,7 +546,12 @@ pub fn plan_catalog_format(
             }
         };
         for c in 1..col_count {
-            match recover_text(c, at(r, c)) {
+            let fixed = if clear_notes && c == NOTE_COL {
+                None
+            } else {
+                recover_text(c, at(r, c))
+            };
+            match fixed {
                 Some(text) => {
                     let address = a1_cell(r as u32 + 1, c as u32 + 1);
                     if report.fixed_cells.len() < MAX_FIXED_SAMPLE {
@@ -944,6 +981,60 @@ mod tests {
         assert_eq!(run(&sh, true, false, false), (0, 0, vec![]));
         let options: CatalogFormatOptions = serde_json::from_value(json!({"showExtraCols": true})).unwrap();
         assert!(options.show_extra_cols && !options.hide_extra_cols);
+    }
+
+    #[test]
+    fn clears_note_column_only_when_asked() {
+        let row = |stt: f64, name: &str, note: Value| {
+            vec![n(stt, "1"), s(name), s(""), s(""), s(""), s(""), note, s("H")]
+        };
+        let mut rows = base_rows();
+        rows[3].push(s("Hồ sơ kèm theo"));
+        rows.push(row(1.0, "1/QĐ", s(" bản sao ")));
+        rows.push(row(2.0, "2/QĐ", n(5.0, "5")));
+        rows.push(row(3.0, "3/QĐ", s("")));
+        // Hàng chỉ có ghi chú, và một ghi chú nằm dưới bảng.
+        let only_note = || vec![n(4.0, "4"), s(""), s(""), s(""), s(""), s(""), s("mất trang")];
+        rows.push(only_note());
+        rows.push(row(5.0, "5/QĐ", json!({"userEnteredValue": {"formulaValue": "=A1"}})));
+        rows.push(only_note());
+        let grid = json!({"rowCount": 50, "columnCount": 8});
+        let sh = sheet(rows.clone(), grid.clone(), json!([]));
+        let clears = |plan: &CatalogFormatPlan| -> Vec<Value> {
+            plan.requests
+                .iter()
+                .filter_map(|q| q.get("updateCells"))
+                .filter(|u| u.get("rows").is_none())
+                .cloned()
+                .collect()
+        };
+
+        let plan = plan_catalog_format(&sh, CatalogFormatOptions::default()).unwrap();
+        assert_eq!((plan.report.cleared_notes, plan.report.last_row), (0, 10));
+        assert!(clears(&plan).is_empty());
+        assert_eq!(plan.report.fixed_cells, vec!["G5", "G6"]);
+
+        // Tên tùy chọn gửi từ giao diện.
+        let options: CatalogFormatOptions = serde_json::from_value(json!({"clearNotes": true})).unwrap();
+        let plan = plan_catalog_format(&sh, options).unwrap();
+        assert_eq!(plan.report.cleared_notes, 5);
+        assert_eq!(plan.report.removed_rows, vec![8]);
+        assert_eq!(plan.report.last_row, 8);
+        assert!(plan.report.fixed_cells.is_empty());
+        // Đứng đầu lô ghi (tọa độ gốc), không đụng tới tiêu đề hàng 4 và cột H.
+        assert_eq!(
+            plan.requests[0]["updateCells"],
+            json!({"range": {"sheetId": 7, "startRowIndex": 4, "endRowIndex": 10, "startColumnIndex": 6, "endColumnIndex": 7},
+                "fields": "userEnteredValue"})
+        );
+        assert_eq!(clears(&plan).len(), 1);
+
+        // Cột G không phải "Ghi chú": giữ nguyên và báo lưu ý.
+        rows[3][6] = s("Số tờ");
+        let plan = plan_catalog_format(&sheet(rows, grid, json!([])), options).unwrap();
+        assert_eq!((plan.report.cleared_notes, plan.report.last_row), (0, 10));
+        assert!(clears(&plan).is_empty());
+        assert!(plan.report.warnings.iter().any(|w| w.contains("không xóa nội dung cột G")));
     }
 
     #[test]

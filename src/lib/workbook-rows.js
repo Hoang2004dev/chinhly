@@ -460,7 +460,7 @@ function internalLinks(root,owner,target,op){
   return changed;
 }
 async function prepareAxis(model,id,options,axis){
-  const colAxis=axis==='col', target=await model.editable(id);
+  const colAxis=axis==='col', target=await model.editable(id,options?.includeHidden===true);
   const {action,start,count=1}=options||{};
   const tpl=colAxis?(options?.templateCol??start):(options?.templateRow??start);
   const last=colAxis?target.base.maxCol:target.base.maxRow;

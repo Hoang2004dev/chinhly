@@ -7,7 +7,9 @@
   } from './catalog-format.js';
   import { tabsInRange, estimateSeconds, formatDuration, batchCounts, cleanError } from './catalog-batch.js';
 
+  /** Mã Google Sheet hoặc mã tệp Excel cục bộ đang mở. */
   export let spreadsheetId = '';
+  export let liveSync = true;
   /** { gsheetPrintTabs } */
   export let api = {};
   export let currentSheetId = '';
@@ -29,7 +31,7 @@
   // Bước 1
   let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
   let fromId = '', toId = '';
-  let removeEmptyRows = true, trimGrid = true, whiteBackground = false, hideExtraCols = false, showExtraCols = false;
+  let removeEmptyRows = true, trimGrid = true, whiteBackground = false, hideExtraCols = false, showExtraCols = false, clearNotes = false;
 
   // Bước 2–3
   let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
@@ -43,7 +45,7 @@
   $: target = eligible.filter(t => chosen.has(t.id));
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
   $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
-  $: options = { removeEmptyRows, trimGrid, whiteBackground, hideExtraCols, showExtraCols };
+  $: options = { removeEmptyRows, trimGrid, whiteBackground, hideExtraCols, showExtraCols, clearNotes };
 
   $: results = step === 'done' ? applied : checks;
   $: counts = groupCounts(batch, results);
@@ -68,6 +70,7 @@
   function reset() {
     if (loadedId !== spreadsheetId) tabs = [];
     step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = '';
+    clearNotes = false; // Xóa dữ liệu: phải chủ động tích lại mỗi lần mở.
     clearResults();
   }
 
@@ -152,7 +155,7 @@
     busy = apply ? 'apply' : 'check';
     cancelled = false; message = ''; waitNote = ''; current = '';
     progress = { done: 0, total: list.length };
-    eta = formatDuration(estimateSeconds(list.length, apply));
+    eta = formatDuration(estimateSeconds(list.length, apply, !liveSync));
     const startedAt = Date.now();
     const store = result => {
       if (apply) { applied.set(result.tab.id, result); applied = applied; }
@@ -181,13 +184,15 @@
       for (const r of out.results || []) store(r);
       if (apply) {
         if ((out.results || []).some(r => r.status === 'ok') && !out.info)
-          message = 'Đã ghi lên Google nhưng chưa tải lại được dữ liệu. Hãy tải lại Google Sheet trước khi sửa tiếp.';
+          message = liveSync
+            ? 'Đã ghi lên Google nhưng chưa tải lại được dữ liệu. Hãy tải lại Google Sheet trước khi sửa tiếp.'
+            : 'Đã chuẩn hóa nhưng chưa hiển thị lại được sheet đang mở. Hãy chuyển sang sheet khác rồi quay lại.';
         batch = list;
         await goTo('done');
       }
     } catch (e) {
       message = cleanError(e).message;
-      // Lỗi sau khi đã ghi một phần: vẫn phải cho biết sheet nào đã đổi trên Google.
+      // Lỗi sau khi đã ghi một phần: vẫn phải cho biết sheet nào đã đổi.
       if (apply && applied.size) {
         batch = list;
         await goTo('done');
@@ -279,6 +284,7 @@
         <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
         <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
         <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
+        <label><input type="checkbox" bind:checked={clearNotes} /><span>Xóa hết nội dung cột Ghi chú<small>Cột G từ hàng 5, giữ tiêu đề. Hàng chỉ có ghi chú sẽ thành hàng trống.</small></span></label>
       </fieldset>
       <details>
         <summary>Mẫu 01-01 gồm những định dạng nào?</summary>
@@ -294,13 +300,13 @@
       {:else if step === 'review'}
         <p class="lead" role="status">
           {#if okTabs.length}
-            Sẽ chuẩn hóa <b>{okTabs.length}/{batch.length}</b> sheet{#if totals.fixed}, sửa <b>{totals.fixed}</b> ô về chữ{/if}{#if totals.removed}, xóa <b>{totals.removed}</b> hàng trống{/if}. Bỏ tích sheet không muốn sửa.
+            Sẽ chuẩn hóa <b>{okTabs.length}/{batch.length}</b> sheet{#if totals.fixed}, sửa <b>{totals.fixed}</b> ô về chữ{/if}{#if totals.notes}, xóa <b>{totals.notes}</b> ghi chú{/if}{#if totals.removed}, xóa <b>{totals.removed}</b> hàng trống{/if}. Bỏ tích sheet không muốn sửa.
           {:else}
             Chưa có sheet nào sẵn sàng để chuẩn hóa.
           {/if}
         </p>
       {:else}
-        <p class="lead" role="status">Đã chuẩn hóa <b>{doneCounts.ok}/{batch.length}</b> sheet{#if doneCounts.fixed}, sửa <b>{doneCounts.fixed}</b> ô về chữ{/if}{#if doneCounts.removed}, xóa <b>{doneCounts.removed}</b> hàng trống{/if}.</p>
+        <p class="lead" role="status">Đã chuẩn hóa <b>{doneCounts.ok}/{batch.length}</b> sheet{#if doneCounts.fixed}, sửa <b>{doneCounts.fixed}</b> ô về chữ{/if}{#if doneCounts.notes}, xóa <b>{doneCounts.notes}</b> ghi chú{/if}{#if doneCounts.removed}, xóa <b>{doneCounts.removed}</b> hàng trống{/if}.{#if !liveSync && doneCounts.ok} Nhấn Ctrl+S / ⌘S để lưu vào tệp Excel.{/if}</p>
       {/if}
 
       {#if message}<div class="note error" role="alert">{message}</div>{/if}
@@ -347,7 +353,8 @@
 
       {#if step === 'review' && !busy}
         {#if counts.skipped}<div class="note">Sheet sai mẫu sẽ không bị sửa. Hàng 4 phải là tiêu đề cột và ô A4 phải là “STT”. Bấm “Mở sheet” để sửa, rồi bấm “Chuẩn hóa” trên thanh công cụ để quay lại đây.</div>{/if}
-        {#if okTabs.length}<div class="note warn">Thay đổi được ghi thẳng lên Google Sheet và <b>không hoàn tác được bằng Ctrl+Z</b>, kể cả các thao tác trước đó. Muốn quay lại, dùng Tệp → Nhật ký phiên bản trên Google Sheet.</div>{/if}
+        {#if okTabs.length && !liveSync}<div class="note">Tệp trên máy chưa đổi cho đến khi bạn nhấn Ctrl+S / ⌘S. Trước khi lưu, một lần Ctrl+Z / ⌘Z sẽ hoàn tác cả lượt chuẩn hóa.</div>
+        {:else if okTabs.length}<div class="note warn">Thay đổi được ghi thẳng lên Google Sheet và <b>không hoàn tác được bằng Ctrl+Z</b>, kể cả các thao tác trước đó. Muốn quay lại, dùng Tệp → Nhật ký phiên bản trên Google Sheet.</div>{/if}
       {/if}
     {/if}
   </div>
@@ -357,7 +364,7 @@
       <span class="grow">Dừng sẽ có hiệu lực sau sheet đang chạy.</span>
       <button type="button" class="stop" on:click={() => (cancelled = true)} disabled={cancelled}>{cancelled ? 'Đang dừng…' : 'Dừng'}</button>
     {:else if step === 'select'}
-      <span class="grow" role="status">{target.length ? `Đã chọn ${target.length} sheet · kiểm tra khoảng ${formatDuration(estimateSeconds(target.length, false))}` : 'Chưa chọn sheet nào'}</span>
+      <span class="grow" role="status">{target.length ? `Đã chọn ${target.length} sheet · kiểm tra khoảng ${formatDuration(estimateSeconds(target.length, false, !liveSync))}` : 'Chưa chọn sheet nào'}</span>
       <button type="button" on:click={close}>Hủy</button>
       <button type="button" class="main" on:click={startCheck} disabled={!target.length || loading}>Kiểm tra {target.length || ''} sheet</button>
     {:else if step === 'review'}

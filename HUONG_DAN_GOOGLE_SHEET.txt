@@ -33,6 +33,10 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 - Trong ứng dụng, bấm "Mở Google Sheet…", dán đường link rồi bấm "Mở Sheet".
   Nếu không mở được, kiểm tra cấu hình JSON, API đã bật và quyền chia sẻ của
   service account đối với bảng tính đó.
+- Danh sách "Mở gần đây" giữ tất cả bảng đã mở (tối đa 300), mới nhất ở trên.
+  Bấm tên để mở lại, gõ vào ô tìm kiếm để lọc (không cần gõ dấu). Mỗi dòng có nút
+  ghim lên đầu, sao chép link và xóa khỏi danh sách. Xóa khỏi danh sách không
+  xóa bảng trên Google; bấm "Hoàn tác" ở cuối hộp thoại nếu xóa nhầm.
 
 4. LÀM VIỆC CÙNG ĐỒNG NGHIỆP
 
@@ -70,8 +74,16 @@ SẮP XẾP TẤT CẢ TAB
 - Tab chỉ có số được xem là thiếu số hộp. Ứng dụng chèn tab này trước hồ sơ
   đầu tiên có số lớn hơn, kể cả khi số hồ sơ bắt đầu lại ở hộp sau.
   Ví dụ HSKT → DM → 1-1 → 1-1_1 → 1-2 → 3 → 2-4.
+  Tên đứng sau số cũng được bỏ qua: 84 (Đàm Linh) được xếp như tab 84.
+  Tab có chữ hoặc số phụ viết liền như 84a, 84.1, 84,1 được xếp ngay sau tập 84.
+  Ví dụ 11-83 → 11-84 (Nguyễn Văn A) → 84 (Đàm Linh) → 84a → 84.1 → 84,1 → 11-85.
 - Tab có tên không nhận diện được xếp cuối theo thứ tự cũ. Tab ẩn giữ nguyên
   vị trí. Ứng dụng chỉ đổi vị trí tab và giữ nguyên tên, màu cùng nội dung.
+- Dùng các nút lọc để chỉ xem tab đổi vị trí, thiếu số hộp, không nhận diện hoặc
+  có thể trùng tập (ví dụ có cả 11-84 và 84). Ứng dụng chỉ báo, không xóa hay gộp.
+- Bấm Khôi phục thứ tự cũ để xem trước rồi đưa tab về thứ tự trước lần xếp gần
+  nhất. Thứ tự này lưu trên máy đã sắp xếp, còn dùng được sau khi đóng ứng dụng.
+  Tab tạo thêm sau đó vẫn đứng cạnh tab liền trước. Ctrl+Z không hoàn tác việc này.
 - Nếu danh sách tab thay đổi sau khi xem trước, bấm Đọc lại danh sách để
   kiểm tra lại. Nếu chưa xác minh được kết quả, đóng hộp thoại và nhấn F5.
 

@@ -12,10 +12,16 @@ test('combines box-volume and bare names to identify missing volumes', () => {
 });
 
 test('handles annotations, subnumbers and duplicates using the sorting parser', () => {
-  const result = findMissingVolumes(tabs('1-1', '2-3.1', '2-3,2 (ghi chú)', '3-5 tên', '5', 'Bìa', '6abc'));
+  const result = findMissingVolumes(tabs('1-1', '2-3.1', '2-3,2 (ghi chú)', '3-5 tên', '5', 'Bìa', '6a', '7/8'));
   assert.equal(formatMissingVolumes(result), '2, 4');
-  assert.equal(result.present, 3);
-  assert.deepEqual(result.unrecognized, ['6abc']);
+  assert.equal(result.present, 4);
+  assert.deepEqual(result.unrecognized, ['7/8']);
+});
+
+test('a volume without a box still counts when a name follows it', () => {
+  const result = findMissingVolumes(tabs('1-1', '2 (Đàm Linh)', '1-4 (A)'));
+  assert.equal(formatMissingVolumes(result), '3');
+  assert.deepEqual(result.unrecognized, []);
 });
 
 test('reports from one and compresses large gaps without expanding them', () => {
@@ -25,7 +31,7 @@ test('reports from one and compresses large gaps without expanding them', () => 
 });
 
 test('does not claim a complete sequence when no volume is recognizable', () => {
-  const result = findMissingVolumes(tabs('Bìa', '0', '1-0', '12a'));
+  const result = findMissingVolumes(tabs('Bìa', '0', '1-0', '12/3'));
   assert.equal(result.max, null);
-  assert.deepEqual(result.unrecognized, ['0', '1-0', '12a']);
+  assert.deepEqual(result.unrecognized, ['0', '1-0', '12/3']);
 });
