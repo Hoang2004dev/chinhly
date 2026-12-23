@@ -142,6 +142,23 @@ test('workbooks that forbid deleting rows are still formatted, with the reason s
   assert.equal(view.cells.D7.style.font, 'Times New Roman');
 });
 
+test('existing text colors, including rich text, can be kept', async () => {
+  const rich = '<c r="C5" t="inlineStr"><is><r><rPr><color rgb="FFFF0000"/></rPr><t>1/2/</t></r><r><t>2008</t></r></is></c>';
+  const data = catalog(row(5, str('B5', 'x'), rich, str('D5', ' y ')));
+  const model = await open(data), [id, name] = first(model);
+  await model.edit(id, [{ r: 5, c: 2, format: { color: '#FF0000' } }]);
+  const report = await model.formatCatalog(id, name, { blackText: false }, true);
+  const { cells } = await model.sheet(id);
+  assert.deepEqual([cells.B5.style.color, cells.B5.style.font], ['#FF0000', 'Times New Roman']);
+  assert.deepEqual([cells.C5.text, cells.D5.text], ['1/2/2008', 'y']);
+  assert.ok(report.warnings.some(w => /nhiều màu chữ.*C5/.test(w)));
+  const zip = await JSZip.loadAsync(await model.exportBytes());
+  assert.match(await zip.file('xl/worksheets/sheet1.xml').async('string'), /FFFF0000/);
+  await model.formatCatalog(id, name, {}, true);
+  const black = (await model.sheet(id)).cells;
+  assert.deepEqual([black.B5.style.color, black.C5.text], ['#000000', '01/02/2008']);
+});
+
 test('protected sheets are refused without leaving partial changes', async () => {
   const model = await open(DATA, { extra: '<sheetProtection sheet="1"/>' }), [id, name] = first(model);
   await assert.rejects(model.formatCatalog(id, name, {}, true), /được bảo vệ/);

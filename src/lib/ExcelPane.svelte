@@ -70,6 +70,7 @@
   $: editReason=info.liveSync&&syncState.metadataUncertain?'Hãy tải lại Google Sheet trước khi chỉnh sửa.':
     info.readOnly?'Workbook đang ở chế độ chỉ đọc.':model?.protected?'Sheet đang được bảo vệ.':'';
   $: editDisabled=!model||frozen||!!editReason;
+  $: canFormatCatalog=!editDisabled;
   $: canEditNote=!!model&&!frozen&&!editReason&&!!info.liveSync;
   $: noteReadOnlyReason=!info.liveSync?'Hiện chỉ hỗ trợ thêm/trả lời/Resolve cmt trực tiếp trên Google Sheet (Excel cục bộ chỉ xem cmt có sẵn).':editReason;
   // Value and formatting patches preserve notes. Only a new sheet snapshot
@@ -127,7 +128,14 @@
   $: doneSheetCount=countDoneSheets(info.sheets);
   $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
   $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==cellEditValue(selected,info.liveSync);
-  $: onstate({dirty:hasChanges,sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',status,canUndo,canRedo,editing:!!editMode,sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,sheets:info.sheets,sheetId,frozen,canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),liveSync:!!info.liveSync,syncState});
+  $: onstate({
+    dirty:hasChanges,sheet:model?.name||'',cell:model?addr(cell.r,cell.c):'',
+    status,canUndo,canRedo,editing:!!editMode,
+    sheetIndex:info.sheets.findIndex(s=>s.id===sheetId),sheetCount:info.sheets.length,
+    sheets:info.sheets,sheetId,frozen,canFormatCatalog,editReason,
+    canReorderSheets:!info.readOnly&&!info.structLocked&&!(info.liveSync&&syncState.metadataUncertain),
+    liveSync:!!info.liveSync,syncState
+  });
   $: onoverlay({model, sheetId, workbook:book, editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected&&!(info.liveSync&&syncState.metadataUncertain)});
   $: editBox=editMode==='cell' ? editRect(cell,mergeTable,xs,ys) : '';
   $: activeIndex=info.sheets.findIndex(s=>s.id===sheetId);
@@ -1217,7 +1225,7 @@
   }
   export async function openCatalogTool(kind,fileKey){
     if(!book||working||frozen)return;
-    if(!['serials','highlights','sortTabs','missingVolumes'].includes(kind))
+    if(!['serials','highlights','sortTabs','missingVolumes','duplexPrint','catalogFormat'].includes(kind))
       throw Error('Không nhận diện được công cụ hồ sơ. Hãy tải lại ứng dụng.');
     const source=book;
     const key=info.liveSync?info.spreadsheetId:fileKey;
@@ -1432,8 +1440,8 @@
       oncomment={()=>fire(openNoteEditor(cell.r,cell.c))}
       oncommentlist={()=>fire(openNoteList())}
       {oncheckcatalog}
-      canFormatCatalog={!editDisabled}
-      formatCatalogTitle="Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa"
+      {canFormatCatalog}
+      formatCatalogTitle={editReason||'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa'}
       onformatcatalog={openCatalogFormat}
       canDuplexPrint={!!model&&!frozen}
       onduplexprint={openDuplexPrint}

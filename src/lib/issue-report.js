@@ -44,9 +44,13 @@ export function buildIssueReport(scan, now = new Date()) {
       });
     }
   }
+  let scopeLabel = 'Tất cả tab hiển thị có tên bắt đầu bằng số';
+  if (scan.scope === 'current') scopeLabel = 'Tab hiện tại ' + scan.rows[0].name;
+  if (scan.scope === 'tabs') scopeLabel = scan.rows.length + ' tab đã chọn';
+  if (scan.scope === 'range') scopeLabel = `Từ tab ${scan.fromName} đến tab ${scan.toName}`;
   const summary = [
     `Quét lúc ${time.hour}:${time.minute}:${time.second} ngày ${time.day}/${time.month}/${time.year} (giờ Việt Nam)`,
-    scan.scope === 'current' ? 'Tab hiện tại ' + scan.rows[0].name : scan.scope === 'tabs' ? scan.rows.length + ' tab đã chọn' : 'Tất cả tab hiển thị có tên bắt đầu bằng số',
+    scopeLabel,
     'Cột ' + scan.columns.join(', '),
     `Đã kiểm tra ${checked} tab` + (empty ? ` (${empty} tab không có hồ sơ)` : ''),
     `${rows.length - unavailable} lỗi`,

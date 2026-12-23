@@ -33,7 +33,7 @@
 .tool-dialog .name small {margin-left:5px}
 .tool-dialog small {font-size:11.5px;font-weight:400;color:#5b6b7b}
 .tool-dialog .none {grid-column:1/-1;padding:28px;text-align:center;color:#5b6b7b}
-.tool-dialog .opts {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0;padding:0;border:0}
+.tool-dialog .opts {display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:0;padding:0;border:0}
 .tool-dialog .opts legend {padding:0 0 5px;font-weight:600}
 .tool-dialog .opts label {display:flex;align-items:flex-start;gap:7px;cursor:pointer}
 .tool-dialog .opts input {margin:2px 0 0;accent-color:#188038}

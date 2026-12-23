@@ -37,6 +37,8 @@ const MAX_FIXED_SAMPLE: usize = 30;
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CatalogFormatOptions {
+    /// Đổi màu chữ của tiêu đề và dữ liệu về đen theo mẫu 01-01.
+    pub black_text: bool,
     /// Đặt nền trắng cho toàn bảng (xóa cả ô tô đỏ).
     pub white_background: bool,
     /// Xóa các hàng dữ liệu không có nội dung nằm giữa bảng.
@@ -54,6 +56,7 @@ pub struct CatalogFormatOptions {
 impl Default for CatalogFormatOptions {
     fn default() -> Self {
         Self {
+            black_text: true,
             white_background: false,
             remove_empty_rows: true,
             trim_grid: true,
@@ -106,6 +109,7 @@ pub struct CatalogFormatPlan {
 struct SrcCell {
     text: String,
     string: Option<String>,
+    text_runs: Vec<Value>,
     non_text: bool,
     number: Option<f64>,
     formula: bool,
@@ -152,6 +156,11 @@ fn parse_cell(v: &Value) -> SrcCell {
     SrcCell {
         text,
         string,
+        text_runs: v
+            .get("textFormatRuns")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
         non_text: number.is_some() || boolean,
         number,
         formula,
@@ -355,46 +364,93 @@ fn black() -> Value {
     json!({"red": 0.0, "green": 0.0, "blue": 0.0})
 }
 
-fn text_format(bold: bool) -> Value {
-    json!({
-        "fontFamily": CATALOG_FONT,
-        "fontSize": CATALOG_FONT_SIZE,
-        "bold": bold,
-        "italic": false,
-        "underline": false,
-        "strikethrough": false,
-        "foregroundColor": black(),
-        "foregroundColorStyle": {"rgbColor": black()}
-    })
-}
-
-fn repeat_format(range: Value, bold: bool, text: bool, background: Option<Value>) -> Value {
+fn repeat_format(range: Value, header: bool, text: bool, options: CatalogFormatOptions) -> Value {
+    let mut cell = json!({});
     let mut format = json!({
-        "textFormat": text_format(bold),
+        "textFormat": {
+            "fontFamily": CATALOG_FONT,
+            "fontSize": CATALOG_FONT_SIZE,
+            "bold": header,
+            "italic": false,
+            "underline": false,
+            "strikethrough": false
+        },
         "horizontalAlignment": "CENTER",
         "verticalAlignment": "MIDDLE",
         "wrapStrategy": "WRAP"
     });
     let mut fields = vec![
-        "userEnteredFormat.textFormat",
         "userEnteredFormat.horizontalAlignment",
         "userEnteredFormat.verticalAlignment",
         "userEnteredFormat.wrapStrategy",
-        "textFormatRuns",
     ];
+    if options.black_text {
+        format["textFormat"]["foregroundColor"] = black();
+        format["textFormat"]["foregroundColorStyle"] = json!({"rgbColor": black()});
+        // Màu riêng từng đoạn có thể ghi đè màu chữ của cả ô.
+        cell["textFormatRuns"] = json!([]);
+        fields.extend(["userEnteredFormat.textFormat", "textFormatRuns"]);
+    } else {
+        // Chỉ ghi các thuộc tính cần chuẩn hóa để giữ cả màu RGB và màu chủ đề.
+        fields.extend([
+            "userEnteredFormat.textFormat.fontFamily",
+            "userEnteredFormat.textFormat.fontSize",
+            "userEnteredFormat.textFormat.bold",
+            "userEnteredFormat.textFormat.italic",
+            "userEnteredFormat.textFormat.underline",
+            "userEnteredFormat.textFormat.strikethrough",
+        ]);
+    }
     if text {
         format["numberFormat"] = json!({"type": "TEXT"});
         fields.push("userEnteredFormat.numberFormat");
     }
-    if let Some(bg) = background {
-        if !bg.is_null() {
-            format["backgroundColor"] = bg.clone();
-            format["backgroundColorStyle"] = json!({"rgbColor": bg});
-        }
+    if options.white_background {
+        let white = json!({"red": 1.0, "green": 1.0, "blue": 1.0});
+        format["backgroundColor"] = white.clone();
+        format["backgroundColorStyle"] = json!({"rgbColor": white});
+    }
+    // Hàng 1–4 mặc định bỏ nền. Các hàng dữ liệu chỉ đổi nền khi được chọn.
+    if header || options.white_background {
         fields.push("userEnteredFormat.backgroundColor");
         fields.push("userEnteredFormat.backgroundColorStyle");
     }
-    json!({"repeatCell": {"range": range, "cell": {"userEnteredFormat": format, "textFormatRuns": []}, "fields": fields.join(",")}})
+    cell["userEnteredFormat"] = format;
+    json!({"repeatCell": {"range": range, "cell": cell, "fields": fields.join(",")}})
+}
+
+// Ghi lại userEnteredValue sẽ xóa màu từng đoạn. Dời các mốc UTF-16 theo
+// khoảng trắng bị cắt và số 0 thêm trước ngày/tháng trong recover_text.
+fn adjusted_text_runs(original: &str, updated: &str, runs: &[Value]) -> Vec<Value> {
+    let trimmed = original.trim();
+    let prefix_bytes = original.len() - original.trim_start().len();
+    let leading = original[..prefix_bytes].encode_utf16().count();
+    let length = trimmed.encode_utf16().count();
+    let mut padding = Vec::new();
+    if trimmed != updated {
+        let mut offset = 0;
+        for part in trimmed.split('/').take(2) {
+            if part.len() == 1 {
+                padding.push(offset);
+            }
+            offset += part.len() + 1;
+        }
+    }
+    let mut adjusted = Vec::new();
+    for run in runs {
+        let start = as_usize(run.get("startIndex")).saturating_sub(leading);
+        if start >= length {
+            break;
+        }
+        if start == 0 {
+            // Chỉ giữ định dạng cuối cùng có hiệu lực ở ký tự đầu tiên còn lại.
+            adjusted.clear();
+        }
+        let mut shifted = run.clone();
+        shifted["startIndex"] = json!(start + padding.iter().filter(|&&pos| pos < start).count());
+        adjusted.push(shifted);
+    }
+    adjusted
 }
 
 fn borders(range: Value, solid: bool) -> Value {
@@ -408,7 +464,7 @@ fn borders(range: Value, solid: bool) -> Value {
 }
 
 /// Lập kế hoạch chuẩn hóa cho một sheet đọc bằng `spreadsheets.get`
-/// (`includeGridData=true`, chỉ `userEnteredValue` + `formattedValue`).
+/// (`userEnteredValue`, `formattedValue` và `textFormatRuns` khi giữ màu chữ).
 pub fn plan_catalog_format(
     sheet: &Value,
     options: CatalogFormatOptions,
@@ -538,18 +594,24 @@ pub fn plan_catalog_format(
         let flush = |run: &mut Option<(usize, Vec<Value>)>, requests: &mut Vec<Value>| {
             if let Some((start, values)) = run.take() {
                 let end = start + values.len();
+                let fields = if values.iter().any(|v| v.get("textFormatRuns").is_some()) {
+                    "userEnteredValue,textFormatRuns"
+                } else {
+                    "userEnteredValue"
+                };
                 requests.push(json!({"updateCells": {
                     "range": grid_range(sheet_id, r, r + 1, start, end),
                     "rows": [{"values": values}],
-                    "fields": "userEnteredValue"
+                    "fields": fields
                 }}));
             }
         };
         for c in 1..col_count {
+            let cell = at(r, c);
             let fixed = if clear_notes && c == NOTE_COL {
                 None
             } else {
-                recover_text(c, at(r, c))
+                recover_text(c, cell)
             };
             match fixed {
                 Some(text) => {
@@ -558,7 +620,13 @@ pub fn plan_catalog_format(
                         report.fixed_cells.push(address);
                     }
                     report.fixed_count += 1;
-                    let value = json!({"userEnteredValue": {"stringValue": text}});
+                    let mut value = json!({"userEnteredValue": {"stringValue": text}});
+                    if !options.black_text && !cell.text_runs.is_empty() {
+                        if let Some(original) = &cell.string {
+                            let runs = adjusted_text_runs(original, &text, &cell.text_runs);
+                            value["textFormatRuns"] = Value::Array(runs);
+                        }
+                    }
                     match run.as_mut() {
                         Some((start, values)) if *start + values.len() == c => values.push(value),
                         _ => {
@@ -704,33 +772,25 @@ pub fn plan_catalog_format(
             "mergeType": "MERGE_ALL"}}));
     }
 
-    let white = json!({"red": 1.0, "green": 1.0, "blue": 1.0});
-    // Hàng 1–4: đậm, không tô nền (hoặc nền trắng nếu chọn).
-    let header_bg = if options.white_background {
-        white.clone()
-    } else {
-        Value::Null
-    };
     requests.push(repeat_format(
         grid_range(sheet_id, 0, HEADER_ROWS, 0, col_count),
         true,
         false,
-        Some(header_bg),
+        options,
     ));
     if final_last > HEADER_ROWS {
-        let data_bg = options.white_background.then(|| white.clone());
         // Cột A (STT) giữ số nguyên, không ép TEXT.
         requests.push(repeat_format(
             grid_range(sheet_id, HEADER_ROWS, final_last, 0, 1),
             false,
             false,
-            data_bg.clone(),
+            options,
         ));
         requests.push(repeat_format(
             grid_range(sheet_id, HEADER_ROWS, final_last, 1, col_count),
             false,
             true,
-            data_bg,
+            options,
         ));
     }
     requests.push(borders(grid_range(sheet_id, 0, TITLE_ROWS, 0, col_count), false));
@@ -1035,6 +1095,79 @@ mod tests {
         assert_eq!((plan.report.cleared_notes, plan.report.last_row), (0, 10));
         assert!(clears(&plan).is_empty());
         assert!(plan.report.warnings.iter().any(|w| w.contains("không xóa nội dung cột G")));
+    }
+
+    #[test]
+    fn preserves_text_colors_independently_of_white_background() {
+        let defaults: CatalogFormatOptions = serde_json::from_value(json!({})).unwrap();
+        assert!(defaults.black_text);
+        let options = serde_json::from_value(json!({
+            "blackText": false, "whiteBackground": true
+        })).unwrap();
+        let mut rows = base_rows();
+        rows[3].push(s("Hồ sơ kèm theo"));
+        rows.push(vec![n(1.0, "1"), s("01/QĐ")]);
+        let sh = sheet(rows, json!({"rowCount": 5, "columnCount": 8}), json!([]));
+        let plan = plan_catalog_format(&sh, options).unwrap();
+        let repeats: Vec<_> = plan.requests.iter().filter_map(|q| q.get("repeatCell")).collect();
+        assert_eq!(repeats.len(), 3);
+        for request in &repeats {
+            let format = &request["cell"]["userEnteredFormat"];
+            let font = &format["textFormat"];
+            let fields: Vec<_> = request["fields"].as_str().unwrap().split(',').collect();
+            assert!(!fields.contains(&"userEnteredFormat.textFormat"));
+            assert!(!fields.contains(&"textFormatRuns"));
+            assert!(!fields.iter().any(|field| field.contains("foregroundColor")));
+            assert!(request["cell"].get("textFormatRuns").is_none());
+            assert!(font.get("foregroundColor").is_none());
+            assert!(font.get("foregroundColorStyle").is_none());
+            assert!(fields.contains(&"userEnteredFormat.textFormat.fontFamily"));
+            assert_eq!(font["fontFamily"], CATALOG_FONT);
+            assert!(fields.contains(&"userEnteredFormat.backgroundColorStyle"));
+            assert_eq!(format["backgroundColorStyle"]["rgbColor"], json!({
+                "red": 1.0, "green": 1.0, "blue": 1.0
+            }));
+        }
+        assert_eq!(repeats[2]["range"]["endColumnIndex"], 8);
+        assert_eq!(repeats[2]["cell"]["userEnteredFormat"]["numberFormat"]["type"], "TEXT");
+    }
+
+    #[test]
+    fn keeps_rich_text_colors_aligned_after_padding_dates_and_trimming_unicode() {
+        let red = json!({"foregroundColor": {"red": 1.0}});
+        let theme = json!({"foregroundColorStyle": {"themeColor": "ACCENT2"}});
+        let mut date = s("1/2/2008");
+        date["textFormatRuns"] = json!([
+            {"format": red}, {"startIndex": 2, "format": theme}, {"startIndex": 4, "format": {}}
+        ]);
+        let mut title = s(" 　📁Đỏ ");
+        title["textFormatRuns"] = json!([
+            {"format": red}, {"startIndex": 2, "format": theme},
+            {"startIndex": 4, "format": red}, {"startIndex": 6, "format": {}}
+        ]);
+        let mut rows = base_rows();
+        rows.push(vec![n(1.0, "1"), n(12.0, "12"), date, title]);
+        let sh = sheet(rows, json!({"rowCount": 5, "columnCount": 7}), json!([]));
+        let options = CatalogFormatOptions { black_text: false, ..Default::default() };
+        let plan = plan_catalog_format(&sh, options).unwrap();
+        let update = &plan.requests[0]["updateCells"];
+        assert_eq!(update["fields"], "userEnteredValue,textFormatRuns");
+        let cells = &update["rows"][0]["values"];
+        assert_eq!(cells[0], json!({"userEnteredValue": {"stringValue": "12"}}));
+        assert_eq!(cells[1]["userEnteredValue"]["stringValue"], "01/02/2008");
+        assert_eq!(cells[1]["textFormatRuns"], json!([
+            {"startIndex": 0, "format": red}, {"startIndex": 3, "format": theme},
+            {"startIndex": 6, "format": {}}
+        ]));
+        assert_eq!(cells[2]["userEnteredValue"]["stringValue"], "📁Đỏ");
+        assert_eq!(cells[2]["textFormatRuns"], json!([
+            {"startIndex": 0, "format": theme}, {"startIndex": 2, "format": red}
+        ]));
+
+        let black = plan_catalog_format(&sh, CatalogFormatOptions::default()).unwrap();
+        let update = &black.requests[0]["updateCells"];
+        assert_eq!(update["fields"], "userEnteredValue");
+        assert!(update["rows"][0]["values"][1].get("textFormatRuns").is_none());
     }
 
     #[test]

@@ -102,3 +102,16 @@ test('catalog format command is registered and wired into the toolbar', () => {
   assert.ok(pane.includes("class:gsheet={!!info.liveSync}"));
   assert.ok(read('src/lib/excel/ExcelFormatBar.svelte').includes('on:click={onformatcatalog}'));
 });
+
+test('ExcelPane accepts every tool offered by the catalog menu', () => {
+  const menu = read('src/App.svelte');
+  const tools = new Set(Array.from(menu.matchAll(/openCatalogTool\('([^']+)'\)/g), match => match[1]));
+  assert.ok(tools.has('catalogFormat'));
+  assert.ok(tools.has('duplexPrint'));
+
+  const pane = read('src/lib/ExcelPane.svelte');
+  const allowed = pane.match(/\[([^\]]+)\]\.includes\(kind\)/)?.[1];
+  for (const tool of tools) {
+    assert.ok(allowed?.includes(`'${tool}'`), `ExcelPane rejects menu tool ${tool}`);
+  }
+});

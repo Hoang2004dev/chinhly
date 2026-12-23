@@ -644,7 +644,8 @@
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('highlights'))}>Kiểm tra lỗi hồ sơ…</button>
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('missingVolumes'))}>Báo cáo tập bị thiếu…</button>
           <button disabled={!excelFile||busy||state.frozen} on:click={()=>menuAction(()=>openCatalogTool('duplexPrint'))}>In sheet hai mặt…</button>
-          <button disabled={!excelFile||busy||state.frozen||state.readOnly} on:click={()=>menuAction(()=>openCatalogTool('catalogFormat'))}>Chuẩn hóa định dạng mục lục…</button>
+          <button disabled={!excelFile||busy||!state.canFormatCatalog} title={state.editReason}
+            on:click={()=>menuAction(()=>openCatalogTool('catalogFormat'))}>Chuẩn hóa định dạng mục lục…</button>
           {#if excelFile?.liveSync}
             <hr>
             <button disabled={busy||state.frozen||!state.canReorderSheets} on:click={()=>menuAction(()=>openCatalogTool('sortTabs'))}>Sắp xếp tất cả tab…</button>

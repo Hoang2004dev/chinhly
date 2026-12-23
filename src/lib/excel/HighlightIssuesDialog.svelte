@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import '../ui/tool-dialog.css';
   import SelectMenu from '../ui/SelectMenu.svelte';
-  import { MAX_WRITE } from '../catalog-batch.js';
+  import { isCatalogTab, MAX_WRITE, tabsInRange } from '../catalog-batch.js';
   import { eligibleTabs, toggleTab } from '../catalog-format.js';
   import { tabColorKey, tabColorLabel } from '../tab-color-filter.js';
   import {
@@ -30,6 +30,7 @@
   let step = 'select', phase = '', stopping = false, progress = {}, message = '', error = '';
   // Bước 1
   let scope = 'current', columns = Object.keys(KINDS), chosen = new Set(), anchor = '', query = '', color = 'all';
+  let fromId, toId, selectedColors = null;
   let confirmClear = false;
   // Bước 2–3. mode: 'check' tìm lỗi · 'clear' tìm ô đang nền đỏ
   let mode = 'check', report = null, selection = new Map(), kind = 'all', find = '';
@@ -51,14 +52,29 @@
   }
 
   $: busy = !!phase;
-  $: numbered = eligibleTabs(sheets);
+  $: numbered = sheets.filter(isCatalogTab);
+  $: tabOptions = numbered.map(t => ({ value: t.id, label: t.name, dot: t.color }));
+  $: colorTabs = scope === 'range' ? tabsInRange(numbered, fromId, toId) : numbered;
   $: currentOk = /^\d/.test(activeSheetName);
-  $: colorCounts = numbered.reduce((map, t) => map.set(tabColorKey(t.color), (map.get(tabColorKey(t.color)) || 0) + 1), new Map());
+  $: colorCounts = colorTabs.reduce((map, t) => {
+    const key = tabColorKey(t.color);
+    return map.set(key, (map.get(key) || 0) + 1);
+  }, new Map());
+  $: colorChoices = [...colorCounts.keys()].sort();
+  $: tabColors = selectedColors === null ? null : colorChoices.filter(key => selectedColors.includes(key));
+  $: allColors = tabColors === null || tabColors.length === colorChoices.length;
+  $: matchingCount = allColors ? colorTabs.length : tabColors.reduce((sum, key) => sum + colorCounts.get(key), 0);
   $: colorOptions = [{ value: 'all', label: 'Mọi màu' }, ...[...colorCounts].map(([key, n]) => ({ value: key, label: `${tabColorLabel(key)} (${n})`, dot: key || '#FFFFFF' }))];
   $: visible = eligibleTabs(numbered, { query }).filter(t => color === 'all' || tabColorKey(t.color) === color);
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
   $: picked = numbered.filter(t => chosen.has(t.id));
-  $: targetCount = scope === 'all' ? numbered.length : scope === 'tabs' ? picked.length : currentOk ? 1 : 0;
+  $: scopes = [
+    ['current', 'Sheet đang mở', activeSheetName],
+    ['all', 'Tất cả sheet', fmt(numbered.length) + ' sheet bắt đầu bằng số'],
+    ['range', 'Từ tab… đến tab…', 'Theo thứ tự trong bảng'],
+    ['tabs', 'Chọn từng sheet', picked.length ? 'Đã chọn ' + fmt(picked.length) : 'Theo tên hoặc màu tab']
+  ];
+  $: targetCount = scope === 'current' ? Number(currentOk) : scope === 'tabs' ? picked.length : matchingCount;
   $: clearCount = scope === 'current' ? 1 : targetCount;
 
   $: rows = report?.rows || [];
@@ -129,16 +145,41 @@
   }
   onDestroy(() => { alive = false; clearTimeout(timer); });
 
+  function changeScope(id) {
+    if (id === 'range' && fromId == null && numbered.length) {
+      fromId = numbered.find(t => t.id === currentSheetId)?.id ?? numbered[0].id;
+      toId = numbered.at(-1).id;
+    }
+    scope = id;
+    confirmClear = false;
+  }
+  function setColors(colors) {
+    selectedColors = colors;
+    confirmClear = false;
+  }
+  function toggleColor(key, checked) {
+    const next = new Set(selectedColors ?? colorChoices);
+    if (checked) next.add(key);
+    else next.delete(key);
+    setColors([...next]);
+  }
   function toggleSheet(e, tab) {
+    confirmClear = false;
     chosen = toggleTab(chosen, visible, tab.id, e.currentTarget.checked, { shift: e.shiftKey, anchor });
     anchor = tab.id;
   }
   function toggleVisible() {
+    confirmClear = false;
     const next = new Set(chosen);
     for (const t of visible) if (allVisibleChosen) next.delete(t.id); else next.add(t.id);
     chosen = next;
   }
-  const target = () => (scope === 'tabs' ? { scope, tabIds: picked.map(t => t.id) } : { scope });
+  function target() {
+    if (scope === 'tabs') return { scope, tabIds: picked.map(t => t.id) };
+    if (scope === 'range') return { scope, fromId, toId, tabColors };
+    if (scope === 'all') return { scope, tabColors };
+    return { scope };
+  }
 
   async function goTo(next) {
     step = next;
@@ -281,12 +322,53 @@
     {#if step === 'select'}
       <p class="lead">Chọn sheet và nội dung cần kiểm tra. Quét chỉ đọc dữ liệu từ dòng 5, chưa sửa gì.</p>
       <div class="scopes" role="group" aria-label="Phạm vi quét">
-        {#each [['current', 'Sheet đang mở', activeSheetName], ['all', 'Tất cả sheet', fmt(numbered.length) + ' sheet có tên bắt đầu bằng số'], ['tabs', 'Chọn từng sheet', picked.length ? 'Đã chọn ' + fmt(picked.length) : 'Theo tên hoặc màu tab']] as [id, label, hint]}
-          <button type="button" class:on={scope === id} aria-pressed={scope === id} disabled={busy} on:click={() => { scope = id; confirmClear = false; }}><b>{label}</b><small>{hint}</small></button>
+        {#each scopes as [id, label, hint]}
+          <button type="button" class:on={scope === id} aria-pressed={scope === id}
+            disabled={busy || (id === 'range' && !numbered.length)} on:click={() => changeScope(id)}>
+            <b>{label}</b><small title={hint}>{hint}</small>
+          </button>
         {/each}
       </div>
       {#if scope === 'current' && !currentOk}
         <div class="note warn">Chỉ kiểm tra được sheet có tên bắt đầu bằng số. Hãy chọn sheet khác.</div>
+      {/if}
+      {#if scope === 'range'}
+        <div class="tab-range">
+          <label>Từ tab
+            <SelectMenu bind:value={fromId} options={tabOptions} ariaLabel="Từ tab" width="100%" disabled={busy} onchange={() => (confirmClear = false)} />
+          </label>
+          <label>Đến tab
+            <SelectMenu bind:value={toId} options={tabOptions} ariaLabel="Đến tab" width="100%" disabled={busy} onchange={() => (confirmClear = false)} />
+          </label>
+          <b role="status">
+            {#if !colorTabs.length}Chọn lại hai tab.
+            {:else if allColors}{fmt(matchingCount)} sheet
+            {:else}{fmt(matchingCount)}/{fmt(colorTabs.length)} sheet khớp màu{/if}
+          </b>
+        </div>
+      {/if}
+      {#if (scope === 'all' || scope === 'range') && colorChoices.length}
+        <details class="colors">
+          <summary>Lọc theo màu tab · {allColors ? 'Tất cả màu' : fmt(tabColors.length) + '/' + fmt(colorChoices.length) + ' màu'}</summary>
+          <div class="bar small">
+            <button type="button" disabled={busy || allColors} on:click={() => setColors(null)}>Chọn tất cả</button>
+            <button type="button" disabled={busy || !matchingCount} on:click={() => setColors([])}>Bỏ chọn</button>
+          </div>
+          <div class="color-list small" role="group" aria-label="Màu tab cần quét">
+            {#each colorChoices as key (key)}
+              <div class="color-choice">
+                <label>
+                  <input type="checkbox" checked={tabColors === null || tabColors.includes(key)}
+                    disabled={busy} on:change={e => toggleColor(key, e.currentTarget.checked)} />
+                  <i class="dot" style:background={key || '#FFFFFF'}></i>
+                  <span>{tabColorLabel(key)} <small>({fmt(colorCounts.get(key))} sheet)</small></span>
+                </label>
+                <button type="button" disabled={busy || (tabColors?.length === 1 && tabColors[0] === key)}
+                  aria-label={'Chỉ chọn ' + tabColorLabel(key)} on:click={() => setColors([key])}>Chỉ màu này</button>
+              </div>
+            {/each}
+          </div>
+        </details>
       {/if}
       {#if scope === 'tabs'}
         <div class="bar">
@@ -325,7 +407,7 @@
         {#if confirmClear}
           <div class="note warn" role="alert">
             Xóa mọi màu nền trên {fmt(clearCount)} sheet, kể cả màu tô thủ công và màu tiêu đề. Không hoàn tác được bằng Ctrl+Z.
-            <div class="bar"><button type="button" class="danger" on:click={clearAll}>Xóa màu nền {fmt(clearCount)} sheet</button><button type="button" on:click={() => (confirmClear = false)}>Không xóa</button></div>
+            <div class="bar"><button type="button" class="danger" disabled={busy || !clearCount} on:click={clearAll}>Xóa màu nền {fmt(clearCount)} sheet</button><button type="button" on:click={() => (confirmClear = false)}>Không xóa</button></div>
           </div>
         {/if}
       </details>
@@ -427,10 +509,18 @@
 
 <style>
   .audit .file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .scopes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .scopes button { display: grid; gap: 2px; height: auto; padding: 9px 12px; border-radius: 8px; text-align: left; white-space: normal; }
+  .scopes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .scopes button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; height: auto; padding: 9px 12px; border-radius: 8px; text-align: left; white-space: normal; }
   .scopes button.on { border-color: #188038; background: #e6f4ea; box-shadow: inset 0 0 0 1px #188038; }
-  .scopes small { overflow: hidden; text-overflow: ellipsis; }
+  .scopes small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: 8px 16px; }
+  .tab-range label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 6px; }
+  .colors .bar { margin: 8px 0; gap: 8px; }
+  .color-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 8px; }
+  .color-choice { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid #d5dce2; border-radius: 6px; }
+  .color-choice label { flex: 1; cursor: pointer; }
+  .color-choice .dot { width: 14px; height: 14px; border-radius: 3px; }
+  .color-choice button { padding: 4px 8px; font-size: 12px; }
   .audit .checks { grid-template-columns: 1fr 1fr; }
   .tools p { margin: 8px 0; }
   .tools .note { margin-top: 8px; }
@@ -470,5 +560,12 @@
   .fix-list button:hover { background: #f1f7fb; }
   .fix-list button:focus-visible { outline-offset: -2px; }
   .fix-list p { margin: 0; padding: 14px; color: #137333; font-weight: 600; }
-  @media (max-width: 640px) { .scopes, .audit .checks { grid-template-columns: 1fr; } .audit .file { display: none; } }
+  @media (max-width: 720px) {
+    .scopes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .audit .file { display: none; }
+  }
+  @media (max-width: 640px) {
+    .audit .checks, .tab-range { grid-template-columns: minmax(0, 1fr); }
+    .tab-range b { padding-left: 58px; }
+  }
 </style>

@@ -259,7 +259,8 @@
   .ui-select .menu{position:fixed;inset:auto;z-index:100;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 16px));margin:0;padding:4px;flex-direction:column;overflow:hidden;border:1px solid #bbcbd8;border-radius:8px;background:#fff;box-shadow:0 10px 28px #1c283e2e;color:#213444;font-size:inherit;font-weight:400;text-align:left;white-space:normal;display:flex}
   .ui-select .search{flex:none;width:100%;height:30px;margin:0 0 4px;padding:0 8px;border:1px solid #d5dfe6;border-radius:5px;background:#f8fafc;font:inherit}
   .ui-select .search:focus{outline:0;border-color:#2177a6}
-  .ui-select .choices{display:block;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+  /* WebKit collapses this list to zero height with flex: 1 when measuring the popover. */
+  .ui-select .choices{display:block;flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
   .ui-select .option{display:flex;align-items:center;gap:8px;min-height:29px;padding:5px 8px;border-radius:5px;color:inherit;font-size:inherit;cursor:pointer;user-select:none}
   .ui-select.sm .option{min-height:26px;padding:3px 8px}
   .ui-select .option .text{flex:1;min-width:0;overflow-wrap:anywhere;color:inherit;font-size:inherit}

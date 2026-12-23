@@ -1,4 +1,4 @@
-import { createCatalogTask, fingerprint, outcome, tabRef, MAX_TABS } from './catalog-batch.js';
+import { createCatalogTask, fingerprint, isCatalogTab, outcome, tabRef, tabsForScope, MAX_TABS } from './catalog-batch.js';
 import { buildIssueReport } from './issue-report.js';
 import { tabColorKey } from './tab-color-filter.js';
 
@@ -8,20 +8,30 @@ const RED = '#EA3323';
 const display = cell => String(cell?.text ?? '');
 const normalizedDigits = digits => digits.replace(/^0+(?=\d)/, '');
 
-function settings({scope = 'all', columns = COLUMNS, mode = 'check', tabColors = null, tabIds} = {}) {
-  if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
-  if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B, C và F.');
-  if (!['current', 'all', 'tabs'].includes(scope)) throw Error('Phạm vi quét không hợp lệ.');
-  if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
+function scopeSettings({scope = 'all', fromId, toId, tabColors = null, tabIds}) {
+  if (!['current', 'range', 'all', 'tabs'].includes(scope)) throw Error('Phạm vi quét không hợp lệ.');
   if (tabColors !== null && (!Array.isArray(tabColors) || !tabColors.length ||
       tabColors.some(c => c !== '' && !/^#[0-9A-F]{6}$/.test(c))))
     throw Error('Hãy chọn ít nhất một màu tab hợp lệ.');
-  if (scope === 'tabs' && (!Array.isArray(tabIds) || !tabIds.length)) throw Error('Hãy chọn ít nhất một sheet.');
-  return {scope, columns:[...new Set(columns)], mode, tabColors:tabColors && [...new Set(tabColors)],
-    ...(scope === 'tabs' ? {tabIds:[...new Set(tabIds)]} : {})};
+  const selection = {scope, tabColors:tabColors && [...new Set(tabColors)]};
+  if (scope === 'range') return {...selection, fromId, toId};
+  if (scope === 'tabs') {
+    if (!Array.isArray(tabIds) || !tabIds.length) throw Error('Hãy chọn ít nhất một sheet.');
+    return {...selection, tabIds:[...new Set(tabIds)]};
+  }
+  return selection;
 }
 
-const matchesTab = (tab, options) => (options.scope !== 'tabs' || options.tabIds.includes(tab.id)) &&
+function settings(options = {}) {
+  const {columns = COLUMNS, mode = 'check'} = options;
+  if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
+  if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B, C và F.');
+  if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
+  return {...scopeSettings(options), columns:[...new Set(columns)], mode};
+}
+
+const matchesTab = (tab, options) => (options.scope === 'current' || isCatalogTab(tab)) &&
+  (options.scope !== 'tabs' || options.tabIds.includes(tab.id)) &&
   (options.tabColors === null || options.tabColors.includes(tabColorKey(tab.color)));
 
 // The STT always refers to the position of the record, even after an earlier mistake.
@@ -284,12 +294,12 @@ export function createHighlightTask(book, key, activeSheetId) {
     ...task,
     async clearAll(options = {}) {
       if (!book.liveSync) throw Error('Bỏ nền toàn tab hiện chỉ hỗ trợ Google Sheets.');
-      const {scope = 'all', tabColors = null, tabIds, isCancelled = () => false, onProgress} = options;
-      if (!['all', 'current', 'tabs'].includes(scope) || (scope === 'tabs' && !tabIds?.length) || (tabColors !== null && (!Array.isArray(tabColors) || !tabColors.length)))
-        throw Error('Phạm vi hoặc màu tab không hợp lệ.');
+      const {isCancelled = () => false, onProgress} = options;
+      const selection = scopeSettings(options);
       return book.withCatalogBatch(async source => {
         const active = typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId;
-        const tabs = source.tabs.filter(t => (scope === 'current' ? t.id === active : /^\d/.test(t.name)) && matchesTab(t, {scope, tabIds, tabColors}));
+        const scoped = tabsForScope(source.tabs, selection, active);
+        const tabs = scoped.filter(tab => matchesTab(tab, selection));
         if (!tabs.length) throw Error('Không có tab phù hợp với phạm vi và màu đã chọn.');
         const rows = [];
         for (let i = 0; i < tabs.length; i += MAX_TABS) {

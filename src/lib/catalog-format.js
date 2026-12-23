@@ -3,7 +3,7 @@ export const CATALOG_COLUMN_WIDTHS = Object.freeze([46, 140, 100, 310, 110, 75, 
 
 /** Phần định dạng giống nhau ở mọi sheet: chỉ giải thích một lần, không lặp lại theo từng sheet. */
 export const CATALOG_STANDARD = Object.freeze([
-  'Toàn bảng Times New Roman 15, chữ đen tuyền (#000000), căn giữa, tự ngắt dòng.',
+  'Toàn bảng Times New Roman 15, căn giữa, tự ngắt dòng. Mặc định dùng chữ đen tuyền (#000000).',
   'Hàng 1–4 in đậm; gộp ô tiêu đề hàng 1–3; viền mảnh đen từ hàng 4.',
   `Độ rộng cột A–G: ${CATALOG_COLUMN_WIDTHS.join(' / ')} px; chiều cao hàng tự giãn theo nội dung.`,
   'Cột từ B trở đi khóa dạng chữ để không bị tự đổi thành ngày tháng hoặc số.',

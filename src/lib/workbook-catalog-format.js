@@ -12,7 +12,7 @@ const HEADER_ROWS = 4, TITLE_ROWS = 3, DATE_COL = 3, PAGE_COL = 6, NOTE_COL = 7;
 const MAX_SAMPLE = 30, MAX_DELETE = 50000;
 const HEADERS = ['STT', 'Số, ký hiệu văn bản', 'Ngày tháng văn bản', 'Tên loại và trích yếu nội dung văn bản',
   'Tác giả văn bản', 'Tờ số/ Trang số', 'Ghi chú'];
-const DEFAULTS = { whiteBackground: false, removeEmptyRows: true, trimGrid: true, hideExtraCols: false, showExtraCols: false, clearNotes: false };
+const DEFAULTS = { blackText: true, whiteBackground: false, removeEmptyRows: true, trimGrid: true, hideExtraCols: false, showExtraCols: false, clearNotes: false };
 const STATE = ['rowXml', 'base', 'edits', 'sizes', 'merges', 'noteParts'];
 
 const headerKey = s => String(s).trim().split(/\s+/).join(' ').toLowerCase().replaceAll(' /', '/').replaceAll('/ ', '/');
@@ -159,7 +159,7 @@ function plan(model, s, base, options) {
   }
 
   // Giá trị ghi lại, theo tọa độ gốc.
-  const values = new Map(), keep = new Set(), fixed = [], guessed = [], odd = [], gone = new Set(removed);
+  const values = new Map(), keep = new Set(), fixed = [], guessed = [], odd = [], colored = [], gone = new Set(removed);
   let clearedNotes = 0;
   const write = (r, c, value) => {
     if (base.locked.some(m => inside(r, c, m))) throw Error(`Ô ${ref(r, c)} thuộc công thức mảng/chia sẻ hoặc dữ liệu đặc biệt. Hãy xử lý ô này trong Excel trước.`);
@@ -178,7 +178,10 @@ function plan(model, s, base, options) {
       if (values.has(a)) continue;
       const cell = cellAt(r, c), fix = r > HEADER_ROWS && c > 1 ? recover(model, c, cell) : null;
       if (fix?.keep) { keep.add(a); if (fix.odd) odd.push(a); continue; }
-      if (fix) {
+      if (cell.rich && !options.blackText) {
+        // Ghi lại chữ sẽ làm mất màu riêng của từng đoạn: giữ nguyên và báo nếu ô còn cần sửa.
+        if (fix) colored.push(a);
+      } else if (fix) {
         write(r, c, fix.text); fixed.push(a);
         if (fix.guessed) guessed.push(`${a} → "${fix.text}"`);
       } else if (cell.rich && !cell.formula) write(r, c, cell.text); // Bỏ phông/màu riêng của từng đoạn chữ.
@@ -186,6 +189,8 @@ function plan(model, s, base, options) {
   }
   if (guessed.length) warnings.push(`Excel đang lưu ${guessed.length} ô ở dạng ngày tháng, app đã suy ra chữ; hãy đối chiếu lại: ${sample(guessed)}`);
   if (odd.length) warnings.push(`Giữ nguyên ${odd.length} ô số có định dạng hiển thị riêng: ${sample(odd)}`);
+
+  if (colored.length) warnings.push(`Giữ nguyên nội dung ${colored.length} ô có nhiều màu chữ, chưa chuẩn hóa ngày hoặc khoảng trắng: ${sample(colored)}`);
 
   const current = s.merges ?? base.merges;
   const isTitle = m => m.r1 === m.r2 && m.r1 <= TITLE_ROWS && m.c1 === 1 && m.c2 === colCount;
@@ -223,7 +228,7 @@ async function attempt(model, warnings, label, step) {
 function applyFormat(model, s, p, options) {
   const { colCount } = p, gone = new Set(p.removed), edits = new Map(s.edits), sizes = new Map(s.sizes);
   const line = { style: 'SOLID', color: '#000000' };
-  const common = { font: FONT, size: FONT_SIZE, italic: false, underline: false, strike: false, color: '#000000', align: 'center', valign: 'center', wrap: true };
+  const common = { font: FONT, size: FONT_SIZE, italic: false, underline: false, strike: false, ...(options.blackText ? { color: '#000000' } : null), align: 'center', valign: 'center', wrap: true };
   const box = { left: line, right: line, top: line, bottom: line };
   const white = options.whiteBackground ? { fill: '#FFFFFF' } : null;
   const title = { ...common, bold: true, fill: null, ...white, borders: {} };

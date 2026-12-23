@@ -476,6 +476,11 @@ impl GoogleSheetsApi {
             .ok()
             .filter(|id| *id >= 0)
             .ok_or("Mã sheet không hợp lệ.")?;
+        let values = if options.black_text {
+            "userEnteredValue,formattedValue"
+        } else {
+            "userEnteredValue,formattedValue,textFormatRuns"
+        };
         let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
         endpoint
@@ -484,7 +489,7 @@ impl GoogleSheetsApi {
             .append_pair("includeGridData", "true")
             .append_pair(
                 "fields",
-                "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges,data(startRow,startColumn,columnMetadata(hiddenByUser),rowData(values(userEnteredValue,formattedValue))))",
+                &format!("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges,data(startRow,startColumn,columnMetadata(hiddenByUser),rowData(values({values}))))"),
             );
         let endpoint_str = endpoint.to_string();
         let body = self.get_authed(&endpoint_str).await?;
