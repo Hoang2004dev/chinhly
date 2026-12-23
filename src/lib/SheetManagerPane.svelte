@@ -108,6 +108,7 @@
   let keepKhuyet = false;
   let renumberCell = 'A5';
   let standaloneFolioCell = 'F5';
+  let highlightFolioErrors = true;
   let standaloneEllipsisColumns = DEFAULT_ELLIPSIS_COLUMNS.join(', ');
   let standaloneEllipsisFirstRow = '5';
   let descending = false;
@@ -517,6 +518,7 @@
     if (jobMode === 'folios') {
       parseCell(standaloneFolioCell);
       options.cell = standaloneFolioCell.trim().toUpperCase().replaceAll('$', '');
+      options.highlight_errors = highlightFolioErrors;
     }
 
     if (jobMode === 'ellipsis') {
@@ -576,7 +578,8 @@
       return `XÓA giá trị và công thức từ ${opt.cell} trở xuống.` + (opt.keep_khuyet ? ' Giữ ô bắt đầu bằng “khuyết”.' : '');
     }
     if (job.mode === 'folios') {
-      return `Chuẩn hóa số tờ và tô nền đỏ các ô lỗi từ ${opt.cell} đến hàng cuối có dữ liệu.`;
+      const normalization = `Chuẩn hóa số tờ từ ${opt.cell} đến hàng cuối có dữ liệu. Bổ sung số cuối còn thiếu và sửa số cuối trùng với số đầu của dòng kế tiếp.`;
+      return normalization + (opt.highlight_errors === false ? '' : ' Tô đỏ các ô lỗi.');
     }
     if (job.mode === 'ellipsis') {
       const cols = (opt.columns || DEFAULT_ELLIPSIS_COLUMNS).join(', ');
@@ -596,7 +599,7 @@
       if (c.symbols) lines.push(`• Số, ký hiệu từ ${c.symbols.cell} (tô đỏ 2 ô lỗi & ô trống)`);
       if (c.dates) lines.push(`• Ngày tháng từ ${c.dates.cell} (chuẩn hóa dd/mm/yyyy, tô đỏ lỗi)`);
       if (c.folios) {
-        lines.push(`• Số tờ từ ${c.folios.cell} (chuẩn hóa định dạng, kiểm tra trùng/ngược số tờ, tô đỏ lỗi)`);
+        lines.push(`• Số tờ từ ${c.folios.cell} (bổ sung số cuối còn thiếu, sửa số cuối trùng với số đầu của dòng kế tiếp, tô đỏ các ô lỗi)`);
       }
       if (c.attachment_codes) lines.push(`• Mã kèm theo từ ${c.attachment_codes.cell}` + (c.attachment_codes.highlight_blanks ? ' (tô đỏ ô trống)' : ''));
       if (c.authors) lines.push(`• Tác giả từ ${c.authors.cell} (thiếu “${c.authors.phrase}”)`);
@@ -1589,6 +1592,7 @@
         {:else if mode === 'Kiểm tra và chuẩn hóa số tờ'}
           <div class="mgr-options-grid">
             <label>Ô bắt đầu <input class="xs" type="text" bind:value={standaloneFolioCell} disabled={busy} /></label>
+            <label class="chk"><input type="checkbox" bind:checked={highlightFolioErrors} disabled={busy} /> Tô đỏ ô lỗi</label>
             <button type="button" disabled={busy || !remote.size} on:click={() => exportCheckPreview('Kiểm tra và chuẩn hóa số tờ', 'Xuất lỗi số tờ')}>Xuất lỗi Excel…</button>
           </div>
         {:else if mode === 'Kiểm tra ký tự 3 chấm (...)'}

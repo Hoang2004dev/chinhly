@@ -130,14 +130,14 @@ test('planFolios, planAttachmentCodes, planClearColumn, planAuthors and planForm
   assert.equal(fPlan.issues.length, 0);
   assert.equal(fPlan.requests.length, 0);
 
-  const [overlapGrid, overlapRaw] = makeGrid(['1-2', '2-3', '3-4', '4-5'], 'F5');
+  const [overlapGrid, overlapRaw] = makeGrid(['1-3', '2-4', '3-5', '4-5'], 'F5');
   const overlapPlan = planFolios(TAB, overlapGrid, { cell: 'F5' }, overlapRaw);
   assert.deepEqual(
     overlapPlan.issues.map(i => [i.cell, i.value]),
     [
-      ['F5', '1-2'],
-      ['F6', '2-3'],
-      ['F7', '3-4'],
+      ['F5', '1-3'],
+      ['F6', '2-4'],
+      ['F7', '3-5'],
       ['F8', '4-5'],
     ],
   );
@@ -285,7 +285,7 @@ test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Exc
   assert.match(rels1Xml, /https:\/\/docs\.google\.com\/spreadsheets\/d\/sid-test\/edit#gid=10&amp;range=B6/);
 
   const [validSingleGrid, validSingleRaw] = makeGrid([1, '2', 3, '4-5'], 'F5');
-  const [overlapAuditGrid, overlapAuditRaw] = makeGrid(['1-2', '2-3', '3-4', '4-5'], 'F5');
+  const [overlapAuditGrid, overlapAuditRaw] = makeGrid(['1-3', '2-4', '3-5', '4-5'], 'F5');
   for (const [label, grid, rawRows, expectedCells] of [
     ['valid', validSingleGrid, validSingleRaw, []],
     ['overlap', overlapAuditGrid, overlapAuditRaw, ['F5', 'F6', 'F7', 'F8']],
@@ -323,6 +323,76 @@ test('SheetRunner audit mode and buildAuditJobXlsx produce valid multi-sheet Exc
     }, null, true);
     assert.deepEqual(auditFolioRes.reportTabItems.map(i => i.cell), expectedCells);
   }
+});
+
+test('folio normalization infers and repairs the inclusive end in both write modes', async () => {
+  for (const mode of ['folios', 'audit']) {
+    for (const first of [53, '53', '53-59', ' 53 – 59 ']) {
+      let [grid, raw] = makeGrid([first, '59-60'], 'F5');
+      const writes = [];
+      const api = {
+        metadata: async () => ({ sheets: [{ properties: TAB }] }),
+        valuesGet: async () => ({ valueRanges: [{ values: raw }] }),
+        gridGet: async () => ({ sheets: [{ properties: TAB, data: [grid] }] }),
+        batchUpdate: async (_sid, requests) => writes.push(...requests),
+      };
+      const runner = new SheetRunner(api, 'sid-folio', new AbortController().signal);
+      runner.waitMs = async () => {};
+      const options = mode === 'folios'
+        ? { cell: 'F5' }
+        : { checks: { folios: { cell: 'F5' } }, publish_report: false };
+      const run = () => runner.run({ sid: 'sid-folio', mode, options, ids: [10], index: 0, pending: [], results: {} });
+
+      const result = await run();
+      assert.match(result.results['10'].detail, /chuẩn hóa 1 ô, phát hiện 0 ô lỗi/);
+      assert.deepEqual(result.results['10'].issues ?? [], []);
+      assert.deepEqual(writes, [{
+        updateCells: {
+          start: { sheetId: 10, rowIndex: 4, columnIndex: 5 },
+          rows: [{ values: [{ userEnteredValue: { stringValue: '53-58' } }] }],
+          fields: 'userEnteredValue',
+        },
+      }]);
+
+      [grid, raw] = makeGrid([writes[0].updateCells.rows[0].values[0], '59-60'], 'F5');
+      writes.length = 0;
+      const repeated = await run();
+      assert.match(repeated.results['10'].detail, /chuẩn hóa 0 ô, phát hiện 0 ô lỗi/);
+      assert.deepEqual(writes, []);
+    }
+  }
+});
+
+test('folio checks still normalize values and report errors with highlighting disabled', () => {
+  const [grid, raw] = makeGrid([53, '59-60', '61-'], 'F5');
+  const highlighted = planFolios(TAB, grid, { cell: 'F5', highlight_errors: true }, raw);
+  const unhighlighted = planFolios(TAB, grid, { cell: 'F5', highlight_errors: false }, raw);
+
+  assert.deepEqual(highlighted.issues.map(issue => issue.cell), ['F7']);
+  assert.deepEqual(unhighlighted.issues, highlighted.issues);
+  assert.equal(highlighted.requests[1].repeatCell.cell.userEnteredFormat.backgroundColorStyle.rgbColor, RED);
+  assert.deepEqual(unhighlighted.requests, [highlighted.requests[0]]);
+  assert.equal(unhighlighted.requests[0].updateCells.rows[0].values[0].userEnteredValue.stringValue, '53-58');
+});
+
+test('folio normalization uses adjacent valid rows and updates only writable single numbers and ranges', () => {
+  const formula = {
+    userEnteredValue: { formulaValue: '="61-65"' },
+    effectiveValue: { stringValue: '61-65' },
+  };
+  const [grid, raw] = makeGrid([
+    53, null, '59 – 60', formula, '65-66', '67, 68', '68-71', '72-73', '73-74',
+  ], 'F5');
+  const plan = planFolios(TAB, grid, { cell: 'F5' }, raw);
+  assert.deepEqual(plan.issues.map(issue => issue.cell), ['F6', 'F8', 'F9', 'F10', 'F11']);
+  assert.deepEqual(plan.requests.flatMap(({ updateCells }) => updateCells
+    ? [[updateCells.start.rowIndex + 1, updateCells.rows[0].values[0].userEnteredValue.stringValue]]
+    : []), [[7, '59-60'], [12, '72']]);
+
+  const [blockedGrid, blockedRaw] = makeGrid(['50-55', '53-59', '59-60'], 'F5');
+  const blocked = planFolios(TAB, blockedGrid, { cell: 'F5' }, blockedRaw);
+  assert.deepEqual(blocked.issues.map(issue => issue.cell), ['F5', 'F6', 'F7']);
+  assert.equal(blocked.requests.some(request => request.updateCells), false);
 });
 
 test('local report import restores issues and duplicate links from an exported Excel file', async () => {

@@ -66,7 +66,8 @@ export function readFolio(data = {}) {
       normalized = canonical;
     }
   }
-  return { text, start, end, writable, error: '', normalized };
+  const kind = list ? 'list' : match[2] === undefined ? 'single' : 'range';
+  return { text, start, end, kind, startText: match?.[1], writable, error: '', normalized };
 }
 
 export function planFolios(tab, grid, options, raw = []) {
@@ -89,14 +90,18 @@ export function planFolios(tab, grid, options, raw = []) {
   const issues = new Map();
   const edits = new Map();
   let previous = null;
+  let next = readFolio(cells.get(firstRow) ?? {});
 
   for (let row = firstRow; row < stop; row++) {
-    const entry = readFolio(cells.get(row) || {});
+    const entry = next;
+    const nextRow = row + 1;
+    next = nextRow < stop ? readFolio(cells.get(nextRow) ?? {}) : null;
     if (entry.error) {
       issues.set(row, { cell: `${letter}${row + 1}`, value: entry.text, reason: entry.error });
       continue;
     }
-    const { start, end, text, normalized } = entry;
+    const { start, text } = entry;
+    let { end, normalized } = entry;
     if (previous !== null) {
       const [prevRow, prevEnd, prevText] = previous;
       if (start < prevEnd) {
@@ -127,8 +132,16 @@ export function planFolios(tab, grid, options, raw = []) {
         });
       }
     }
-    if (normalized !== null && !issues.has(row)) {
-      edits.set(row, normalized);
+    if (!issues.has(row)) {
+      if (entry.writable && next && !next.error && next.start > start) {
+        const missingEnd = entry.kind === 'single' && next.start > start + 1;
+        const sharedBoundary = entry.kind === 'range' && end === next.start;
+        if (missingEnd || sharedBoundary) {
+          end = next.start - 1;
+          normalized = end === start ? entry.startText : `${entry.startText}-${end}`;
+        }
+      }
+      if (normalized !== null) edits.set(row, normalized);
     }
     previous = [row, end, text];
   }
@@ -148,11 +161,13 @@ export function planFolios(tab, grid, options, raw = []) {
     });
   }
   const orderedRows = [...issues.keys()].sort((a, b) => a - b);
-  for (const block of consecutiveRows(orderedRows)) {
-    requests.push(
-      fmt(rng(sheetId, block[0], block[block.length - 1] + 1, column, column + 1),
-        { backgroundColorStyle: { rgbColor: RED } }, ['backgroundColorStyle']),
-    );
+  if (options.highlight_errors !== false) {
+    for (const block of consecutiveRows(orderedRows)) {
+      requests.push(
+        fmt(rng(sheetId, block[0], block[block.length - 1] + 1, column, column + 1),
+          { backgroundColorStyle: { rgbColor: RED } }, ['backgroundColorStyle']),
+      );
+    }
   }
   const orderedIssues = orderedRows.map(row => issues.get(row));
   const detail = `Từ ${address}, chuẩn hóa ${edits.size} ô, phát hiện ${orderedIssues.length} ô lỗi.`;
