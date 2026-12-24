@@ -187,8 +187,8 @@
 <style>
   .formatbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 0;min-width:0;--ui-control:24px;--ui-icon:16px}
   .formatbar :global(.ui-select){height:var(--ui-control)}
-  .size{width:46px;height:var(--ui-control);box-sizing:border-box;padding:0 5px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);font:12px var(--ui-font)}
+  .size{width:46px;height:var(--ui-control);box-sizing:border-box;padding:0 5px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);font: inherit}
   .size:disabled{opacity:.5}
-  .formatbar :global(.notes-open){color:#9a3412;font-weight:600}
-  .formatbar :global(.notes-resolved){color:#166534;font-weight:600}
+  .formatbar :global(.notes-open){color:var(--ui-warm);font-weight:600}
+  .formatbar :global(.notes-resolved){color:var(--ui-success);font-weight:600}
 </style>

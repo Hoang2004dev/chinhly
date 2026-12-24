@@ -106,16 +106,16 @@
 </div>
 
 <style>
-  .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:#c5ccd2 transparent;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
-  .tabs::-webkit-scrollbar{height:4px}.tabs::-webkit-scrollbar-thumb{background:#c5ccd2}.tabs::-webkit-scrollbar-track{background:transparent}
-  .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:180px;height:26px;box-sizing:border-box;border:1px solid transparent;border-bottom:2px solid var(--tab-color);border-radius:4px;background:transparent;color:#3c4043}
-  .tab-item:not(.current):hover{background:var(--ui-hover,#e8ecf1)}.tab-item.done:not(.current){background:#eef1f4;color:#27303a}.tab-item.current{background:var(--ui-surface,#ffffff);color:var(--ui-accent,#107c41);border-color:var(--ui-border,#e1e5eb);border-bottom:2px solid var(--tab-color);box-shadow:0 1px 2px #0f172a0d}
-  .done-mark{flex:none;margin-right:4px;font-size:11px;font-weight:700;color:#111827}.tab-item.current .done-mark{color:var(--ui-accent,#107c41)}
-  button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;height:24px;background:transparent;box-shadow:none}
+  .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--ui-border-strong) transparent;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
+  .tabs::-webkit-scrollbar{height:4px}.tabs::-webkit-scrollbar-thumb{background:var(--ui-border-strong)}.tabs::-webkit-scrollbar-track{background:transparent}
+  .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:180px;height:26px;box-sizing:border-box;border:1px solid transparent;border-bottom:2px solid var(--tab-color);border-radius:4px;background:transparent;color:var(--ui-muted)}
+  .tab-item:not(.current):hover{background:var(--ui-hover,#e8ecf1)}.tab-item.done:not(.current){background:var(--ui-hover);color:var(--ui-text)}.tab-item.current{background:var(--ui-surface,#ffffff);color:var(--ui-accent,#107c41);border-color:var(--ui-border,#e1e5eb);border-bottom:2px solid var(--tab-color);box-shadow:0 1px 2px #0f172a0d}
+  .done-mark{flex:none;margin-right:4px;font-size:var(--fs-small);font-weight:700;color:var(--ui-text)}.tab-item.current .done-mark{color:var(--ui-accent,#107c41)}
+  button{display:flex;align-items:center;font: inherit;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;height:24px;background:transparent;box-shadow:none}
   .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
   .tab-label:hover:enabled{background:transparent;border:0}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
   button[draggable="true"]{cursor:grab}.is-dragging button{cursor:grabbing}.dragged{opacity:.4}
   .drop-before::before,.drop-after::after{content:"";position:absolute;top:1px;bottom:1px;width:2px;background:#1a73e8;pointer-events:none}.drop-before::before{left:-1px}.drop-after::after{right:-1px}
-  button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #2177a6;outline-offset:-2px}
+  button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}
 </style>

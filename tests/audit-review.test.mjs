@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { kindCounts, filterIssues, selectAll, setSelected, countSelected, mergeSelection, stepIssue, auditSignature, issueText, problemRows } from '../src/lib/audit-review.js';
+import { kindCounts, filterIssues, selectAll, setSelected, countSelected, mergeSelection, reviewRows, stepIssue, auditSignature, issueText, problemRows } from '../src/lib/audit-review.js';
 import { createHighlightTask } from '../src/lib/catalog-highlights.js';
 import { buildIssueReport } from '../src/lib/issue-report.js';
 
@@ -78,4 +78,32 @@ test('a rechecked sheet can still be filled; without the recheck a stale preview
   report = await task.scan({ columns: ['A'] });
   b.sheets[1].name = 'đổi';
   await assert.rejects(task.refresh(report, ['2']), /đổi tên/);
+});
+
+test('filtered navigation can cross an already corrected sheet and search full text and suggestions', () => {
+  const data = [
+    row('1', [issue('G5', { blocked:'review', suggestion:'Bổ sung tờ số' })]),
+    row('2', [issue('A5')]),
+    row('3', [issue('D6', { blocked:'review', fullValue:'Trích yếu đầy đủ' })])
+  ];
+  assert.equal(kindCounts(data).review, 2);
+  const groups = filterIssues(data, { kind:'review' });
+  const visible = reviewRows(data, groups);
+  const current = { id:'2', address:'D5', r:5, c:4 };
+  assert.equal(stepIssue(visible, current, -1).issue.address, 'G5');
+  assert.equal(stepIssue(visible, current, 1).issue.address, 'D6');
+  assert.equal(filterIssues(data, { query:'bo sung' })[0].row.id, '1');
+  assert.equal(filterIssues(data, { query:'day du' })[0].row.id, '3');
+  assert.match(issueText(groups), /Gợi ý: Bổ sung tờ số/);
+  assert.equal(countSelected(selectAll(data), groups).total, 0);
+});
+
+test('changing year, attachment header or a formula invalidates the audit', () => {
+  const model = { maxRow:5, cells:{ A5:{ text:'1' } } };
+  const signatures = new Set([auditSignature(model)]);
+  for (const [address, value] of [['A3',{ text:'Năm: 2024' }],['H4',{ text:'MSHSKT' }],['A5',{ text:'1', formula:'ROW()-4' }]]) {
+    model.cells[address] = value;
+    signatures.add(auditSignature(model));
+  }
+  assert.equal(signatures.size, 4);
 });

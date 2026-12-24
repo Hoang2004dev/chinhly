@@ -32,7 +32,7 @@ function eachCell(ranges, last, visit) {
   }
 }
 
-async function highlightView(model, sheet) {
+async function highlightView(model, sheet, detailed) {
   const base = await catalogBase(model, sheet);
   const cells = Object.create(null), records = [];
   const merges = sheet.merges ?? base.merges;
@@ -44,7 +44,7 @@ async function highlightView(model, sheet) {
   function collect(address) {
     if (!/^[A-H]\d+$/.test(address)) return;
     const r = Number(address.slice(1)), c = address.charCodeAt(0) - 64;
-    if (r < 5) return;
+    if (r < 5 && !(detailed && (address === 'A3' || address === 'H4'))) return;
     if (inherited) inherited[r] = 1;
     const original = base.cells[address], patch = sheet.edits.get(address), edit = patch?.value;
     const index = original?.styleIndex ?? base.rowStyles[r] ?? base.columnStyles[c] ?? 0;
@@ -53,9 +53,12 @@ async function highlightView(model, sheet) {
       : original?.emptyResult ? '' : original?.text ?? '';
     const date = c === 3 && (numeric || (!edit && original?.numericResult)) && nonstandardDate(model.styles, index, text);
     if (date) text = date.text;
-    if (TARGET_COLUMNS.includes(c)) {
+    if (detailed || TARGET_COLUMNS.includes(c)) {
       const fill = (patch?.format?.fill !== undefined ? patch.format.fill : model.styles.display(index).fill) || '';
-      if (text || fill || original?.emptyResult) cells[address] = { ...date, text, fill:fill.toUpperCase() };
+      if (text || fill || original?.emptyResult) {
+        cells[address] = { ...date, text, fill:fill.toUpperCase() };
+        if (detailed && (edit ?? original)?.formula) cells[address].formula = true;
+      }
     } else if (text.trim()) {
       // Keep D:E and G:H presence for record and merge detection.
       cells[address] = present;
@@ -88,6 +91,7 @@ async function highlightView(model, sheet) {
   });
   return {
     id:sheet.id, name:sheet.name, cells, merges, maxCol,
+    ...(detailed && {date1904: !!model.date1904}),
     protected:model.readOnly || base.protected, truncated:!!base.truncatedRows,
     signature:await catalogFingerprint(sheet, base, merges, records, maxCol)
   };
@@ -95,10 +99,10 @@ async function highlightView(model, sheet) {
 
 export async function readHighlights(model, tabs) {
   const views = [];
-  for (const {id, name} of tabs) {
+  for (const {id, name, detailed = false} of tabs) {
     const sheet = model.get(id);
     if (sheet.name !== name) throw Error('Tên sheet đã thay đổi. Hãy kiểm tra lại trước khi tô màu.');
-    views.push(await highlightView(model, sheet));
+    views.push(await highlightView(model, sheet, detailed));
   }
   return views;
 }

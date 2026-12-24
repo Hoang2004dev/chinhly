@@ -231,9 +231,9 @@
 </dialog>
 
 <style>
-  .samples { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 0 16px 8px 32px; font-size: 12px; }
+  .samples { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 0 16px 8px 32px; font-size: var(--fs); }
   label { margin-top: 7px; flex-wrap: wrap; cursor: pointer; }
-  .samples span { background: #f1f6fa; border-radius: 4px; padding: 4px 7px; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .samples b { color: #24577b; margin-right: 4px; }
-  .samples strong { color: #116144; }
+  .samples span { background: var(--ui-accent-soft); border-radius: 4px; padding: 4px 7px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .samples b { color: var(--ui-accent); margin-right: 4px; }
+  .samples strong { color: var(--ui-success); }
 </style>

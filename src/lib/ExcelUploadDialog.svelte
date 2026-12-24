@@ -281,10 +281,10 @@
 </dialog>
 
 <style>
-  .small-note { color: #4a5b6b; font-size: 12px; }
-  .dup { color: #7a5000; font-weight: 600; font-size: 12px; }
+  .small-note { color: var(--ui-muted); font-size: var(--fs); }
+  .dup { color: var(--ui-warm); font-weight: 600; font-size: var(--fs); }
   .row .name { width: 210px; }
   label.row { cursor: pointer; }
-  label.row.blocked { cursor: default; background: #fafbfc; }
-  .row.blocked .name { color: #6b7a88; }
+  label.row.blocked { cursor: default; background: var(--ui-ribbon); }
+  .row.blocked .name { color: var(--ui-muted); }
 </style>

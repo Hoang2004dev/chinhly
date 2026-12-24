@@ -335,3 +335,33 @@ test('highlight batches reject invalid coordinates, merges, locked ranges and un
     assert.equal(unsafe.status().dirty, false);
   }
 });
+
+test('detailed local scans read metadata and formula flags through preview, fill and undo', async () => {
+  const data = [
+    '<row r="3"><c r="A3" t="str"><v>Năm: 2024</v></c></row>',
+    '<row r="4"><c r="H4" t="str"><v>MSHSKT</v></c></row>',
+    '<row r="5"><c r="A5"><f>ROW()-4</f><v>1</v></c><c r="B5"><v>1</v></c>',
+    '<c r="C5" t="str"><v>31/04/2024</v></c><c r="D5" t="str"><v>Hồ sơ</v></c>',
+    '<c r="G5" t="str"><v>Ghi chú cũ</v></c><c r="H5"><v>3</v></c></row>'
+  ].join('');
+  const model = await workbook(shortSheet, sheetXml(data));
+  const [tab] = model.info().sheets;
+  const provider = new LocalWorkbookProvider(model);
+  const detailed = [{ ...tab, detailed:true }];
+  const [before] = await model.readHighlights(detailed);
+  assert.equal(before.cells.A3.text, 'Năm: 2024');
+  assert.equal(before.cells.H4.text, 'MSHSKT');
+  assert.equal(before.cells.A5.formula, true);
+  assert.equal(before.cells.D5.text, 'Hồ sơ');
+  const task = createHighlightTask(provider, 'temporary', tab.id);
+  const report = await task.scan({ scope:'current', detailed:true, columns:['A','C','G','H'] });
+  assert.deepEqual(report.rows[0].issues.map(i => i.address), ['A5','C5','G5']);
+  assert.equal((await task.apply(report)).rows[0].status, 'applied');
+  const [after] = await model.readHighlights(detailed);
+  assert.equal(after.cells.C5.fill, red);
+  assert.deepEqual(after.cells.G5, before.cells.G5);
+  assert.equal(provider.undo().dirty, false);
+  assert.deepEqual((await model.readHighlights(detailed))[0].cells, before.cells);
+  await model.edit(tab.id, [{r:3,c:1,value:'Năm: 2025'}]);
+  assert.notEqual((await model.readHighlights(detailed))[0].signature, before.signature);
+});

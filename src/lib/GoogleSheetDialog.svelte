@@ -322,33 +322,31 @@
 <style>
   .gsheet-dialog { width: min(660px, 95vw); }
   .gsheet-dialog form { display: flex; flex-direction: column; justify-content: flex-start; gap: 6px; margin: 0; }
-  .gsheet-dialog label, h3 { font-weight: 600; font-size: 13px; }
+  .gsheet-dialog label, h3 { font-weight: 600; font-size: var(--fs); }
   .url-row { display: flex; gap: 8px; }
   .url-row input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; }
-  .go { padding: 6px 14px; border-radius: 6px; background: #188038; border-color: #188038; color: #fff; font-weight: 600; }
-  .go:hover:enabled { background: #126b2e; border-color: #126b2e; }
-  .google-btn { padding: 6px 12px; border-radius: 6px; background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
-  .google-btn:hover:enabled { background: #1557b0; border-color: #1557b0; }
+  .go, .google-btn { padding: 6px 14px; border-radius: 6px; background: var(--ui-action); border-color: var(--ui-action); color: #fff; font-weight: 600; }
+  .go:hover:enabled, .google-btn:hover:enabled { background: var(--ui-action-hover); border-color: var(--ui-action-hover); }
   .note { overflow-wrap: anywhere; }
   .fix { margin-top: 6px; }
-  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #d5dce2; border-radius: 8px; background: #f8fafc; }
+  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-ribbon); }
   .who { flex: 1; min-width: 200px; display: flex; flex-direction: column; }
-  .who b { font-size: 12.5px; overflow-wrap: anywhere; }
-  .config-form textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 7px 9px; border-radius: 6px; font-family: Consolas, monospace; }
+  .who b { font-size: var(--fs); overflow-wrap: anywhere; }
+  .config-form textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 7px 9px; border-radius: 6px; font-family: var(--mono-font); font-size: var(--fs-mono); }
   .body > .recent { flex: 1 0 220px; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
   h3 { margin: 0; }
-  .list { flex: 1 1 0; min-height: 0; overflow: auto; border: 1px solid #d5dce2; border-radius: 8px; }
-  h4 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 5px 12px; background: #f1f5f9; color: #4a5b6b; font-size: 11.5px; font-weight: 600; }
-  .item { display: flex; align-items: center; gap: 2px; padding-right: 6px; border-bottom: 1px solid #eef1f4; }
-  .item:hover, .item:focus-within { background: #f1f7fb; }
-  .item.current { background: #e6f4ea; }
+  .list { flex: 1 1 0; min-height: 0; overflow: auto; border: 1px solid var(--ui-border); border-radius: 8px; }
+  h4 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 5px 12px; background: var(--ui-ribbon); color: var(--ui-muted); font-size: var(--fs-small); font-weight: 600; }
+  .item { display: flex; align-items: center; gap: 2px; padding-right: 6px; border-bottom: 1px solid var(--ui-border); }
+  .item:hover, .item:focus-within { background: var(--ui-hover); }
+  .item.current { background: var(--ui-success-soft); }
   .open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 12px; border: 0; background: transparent; text-align: left; }
   .open:hover:enabled, .open:active:enabled { background: transparent; }
   .open:focus-visible { outline-offset: -2px; }
   .title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-  .icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #5b6b7b; }
-  .icon:hover:enabled { background: #dfe9f0; color: #0f172a; }
-  .icon.on { color: #225e85; }
+  .icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ui-muted); }
+  .icon:hover:enabled { background: var(--ui-hover); color: var(--ui-text); }
+  .icon.on { color: var(--ui-accent); }
   .undo { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .undo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

@@ -4,9 +4,21 @@ Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
 Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
 
 THANH CÔNG CỤ (RIBBON)
-   Lệnh chia theo tab: Trang chủ, Định dạng, Đối chiếu, Công cụ hồ sơ, Hiển thị.
-   Góc trái luôn có Lưu / Lưu bản sao; góc phải có Cài đặt (bánh răng) và Trợ giúp (?).
+   Giao diện mặc định là Sáng. Mở Cài đặt (bánh răng ở góc trên bên phải)
+   → Giao diện → Sáng hoặc Tối. Lựa chọn được lưu trên máy. Bảng tính và
+   trang PDF vẫn hiển thị màu của tài liệu.
+   Thanh bên có Trang chủ, Định dạng, Đối chiếu, Công cụ hồ sơ, Hiển thị,
+   Kiểm tra lỗi, Tìm sheet và danh sách sheet. Chấm đen đánh dấu sheet đã xong.
+   Khi thanh bên mở rộng, gõ tên sheet (có thể bỏ dấu) để lọc danh sách ngay tại chỗ.
+   Nhấn Enter để mở kết quả đầu tiên, Esc để xóa từ khóa. Tích “Chỉ sheet chưa xong”
+   để ẩn các sheet đã đánh dấu xong. Thanh trạng thái hiển thị tên sheet và địa chỉ ô.
+   Bấm nút ở góc trên bên trái để thu gọn hoặc mở rộng thanh bên.
+   Bấm Tìm trong Excel trên thanh trên cùng hoặc nhấn Ctrl+F để tìm nội dung.
    Nhấp đúp vào tab hoặc nhấn Ctrl+F1 để thu gọn/mở lại. Rê chuột vào nút để xem tên và phím tắt.
+   Trong Đối chiếu → Dò số tờ, nhập 12 để tìm cả dòng ghi 10–14 ở cột F.
+   Có thể nhập khoảng tờ hoặc hậu tố. Bấm dòng khớp để đến ô, hoặc nhấn Enter để đến dòng đầu.
+   Trong Công cụ hồ sơ → Quét nhanh sheet này, ứng dụng đọc A, B, C, F của sheet
+   đang mở (tên bắt đầu bằng số). Để chọn phạm vi và cột khác, mở Kiểm tra lỗi hồ sơ.
    Thanh kéo thu phóng Excel nằm ở góc dưới bên phải.
 
 1. Mở Excel (.xlsx/.xlsm) và PDF trong tab Trang chủ.
@@ -83,14 +95,16 @@ THANH CÔNG CỤ (RIBBON)
    Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.
    Khôi phục STT cho xem trước lượt gần nhất trên máy theo đường dẫn tệp
    Excel hoặc mã bảng Google Sheets. Tab đã thay đổi sẽ được bỏ qua.
-8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ.
+8. Bấm Kiểm tra lỗi ở thanh bên hoặc vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ.
    Chọn sheet đang mở, tất cả sheet, từng sheet (tìm theo tên, lọc theo màu)
    hoặc “Từ tab… đến tab…”. Khoảng tab gồm cả hai đầu và các tab ở giữa
    theo thứ tự trong bảng. Chỉ quét tab hiển thị có tên bắt đầu bằng số.
    Khi chọn tất cả hoặc một khoảng tab, bạn có thể lọc thêm theo màu tab.
    Chọn nội dung cần kiểm tra rồi bấm Quét. Bước này chỉ đọc dữ liệu.
-   Ứng dụng quét từ dòng 5, bỏ qua dòng trống không có STT và phần STT
-   đánh sẵn sau dòng cuối có dữ liệu ở B–H.
+   Ứng dụng nhớ chế độ và cột đã chọn. Dữ liệu bắt đầu từ dòng 5.
+   Phần STT đánh sẵn sau dòng cuối có dữ liệu ở B–H được bỏ qua.
+
+   Quét nhanh · A, B, C, F
    - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.
    - B · Số, ký hiệu bắt buộc có số ở đầu. Chấp nhận 123 hoặc 123/QĐ.
      Được phép nhảy số. Trong dãy 1, 3, 5, 7, 6 chỉ số 6 bị báo giảm.
@@ -103,18 +117,39 @@ THANH CÔNG CỤ (RIBBON)
      Nếu sau 1-2 là 4-6, ứng dụng báo thiếu tờ 3 tại ô ghi 4-6.
      Nếu F6 trống, ứng dụng báo cả F6 và F5 vì chưa xác định được tờ cuối
      của hồ sơ trước.
-   Bước “Xem lỗi”: lọc theo loại lỗi, ô trống hoặc gõ để tìm sheet, ô, nội dung.
+
+   Kiểm tra chuyên sâu A–H
+   - A · Dò STT đặt bằng công thức, dòng trống giữa bảng và năm ở A3.
+   - B · Kiểm tra trùng, lùi, nhảy số theo từng dãy ký hiệu. Chấp nhận
+     số phụ như 5a, 5b, 38/1 và phụ lục có ghi kèm theo văn bản mẹ.
+   - C · So với năm ở A3 hoặc năm chủ đạo. Ngày thiếu thông tin như
+     02/2024 hoặc 2024 đúng năm được đưa vào danh sách cần đối chiếu.
+   - D, E · Dò trích yếu trùng, chính tả, mẫu hộ tịch, họ tên, loại văn bản,
+     tên cơ quan và địa danh.
+   - F · Kiểm tra tờ đầu, khoảng tờ, số vọt cao, nghi nhầm chữ số 7 và 8.
+     Nếu tờ 1 đứng trước tờ 4, hãy đối chiếu khoảng 1-3 với PDF.
+   - G · Gợi ý bổ sung lý do cho ô đỏ và lỗi phát hiện ở B, C, F,
+     giữ ghi chú đã có. Dùng “Chép gợi ý” rồi dán vào ô sau khi đối chiếu.
+   - H · Kiểm tra tiêu đề H4, mã trùng, dấu phân cách và cách ghi BHYT.
+   Chế độ chuyên sâu giữ màu nền đã đánh dấu thủ công.
+
+   Trong bước “Xem lỗi”, lọc theo cột, ô trống, mục “Cần đối chiếu”
+   hoặc gõ để tìm sheet, ô, nội dung, lý do và gợi ý.
    Bấm vào một lỗi (hoặc “Sửa lần lượt”) để tới ô đó. Danh sách chuyển xuống
    dưới bảng để bạn sửa ngay. Sửa xong, sheet đó được tự kiểm tra lại và lỗi
-   đã sửa biến mất khỏi danh sách. Bấm “Lỗi tiếp” để đi tiếp, tự sang sheet khác.
+   đã sửa biến mất khỏi danh sách. Bấm “Lỗi tiếp” để đi đến lỗi khớp bộ lọc
+   tiếp theo, kể cả ở sheet khác. Nếu đọc lại dữ liệu gặp lỗi, bấm “Thử lại”
+   để cập nhật kết quả trước khi tô màu hoặc tạo báo cáo.
    Nếu đang bật Chữ nổi đúng hồ sơ, PDF mở theo trang của hàng có lỗi.
    Bấm “Danh sách” để quay lại danh sách đầy đủ.
-   Muốn đánh dấu: mọi lỗi được tích sẵn, bỏ tích ô không muốn tô rồi bấm Tô đỏ.
+   Các ô có thể tô ở A, B, C, F được tích sẵn. Bỏ tích ô muốn bỏ qua rồi bấm
+   Tô đỏ. Mục “Cần đối chiếu” dành cho việc xem và kiểm tra thủ công.
    Khi đang lọc, “Chỉ giữ mục đang lọc” bỏ tích mọi lỗi khác. Ứng dụng chỉ đổi
    nền ô đã tích, giữ nguyên giá trị, STT và thứ tự hồ sơ.
    “Chép danh sách” chép các lỗi đang hiện để dán vào Excel hoặc tin nhắn.
    Ô gộp, ô bị khóa và ô đã có nền đỏ vẫn được báo lỗi nhưng không tô lại.
-   Với Google Sheets, bấm Tạo tab Report để lưu mọi lỗi đã quét vào tab mới,
+   Với bảng chỉ đọc, dùng “Xem lần lượt” hoặc “Chép danh sách”.
+   Khi có quyền ghi Google Sheets, bấm Tạo tab Report để lưu mọi lỗi vào tab mới,
    kể cả ô chưa chọn. Tên tab kèm ngày giờ tạo theo giờ Việt Nam.
    Bấm Mở tab Report để xem hoặc Đóng để tiếp tục ở tab đang mở.
    Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.

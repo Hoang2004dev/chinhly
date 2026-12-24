@@ -154,10 +154,10 @@
 
 <style>
   table { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
-  th, td { padding: 7px 12px; border-bottom: 1px solid #e6edf2; }
-  th { position: sticky; top: 0; background: #f2f6fa; color: #455d72; font-size: 12px; }
-  th:is(:first-child, :nth-child(4)), td:is(:first-child, :nth-child(4)) { width: 76px; text-align: right; color: #52697b; }
-  th:last-child, td:last-child { width: 190px; font-size: 12px; }
+  th, td { padding: 7px 12px; border-bottom: 1px solid var(--ui-border); }
+  th { position: sticky; top: 0; background: var(--ui-ribbon); color: var(--ui-muted); font-size: var(--fs); }
+  th:is(:first-child, :nth-child(4)), td:is(:first-child, :nth-child(4)) { width: 76px; text-align: right; color: var(--ui-muted); }
+  th:last-child, td:last-child { width: 190px; font-size: var(--fs); }
   td { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
-  .changed td:nth-child(3) { background: #eef8f4; color: #146347; font-weight: 600; }
+  .changed td:nth-child(3) { background: var(--ui-success-soft); color: var(--ui-success); font-weight: 600; }
 </style>

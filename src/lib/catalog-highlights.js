@@ -1,9 +1,11 @@
 import { createCatalogTask, fingerprint, isCatalogTab, outcome, tabRef, tabsForScope, MAX_TABS } from './catalog-batch.js';
 import { buildIssueReport } from './issue-report.js';
 import { tabColorKey } from './tab-color-filter.js';
+import { checkDetailed } from './catalog-detailed.js';
 
 const FIRST = 5;
-const COLUMNS = ['A','B','C','F'];
+export const QUICK_COLUMNS = Object.freeze(['A','B','C','F']);
+const ALL_COLUMNS = [...'ABCDEFGH'];
 const RED = '#EA3323';
 const display = cell => String(cell?.text ?? '');
 const normalizedDigits = digits => digits.replace(/^0+(?=\d)/, '');
@@ -23,11 +25,14 @@ function scopeSettings({scope = 'all', fromId, toId, tabColors = null, tabIds}) 
 }
 
 function settings(options = {}) {
-  const {columns = COLUMNS, mode = 'check'} = options;
+  const mode = options.mode ?? 'check';
+  const detailed = mode === 'check' && options.detailed === true;
+  const allowed = detailed ? ALL_COLUMNS : QUICK_COLUMNS;
+  const {columns = allowed} = options;
   if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
-  if (!columns.every(c => COLUMNS.includes(c))) throw Error('Chỉ có thể kiểm tra cột A, B, C và F.');
+  if (!columns.every(c => allowed.includes(c))) throw Error('Cột kiểm tra không hợp lệ trong chế độ này.');
   if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
-  return {...scopeSettings(options), columns:[...new Set(columns)], mode};
+  return {...scopeSettings(options), columns:[...new Set(columns)], mode, detailed};
 }
 
 const matchesTab = (tab, options) => (options.scope === 'current' || isCatalogTab(tab)) &&
@@ -81,22 +86,21 @@ function checkSymbols(rows, flag) {
   }
 }
 
+function dateError(text, wrongFormat) {
+  if (!text.trim()) return 'Thiếu ngày tháng.';
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!m || wrongFormat) return 'Cần ghi ngày/tháng/năm, ví dụ 2/12/2022 hoặc 05/09/2024.';
+  const day = Number(m[1]), month = Number(m[2]), year = Number(m[3]);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [0,31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31];
+  if (!year || !days[month] || day < 1 || day > days[month])
+    return 'Ngày không tồn tại trên lịch.';
+}
+
 function checkDates(rows, flag) {
   for (const row of rows) {
-    if (!row.C.trim()) {
-      flag(row, 'C', 'Thiếu ngày tháng.');
-      continue;
-    }
-    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(row.C);
-    if (!m || row.wrongDateFormat) {
-      flag(row, 'C', 'Cần ghi ngày/tháng/năm, ví dụ 2/12/2022 hoặc 05/09/2024.');
-      continue;
-    }
-    const day = Number(m[1]), month = Number(m[2]), year = Number(m[3]);
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    const days = [0,31,leap ? 29 : 28,31,30,31,30,31,31,30,31,30,31];
-    if (!year || !days[month] || day < 1 || day > days[month])
-      flag(row, 'C', 'Ngày không tồn tại trên lịch.');
+    const reason = dateError(row.C, row.wrongDateFormat);
+    if (reason) flag(row, 'C', reason);
   }
 }
 
@@ -165,7 +169,7 @@ function selectHighlights({selection, onlyBlank = false}) {
 }
 
 export async function planHighlights(sheet, options = {}) {
-  const {columns} = settings(options);
+  const {columns, detailed} = settings(options);
   const skip = reason => outcome(sheet,'skipped',reason);
   if (!/^\d/.test(sheet.name)) return skip('Tên tab không bắt đầu bằng số.');
   if (sheet.truncated) return skip('Dữ liệu vượt phạm vi kiểm tra.');
@@ -174,7 +178,7 @@ export async function planHighlights(sheet, options = {}) {
   const {cells} = sheet;
   let last = 0;
   for (const address in cells) {
-    if (/^[B-H]\d+$/.test(address) && display(cells[address]).trim())
+    if (/^[B-H]\d+$/.test(address) && Number(address.slice(1)) >= FIRST && display(cells[address]).trim())
       last = Math.max(last, Number(address.slice(1)));
   }
   if (last > 100000) return skip('Có dữ liệu sau dòng 100.000.');
@@ -185,42 +189,61 @@ export async function planHighlights(sheet, options = {}) {
     if (mask) for (let r = Math.max(FIRST,m.r1); r <= Math.min(last,m.r2); r++) merged[r] |= mask;
   }
   // Do not let the selected columns change the set of records being reviewed.
-  // Ignore separator rows, merged section titles and a pre-numbered empty tail.
+  // A pre-numbered empty tail never extends the data. Detailed scans also
+  // report gaps within the data, once per row, and skip merged headings.
   const rows = [];
+  const issuesByAddress = new Map();
   for (let r = FIRST; r <= last; r++) {
     const A = display(cells['A'+r]);
-    if (!/^\d+$/.test(A.trim()) && !['B','C','D','E','F','H'].some(col =>
-        !(merged[r] & (1 << (col.charCodeAt(0)-65))) && display(cells[col+r]).trim())) continue;
-    rows.push({r,A,B:display(cells['B'+r]),C:display(cells['C'+r]),F:display(cells['F'+r]),wrongDateFormat:cells['C'+r]?.wrongDateFormat});
+    const data = ['B','C','D','E','F','H'].some(col =>
+      !(merged[r] & (1 << (col.charCodeAt(0)-65))) && display(cells[col+r]).trim());
+    if (detailed && !data) {
+      if (merged[r]) continue;
+      const G = display(cells['G'+r]);
+      if (G.trim()) {
+        if (columns.includes('G')) flag({r,G}, 'G', 'Dòng chỉ có ghi chú, cần đối chiếu vị trí.', true);
+      } else if (columns.includes('A')) {
+        flag({r,A}, 'A', A.trim() ? 'Dòng chỉ có STT, cần đối chiếu hồ sơ.' : 'Dòng trống giữa các hồ sơ.', true);
+      }
+      continue;
+    }
+    if (!detailed && !data && !/^\d+$/.test(A.trim())) continue;
+    const row = {r,A,B:display(cells['B'+r]),C:display(cells['C'+r]),F:display(cells['F'+r]),wrongDateFormat:cells['C'+r]?.wrongDateFormat};
+    if (detailed) for (const col of 'DEGH') row[col] = display(cells[col+r]);
+    rows.push(row);
   }
-  if (!rows.length) return outcome(sheet,'empty','Không có dòng hồ sơ từ dòng 5.');
+  if (!rows.length && !issuesByAddress.size) return outcome(sheet,'empty','Không có dòng hồ sơ từ dòng 5.');
 
-  const issuesByAddress = new Map();
-  function flag(row, kind, reason) {
+  function flag(row, kind, reason, review = false, suggestion) {
     const r = row.r, c = kind.charCodeAt(0)-64, address = kind + r;
     const existing = issuesByAddress.get(address);
     if (existing) {
       existing.reason += ' ' + reason;
+      if (suggestion) existing.suggestion = suggestion;
       return;
     }
     const fill = String(cells[address]?.fill || '').toUpperCase();
-    const blocked = c > sheet.maxCol ? 'missing'
+    const blocked = review || r < FIRST || !QUICK_COLUMNS.includes(kind) ? 'review'
+      : c > sheet.maxCol ? 'missing'
       : (merged[r] & (1 << (c-1))) ? 'merged'
       : sheet.protected || cells[address]?.locked ? 'locked'
-      : fill === RED ? 'red' : '';
+      : fill === RED || (detailed && fill === '#FF0000') ? 'red'
+      : detailed && fill && fill !== '#FFFFFF' ? 'colored' : '';
     const text = row[kind];
     const blank = !text.trim();
     const sample = blank ? '(trống)' : text.length > 120 ? text.slice(0,117)+'…' : text;
     const issue = {r,c,address,kind,sample,reason,blocked,blank,fill};
+    if (suggestion) issue.suggestion = suggestion;
     if (!blank && text.length > 120) issue.fullValue = text;
     issuesByAddress.set(address, issue);
   }
-  for (const column of columns) checks[column](rows,flag);
+  if (detailed) checkDetailed(sheet, rows, columns, flag, issuesByAddress, {checkSerial, dateError});
+  else for (const column of columns) checks[column](rows,flag);
   const issues = [...issuesByAddress.values()].sort((a,b) => a.r-b.r || a.c-b.c);
   const changes = issues.filter(issue => !issue.blocked);
   const red = issues.filter(issue => issue.blocked === 'red').length;
   const blocked = issues.length - changes.length - red;
-  const reason = [blocked && (blocked + ' ô gộp, bị khóa hoặc ngoài bảng.'),
+  const reason = [blocked && (blocked + (detailed ? ' ô chỉ đối chiếu hoặc được giữ màu.' : ' ô gộp, bị khóa hoặc ngoài bảng.')),
     red && (red + ' ô đã có nền đỏ.')].filter(Boolean).join(' ');
   // Keep already-red issues in the audit, but never rewrite their backgrounds.
   const beforeHash = await highlightHash(sheet,issues);
@@ -278,7 +301,9 @@ export function createHighlightTask(book, key, activeSheetId) {
   const task = createCatalogTask(book,key,{
     label:'kiểm tra lỗi hồ sơ', settings, plan:planHighlights, select:selectHighlights, acceptTab:matchesTab,
     get activeSheetId() { return typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId; },
-    read:(source,tabs) => source.readHighlights(tabs),
+    allowReadOnlyScan:true,
+    read:(source,tabs,settings) => source.readHighlights(settings.detailed
+      ? tabs.map(tab => ({...tab,detailed:true})) : tabs),
     write:(source,batches) => source.writeHighlights(batches),
     serialize:({r,c}) => ({r,c})
   });
@@ -332,26 +357,31 @@ export function createHighlightTask(book, key, activeSheetId) {
   // Applying a selection replaces the displayed results. Keep the original
   // scan so a report always covers the same findings, before or after filling.
   let snapshot = null;
+  const pendingRefresh = new Set();
   return {
     ...combined,
     async scan(options) {
       snapshot = null;
+      pendingRefresh.clear();
       const scannedAt = new Date().toISOString();
       const scan = await combined.scan(options);
       if (!scan.cancelled && options?.mode !== 'clear') snapshot = {...scan, scannedAt};
       return scan;
     },
     async refresh(report, ids) {
+      if (!snapshot || report.mode === 'clear') return combined.refresh(report, ids);
+      // Sau lỗi đọc, chờ kiểm tra lại đủ các sheet đã sửa rồi mới cho tạo Report.
+      for (const id of ids) pendingRefresh.add(id);
       const next = await combined.refresh(report, ids);
-      // Báo cáo không liệt kê lại các lỗi đã sửa sau khi quét.
-      if (snapshot && report.mode !== 'clear') {
-        const fresh = new Map(next.rows.filter(row => ids.includes(row.id)).map(row => [row.id, row]));
-        snapshot = {...snapshot, rows:snapshot.rows.map(row => fresh.get(row.id) || row)};
-      }
+      const fresh = new Map(next.rows.filter(row => ids.includes(row.id)).map(row => [row.id, row]));
+      for (const id of fresh.keys()) pendingRefresh.delete(id);
+      snapshot = {...snapshot, rows:snapshot.rows.map(row => fresh.get(row.id) || row)};
       return next;
     },
     async createReport() {
       if (!snapshot) throw Error('Hãy quét lỗi trước khi tạo tab Report.');
+      if (snapshot.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+      if (pendingRefresh.size) throw Error('Hãy kiểm tra lại các sheet đã sửa trước khi tạo tab Report.');
       return book.createIssueReport(key, buildIssueReport(snapshot));
     }
   };

@@ -2,9 +2,13 @@
    Để global vì bits-ui dựng menu/popover ở cuối body, ngoài phạm vi CSS của từng khung. */
 .ui-icon {flex:none;width:var(--ui-icon);height:var(--ui-icon)}
 
-.ui-btn {display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;box-sizing:border-box;min-width:var(--ui-control);height:var(--ui-control);padding:0 4px;border:1px solid transparent;border-radius:var(--ui-radius);background:transparent;color:var(--ui-text);font:12px var(--ui-font);white-space:nowrap;cursor:pointer}
-.ui-btn.has-text {padding:0 7px}
+.ui-btn {display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;box-sizing:border-box;min-width:var(--ui-control);height:var(--ui-control);padding:0 4px;border:1px solid transparent;border-radius:var(--ui-radius);background:transparent;color:var(--ui-text);font:inherit;white-space:nowrap;cursor:pointer}
+.ui-btn.has-text {padding:0 7px;font-weight:600}
+.ribbon-panel > .ui-group > .ui-btn.has-text,
+.ribbon-panel > .ui-group > .ui-split > .ui-btn {height:32px}
 .ui-btn:hover:enabled {background:var(--ui-hover);border-color:transparent}
+.ui-btn.primary-tool:enabled {background:var(--ui-accent-soft);color:var(--ui-accent-hover);border-color:var(--ui-accent-line)}
+.ui-btn.primary-tool:hover:enabled {background:var(--ui-action-hover);border-color:var(--ui-action-hover);color:white}
 .ui-btn:active:enabled {background:var(--ui-press)}
 .ui-btn.pressed, .ui-btn.pressed:hover:enabled, .ui-btn[data-state="open"] {background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent-hover)}
 .ui-btn.boxed {background:var(--ui-surface);border-color:var(--ui-border-strong)}
@@ -25,7 +29,7 @@
 .ui-row {display:flex;align-items:center;gap:2px}
 .ui-inline-sep {width:1px;height:16px;margin:0 3px;background:var(--ui-border);flex:none}
 
-.ui-popup {z-index:70;box-sizing:border-box;max-width:calc(100vw - 16px);border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:var(--ui-text);font:12.5px/1.4 var(--ui-font);outline:0}
+.ui-popup {z-index:70;box-sizing:border-box;max-width:calc(100vw - 16px);border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:var(--ui-text);font-family:var(--ui-font);font-size:var(--fs);line-height:1.4;outline:0}
 /* Lặp class để thắng [tabindex]:focus-visible trong style.css: mục đang chọn đã có nền riêng. */
 .ui-popup.ui-popup:focus-visible, .ui-menu-item.ui-menu-item:focus-visible {outline:0}
 .ui-menu {min-width:190px;max-height:var(--bits-dropdown-menu-content-available-height,80vh);padding:4px;overflow:auto}
@@ -34,17 +38,17 @@
 .ui-menu-item[data-highlighted] {background:var(--ui-hover)}
 .ui-menu-item[data-disabled] {opacity:.45;cursor:default}
 .ui-menu-item.danger {color:var(--ui-danger)}
-.ui-menu-item.danger[data-highlighted] {background:#fdf1f0}
+.ui-menu-item.danger[data-highlighted] {background:var(--ui-danger-soft)}
 .ui-menu-item .label {flex:1}
-.ui-menu-item kbd {margin-left:18px;color:var(--ui-muted);font:11px var(--ui-font)}
+.ui-menu-item kbd {margin-left:18px;color:var(--ui-muted);font-family:var(--mono-font);font-size:var(--fs-mono)}
 .ui-menu-item .slot {display:grid;place-items:center;flex:none;width:var(--ui-icon);height:var(--ui-icon)}
 .ui-menu-item[data-state="checked"] {font-weight:600}
-.ui-menu-head {padding:4px 8px 3px;color:var(--ui-muted);font-size:11px;font-weight:600}
+.ui-menu-head {padding:4px 8px 3px;color:var(--ui-muted);font-size:var(--fs-small);font-weight:600}
 .ui-menu-line {height:1px;margin:3px 2px;background:var(--ui-border)}
-.ui-menu-note {max-width:250px;margin:3px 8px 4px;color:var(--ui-muted);font-size:11.5px;line-height:1.35}
+.ui-menu-note {max-width:250px;margin:3px 8px 4px;color:var(--ui-muted);font-size:var(--fs-small);line-height:1.35}
 .ui-menu-note.err {color:var(--ui-danger)}
 
-.ui-tip {z-index:80;max-width:300px;padding:5px 8px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);box-shadow:0 4px 14px #1c283e24;color:var(--ui-text);font:12px/1.4 var(--ui-font);pointer-events:none}
+.ui-tip {z-index:80;max-width:300px;padding:5px 8px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:var(--ui-text);font-family:var(--ui-font);font-size:var(--fs);line-height:1.4;pointer-events:none}
 .ui-tip b {font-weight:600}
-.ui-tip kbd {margin-left:8px;color:var(--ui-muted);font:11px var(--ui-font)}
-.ui-tip span {display:block;color:var(--ui-muted);font-size:11.5px}
+.ui-tip kbd {margin-left:8px;color:var(--ui-muted);font-family:var(--mono-font);font-size:var(--fs-mono)}
+.ui-tip span {display:block;color:var(--ui-muted);font-size:var(--fs-small)}

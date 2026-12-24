@@ -23,13 +23,19 @@
   import ToolPopover from './lib/ui/ToolPopover.svelte';
   import ZoomSlider from './lib/ui/ZoomSlider.svelte';
   import {closePopups} from './lib/ui/popups.js';
-  import {AuditIcon,CloudIcon,EditBarIcon,ExcelIcon,FindFileIcon,FindSheetIcon,FolderIcon,FormatCatalogIcon,FullscreenIcon,HelpIcon,InfoIcon,KeyboardIcon,MarksIcon,MissingIcon,OverlayIcon,PdfIcon,PinIcon,PositionsIcon,PrintIcon,RedoIcon,ReloadIcon,ReplaceIcon,ResetIcon,SaveCopyIcon,SaveIcon,SearchIcon,SerialIcon,SettingsIcon,SortIcon,SplitIcon,SwapPanesIcon,UndoIcon,UploadIcon} from './lib/ui/icons.js';
+  import {HomeIcon,AuditIcon,CloudIcon,EditBarIcon,ExcelIcon,FindFileIcon,FindSheetIcon,FolderIcon,FormatCatalogIcon,FullscreenIcon,HelpIcon,InfoIcon,KeyboardIcon,MarksIcon,MissingIcon,OverlayIcon,PdfIcon,PinIcon,PositionsIcon,PrintIcon,RedoIcon,ReloadIcon,ReplaceIcon,ResetIcon,SaveCopyIcon,SaveIcon,SearchIcon,SerialIcon,SettingsIcon,SortIcon,SplitIcon,SwapPanesIcon,UndoIcon,UploadIcon} from './lib/ui/icons.js';
   import SelectMenu from './lib/ui/SelectMenu.svelte';
   import {createIntegrationHub} from './lib/services/connector-registry.js';
   import {registerWorkspaceTools} from './lib/services/register-workspace-tools.js';
   const STEP_PRESETS=[20,40,80,100,160,250,400,800].map(v=>({value:String(v),label:String(v)}));
   const ZOOM_PRESETS=[25,50,75,90,100,125,200,500];
-  const RIBBON_TABS=[{id:'home',label:'Trang chủ'},{id:'format',label:'Định dạng'},{id:'compare',label:'Đối chiếu'},{id:'records',label:'Công cụ hồ sơ'},{id:'view',label:'Hiển thị'}];
+  const RIBBON_TABS = [
+    {id:'home',label:'Trang chủ',icon:HomeIcon},
+    {id:'format',label:'Định dạng',icon:EditBarIcon},
+    {id:'compare',label:'Đối chiếu',icon:SwapPanesIcon},
+    {id:'records',label:'Công cụ hồ sơ',icon:FolderIcon},
+    {id:'view',label:'Hiển thị',icon:SplitIcon}
+  ];
   const integrationHub=createIntegrationHub();
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
@@ -51,7 +57,9 @@
   $: excelVisible=paneVisible(paneMode,'excel');
   $: pdfVisible=paneVisible(paneMode,'pdf');
   let sheetTabs=[];
-  let ribbonTab='home', ribbonCollapsed=false, formatHost=null;
+  let theme = 'light';
+  $: document.documentElement.dataset.theme = theme;
+  let ribbonTab='home', ribbonCollapsed=false, sidebarCompact=window.innerWidth < 1050, formatHost=null;
   function updateExcelState(next){
     // Editing/cursor updates must not invalidate the PDF folder's list of sheet matches.
     if(sheetTabs!==next.sheets)sheetTabs=next.sheets;
@@ -158,7 +166,7 @@
   }
   const tell=message=>{status=String(message)};
   function error(e){tell(e?.message||e)}
-  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,excelZoom,quickHighlightColor,quickComment,autoMatchSheet,ribbonTab,ribbonCollapsed}));return true;}catch{return false;}}
+  function remember(){try{localStorage.setItem('doi-chieu.view.v5',JSON.stringify({steps,keymap,split,swapped,editTools,enterDown,overlaySettings,paneMode,excelZoom,quickHighlightColor,quickComment,autoMatchSheet,ribbonTab,ribbonCollapsed,sidebarCompact,theme}));return true;}catch{return false;}}
   function readable(s){return s.split('+').map(key=>({Mod:mod,Alt:apple?'⌥':'Alt',Space:'Space',Plus:'[+]',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'})[key]||key).join('+')}
   function adjust(kind,text){steps={...steps,[kind]:stepValue(text,steps[kind])};remember()}
   function dialogOpen(){return !!document.querySelector('dialog[open]')}
@@ -481,10 +489,23 @@
   function toggleTools(){editTools=!editTools;excel?.setEditTools(editTools);remember()}
   $: recordsReady=!!excelFile&&!busy&&!state.frozen;
   function openGoogleDialog(){gsheetDialog.open(excelFile?.liveSync?excelFile.url:'')}
-  async function openCatalogTool(kind){
+  async function openCatalogTool(kind,quick=false){
     if(!excelFile||busy||overlayEditTarget)return;
-    try{await excel.openCatalogTool(kind,excelFile.serial_key);}
+    if(quick){revealPane('excel');await tick();}
+    try{await excel.openCatalogTool(kind,excelFile.serial_key,quick);}
     catch(e){error(e);}
+  }
+  async function openSheetFinder(){
+    if(!recordsReady||overlayEditTarget)return;
+    revealPane('excel');
+    await tick();
+    try{await excel.findSheet();}catch(e){error(e);}
+  }
+  async function findFolio(){
+    if(!recordsReady||overlayEditTarget)return;
+    revealPane('excel');
+    await tick();
+    try{await excel.findFolio();}catch(e){error(e);}
   }
   async function findExcel(replace=false){if(!excelFile||busy||overlayEditTarget)return;revealPane('excel');await tick();await excel.find(replace);}
   function inputFocus(node){return !!node?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]')}
@@ -538,7 +559,7 @@
     const fn={
       'Mod+O':()=>open('excel'),'Mod+Shift+O':()=>open('pdf'),'Mod+S':()=>saveCurrent(),
       'Mod+Shift+S':()=>saveCurrent(true),'Mod+F':()=>findExcel(false),'Mod+H':()=>findExcel(true),
-      'Mod+G':()=>excel?.findSheet(),'F5':()=>open('excel',true),'Shift+F5':()=>open('pdf',true),
+      'Mod+G':openSheetFinder,'F5':()=>open('excel',true),'Shift+F5':()=>open('pdf',true),
       'Mod+Shift+R':reset,'F11':fullscreen,'F1':()=>show(help),
       'Mod+F1':()=>{ribbonCollapsed=!ribbonCollapsed;remember();}
     }[code];
@@ -547,6 +568,7 @@
   onMount(()=>{
     try{
       const s=JSON.parse(localStorage.getItem('doi-chieu.view.v5')||'{}');
+      theme = s.theme === 'dark' ? 'dark' : 'light';
       steps={excel:stepValue(s.steps?.excel,80),pdf:stepValue(s.steps?.pdf,160)};
       keymap=normalizeKeymap(s.keymap);
       split=Math.max(18,Math.min(82,Number(s.split)||50));swapped=s.swapped===true;editTools=s.editTools!==false;enterDown=true;autoMatchSheet=s.autoMatchSheet!==false;
@@ -556,6 +578,7 @@
       excelZoom=typeof s.excelZoom==='number'&&Number.isFinite(s.excelZoom)&&s.excelZoom>=0.25&&s.excelZoom<=5?s.excelZoom:1;
       if(RIBBON_TABS.some(tab=>tab.id===s.ribbonTab))ribbonTab=s.ribbonTab;
       ribbonCollapsed=s.ribbonCollapsed===true;
+      if(typeof s.sidebarCompact==='boolean')sidebarCompact=s.sidebarCompact;
       excel.setEditTools?.(editTools);
       setPaneMode(normalizePaneMode(s.paneMode));
       excel.setZoomPercent(excelZoom*100);
@@ -598,8 +621,11 @@
 
 <svelte:window on:blur={endSplit}/>
 <Tooltip.Provider delayDuration={450} skipDelayDuration={250} ignoreNonKeyboardFocus disableHoverableContent>
-<main>
-  <Ribbon tabs={RIBBON_TABS} bind:value={ribbonTab} bind:collapsed={ribbonCollapsed} collapseKey={mod+'+F1'} inert={!!overlayEditTarget} onchange={remember}>
+<main class:compact={sidebarCompact}>
+  <Ribbon tabs={RIBBON_TABS} bind:compact={sidebarCompact}
+    sheets={sheetTabs} documentKey={excelFile?.spreadsheetId||excelFile?.id} sheetId={state.sheetId} doneCount={doneSheetCount} {pageInfo}
+    disabled={!recordsReady} onselect={id=>excel.selectSheet(id)} onfind={openSheetFinder}
+    onaudit={()=>openCatalogTool('highlights')} {mod} bind:value={ribbonTab} bind:collapsed={ribbonCollapsed} collapseKey={mod+'+F1'} inert={!!overlayEditTarget} onchange={remember}>
     {#snippet quick()}
       {#if excelFile?.liveSync}
       <button
@@ -641,8 +667,7 @@
           </span>
         </div>
         <div class="ui-group">
-          <ToolButton label="Tìm sheet" text shortcut={mod+'+G'} icon={FindSheetIcon} disabled={!excelFile||busy} onclick={()=>excel.findSheet()}/>
-          <ToolButton label="Tìm trong Excel" text="Tìm" shortcut={mod+'+F'} icon={SearchIcon} disabled={!excelFile||busy} onclick={()=>findExcel(false)}/>
+          <ToolButton label="Tìm sheet" text shortcut={mod+'+G'} icon={FindSheetIcon} disabled={!excelFile||busy} onclick={openSheetFinder}/>
           <ToolButton label="Thay thế" text shortcut={mod+'+H'} icon={ReplaceIcon} disabled={!excelFile||busy} onclick={()=>findExcel(true)}/>
         </div>
       {:else if id==='format'}
@@ -654,12 +679,16 @@
           <ToolButton label="Vị trí chữ nổi đã lưu" text icon={PositionsIcon} disabled={busy||!!state.editing} onclick={showPositionPresets}/>
         </div>
         <div class="ui-group">
+          <ToolButton label="Dò số tờ" class="primary-tool" text icon={SearchIcon} disabled={!recordsReady} onclick={findFolio}/>
           <ToolButton label="Ghim ô và trang hiện tại" text="Ghim ô và trang" icon={PinIcon} disabled={!excelFile||!pdfFile||busy} onclick={addMark}/>
           <ToolButton label="Mốc đối chiếu" text={'Mốc đối chiếu ('+marks.length+')'} icon={MarksIcon} disabled={!marks.length} onclick={()=>{markError='';show(marksDialog)}}/>
         </div>
       {:else if id==='records'}
         <div class="ui-group">
+          <ToolButton label="Quét nhanh sheet này" class="primary-tool" text icon={SearchIcon} hint="Kiểm tra A, B, C, F trên sheet có tên bắt đầu bằng số" disabled={!recordsReady||!/^\d/.test(state.sheet||'')} onclick={()=>openCatalogTool('highlights',true)}/>
           <ToolButton label="Kiểm tra lỗi hồ sơ…" text icon={AuditIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('highlights')}/>
+        </div>
+        <div class="ui-group">
           <ToolButton label="Đánh lại STT hàng loạt…" text="Đánh lại STT…" icon={SerialIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('serials')}/>
           <ToolButton label="Báo cáo tập bị thiếu…" text="Tập bị thiếu…" icon={MissingIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('missingVolumes')}/>
         </div>
@@ -694,8 +723,23 @@
       {/if}
     {/snippet}
     {#snippet end()}
+      <button class="global-search" aria-label="Tìm trong Excel" disabled={!excelFile||busy} on:click={()=>findExcel(false)}>
+        <SearchIcon class="ui-icon" aria-hidden="true"/><span>Tìm trong Excel</span><kbd>{mod}+F</kbd>
+      </button>
       <ToolPopover label="Cài đặt" icon={SettingsIcon} align="end">
         <div class="settings">
+          <div class="setting-row">
+            <span>Giao diện</span>
+            <div class="theme-choice" role="group" aria-label="Giao diện">
+              {#each [['light', 'Sáng'], ['dark', 'Tối']] as [id, label]}
+                <button type="button" aria-pressed={theme === id} on:click={() => {
+                  theme = id;
+                  if (!remember()) tell('Không lưu được giao diện trên máy.');
+                }}>{label}</button>
+              {/each}
+            </div>
+          </div>
+          <hr/>
           <label class="setting-row">
             <span>Màu đánh dấu ô</span>
             <input type="color" value={quickHighlightColor} on:change={e=>{
@@ -742,12 +786,13 @@
   {#if !excelVisible}<div class="sheet-switch" inert={busy||!!overlayEditTarget}>
     <button aria-label="Tab trước" title="Tab Excel trước" disabled={!excelFile||state.sheetIndex<=0} on:click={()=>run(()=>excel.stepSheet(-1))}>‹ Trước</button>
     <SheetTabs sheets={state.sheets||[]} activeId={state.sheetId||''} disabled={!excelFile||state.frozen} reorderable={state.canReorderSheets===true} onselect={id=>excel.selectSheet(id)} onmenu={id=>excel.sheetMenu(id)} onmove={(id,index)=>excel.moveSheet(id,index)} onmarkblack={state.canReorderSheets?id=>excel.markSheetBlack(id):null}/>
-    <button title={'Tìm sheet (Ctrl+G)'+(doneSheetCount>0?' · Đã xong '+doneSheetCount+'/'+state.sheetCount+' (tab đen)':'')} disabled={!excelFile||state.frozen} on:click={()=>excel.findSheet()}>{state.sheetCount?state.sheetIndex+1:0}/{state.sheetCount||0}{doneSheetCount>0?' · '+doneSheetCount+'✓':''} ▾</button>
+    <button title={'Tìm sheet (Ctrl+G)'+(doneSheetCount>0?' · Đã xong '+doneSheetCount+'/'+state.sheetCount+' (tab đen)':'')} disabled={!excelFile||state.frozen} on:click={openSheetFinder}>{state.sheetCount?state.sheetIndex+1:0}/{state.sheetCount||0}{doneSheetCount>0?' · '+doneSheetCount+'✓':''} ▾</button>
     <button aria-label="Tab sau" title="Tab Excel sau" disabled={!excelFile||state.sheetIndex>=state.sheetCount-1} on:click={()=>run(()=>excel.stepSheet(1))}>Sau ›</button>
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
       style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} toolbarHost={formatHost} localDocId={excelFile&&!excelFile.liveSync?excelFile.id:''} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}
+        onopenexcel={()=>open('excel')} onopengoogle={openGoogleDialog}
         onauditjump={followAuditIssue} oncheckcatalog={()=>openCatalogTool('highlights')} onshowexcel={()=>revealPane('excel')}/></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
@@ -755,10 +800,10 @@
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
       on:dblclick={()=>{split=50;remember()}} on:keydown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){split=Math.max(18,Math.min(82,split+(e.key==='ArrowLeft'?-2:2)));remember();e.preventDefault()}}}></div>{/if}
     <div class="pdf-slot" class:parked={!pdfVisible} bind:this={pdfSlot} inert={!pdfVisible}
-      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} overlaySettings={overlayView} {overlay} onrow={setOverlayRow} onresetrows={resetOverlayRows} onlocate={locateSelectedRow} highlightColor={quickHighlightColor} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>{draftLatest=v;}} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={sheetTabs} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
+      style:grid-column={paneColumn(paneMode,'pdf',swapped)} style:--park-width={parked.pdf.width+'px'} style:--park-height={parked.pdf.height+'px'}><PdfPane onopenpdf={()=>open('pdf')} onpresets={showPositionPresets} pageKeys={keymap} paneActive={pdfVisible} bind:this={pdf} scrollStep={steps.pdf} onmessage={tell} {overlayOn} canOverlay={!!excelFile&&!!pdfFile} ontoggleoverlay={toggleOverlay} overlaySettings={overlayView} {overlay} onrow={setOverlayRow} onresetrows={resetOverlayRows} onlocate={locateSelectedRow} highlightColor={quickHighlightColor} overlayMaxCol={overlaySnapshot?.model?.maxCol||1} onpage={v=>pageInfo=v} onoverlaychange={changeOverlay} onoverlayedit={openOverlayEdit} onoverlayhighlight={highlightOverlayCell} {overlaySnapshot} overlayBusy={busy} editTarget={overlayEditTarget} draft={overlayDraft} saving={overlaySaving} editError={overlayError} onmoveoverlay={moveOverlay} ondraft={v=>{draftLatest=v;}} onapply={saveOverlayEdit} oncancel={cancelOverlayEdit} folderName={pdfFolder?.name||''} folderEntries={pdfFolder?.entries||[]} activeFolderEntryId={activePdfEntryId} loadingEntryId={loadingPdfEntryId} {autoMatchSheet} hasExcel={!!excelFile} sheets={sheetTabs} isLiveSheet={!!excelFile?.liveSync} onopenfolder={openPdfFolder} onselectentry={selectPdfFolderEntry} onrefreshfolder={refreshFolder} ontoggleautomatch={toggleAutoMatchSheet} ontoggledone={toggleEntryDone}/></div>
   </div>
-  <footer><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
-    <b>R5.5 · Desktop</b>
+  <footer class="statusbar"><span class="lamp" class:dirty={unsaved}></span><span class="status" role="status" title={status}>{unsaved?'Chưa lưu · ':''}{status}</span>
+    {#if state.sheet}<span class="cell-location" title={'Sheet '+state.sheet+' · Ô '+state.cell}>{state.sheet} · {state.cell}</span>{/if}
     {#if excelVisible}<ZoomSlider percent={Math.round(excelZoom*100)} presets={ZOOM_PRESETS} disabled={!excelFile} onchange={pct=>excel?.setZoomPercent(pct)} oncomplete={()=>excel?.focusGrid()}/>{/if}</footer>
 </main>
 </Tooltip.Provider>
@@ -778,6 +823,7 @@
   <div class="dialog-buttons"><button on:click={()=>{draft={...defaultKeys};recording='';keyIssue=''}}>Phím mặc định</button><button on:click={()=>prefs.close()}>Hủy</button><button class="primary" on:click={acceptKeys}>Lưu phím</button></div>
 </dialog>
 <dialog bind:this={help}><h2>Đối chiếu Excel và PDF</h2>
+  <p>Giao diện mặc định là Sáng. Chọn Cài đặt → Giao diện → Sáng hoặc Tối. Ứng dụng nhớ lựa chọn trên máy. Dùng nút ở góc trên bên trái để thu gọn thanh bên.</p>
   <p>Mở Excel và PDF ở tab Trang chủ. Trong tab Hiển thị, bật/tắt Khung Excel và Khung PDF để xem một hoặc cả hai tài liệu; khung còn lại tự mở rộng. Nhấp đúp tab hoặc nhấn {mod}+F1 để thu gọn ribbon. Nếu chưa mở tệp, nút Mở sẽ cho chọn tệp. Ẩn không đóng tài liệu. Tên sheet và số trang chọn độc lập.</p>
   <p>Ứng dụng nhớ tệp Excel và PDF được mở thành công gần nhất, tự mở lại khi khởi động. Nếu tệp đã chuyển hoặc xóa, chọn lại tệp bằng nút Mở/Đổi.</p>
   <dl><dt>{mod}+O / {mod}+Shift+O</dt><dd>Mở Excel / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu file gốc / lưu bản sao</dd></dl>
@@ -786,9 +832,10 @@
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn Tùy chỉnh → “Vị trí đã lưu” trên thanh chữ nổi hoặc trong tab Đối chiếu. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Nhấp tên tab để chuyển sheet. Nhấp đúp để đổi màu tab thành đen. Nhấp phải để mở các thao tác khác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
   <p>Vào Công cụ hồ sơ → Đánh lại STT hàng loạt để xem trước các ô cột A cần sửa, từ A5 trên từng tab có tên bắt đầu bằng số. Nhấp vào tên tab để xem từng ô. Nút Khôi phục STT mở bản sao lưu gần nhất trên máy.</p>
-  <p>Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ. Chọn sheet và nội dung cần kiểm tra rồi bấm Quét. Lọc theo loại lỗi hoặc gõ để tìm; mọi lỗi được tích sẵn, bỏ tích ô không muốn tô rồi bấm Tô đỏ.</p>
-  <p>Bấm vào một lỗi hoặc “Sửa lần lượt” để sửa ngay trong bảng. Danh sách nằm dưới bảng, tự cập nhật sau mỗi lần sửa; bấm “Lỗi tiếp” để đi tiếp, tự sang sheet khác. Đang bật Chữ nổi đúng hồ sơ thì PDF mở theo trang của hàng có lỗi.</p>
-  <p>Trên Google Sheets, bấm Tạo tab Report sau khi quét để lưu toàn bộ kết quả vào một tab mới. Tên tab có ngày giờ tạo báo cáo theo giờ Việt Nam. Bấm Mở tab Report để xem.</p>
+  <p>Chọn Kiểm tra lỗi ở thanh bên. Quét nhanh kiểm tra STT, số và ký hiệu, ngày tháng, tờ số. Kiểm tra chuyên sâu A–H còn dò trích yếu, cơ quan, ghi chú, hồ sơ kèm theo và đối chiếu năm với A3. Chọn sheet, cột rồi bấm Quét.</p>
+  <p>Lọc theo cột, ô trống, mục cần đối chiếu hoặc gõ để tìm. Dùng “Chép gợi ý” sau khi đối chiếu với PDF. Các ô có thể tô ở A, B, C, F được tích sẵn. Xem lại lựa chọn trước khi bấm Tô đỏ. Với bảng chỉ đọc, bạn có thể xem từng lỗi và chép danh sách.</p>
+  <p>Bấm vào một lỗi hoặc “Sửa lần lượt” để sửa ngay trong bảng. Danh sách dưới bảng tự cập nhật sau mỗi lần sửa. Bấm “Lỗi tiếp” để sang lỗi tiếp theo khớp bộ lọc, kể cả ở sheet khác. Nếu gặp lỗi đọc dữ liệu, bấm “Thử lại” để cập nhật kết quả. Đang bật Chữ nổi đúng hồ sơ thì PDF mở theo trang của hàng có lỗi.</p>
+  <p>Khi có quyền ghi Google Sheets, bấm Tạo tab Report sau khi quét để lưu toàn bộ kết quả vào một tab mới. Tên tab có ngày giờ tạo báo cáo theo giờ Việt Nam. Bấm Mở tab Report để xem.</p>
   <p>Trên Google Sheets, vào Công cụ hồ sơ → Sắp xếp tất cả tab. Xem thứ tự mới theo số hộp, hồ sơ và số phụ rồi bấm Áp dụng. Tab chữ lên đầu, tab ẩn giữ nguyên vị trí.</p>
   <p>Thư mục PDF: bấm “Thư mục PDF” ở chân khung PDF (hoặc mũi tên cạnh nút Mở PDF) để liệt kê toàn bộ file PDF thành các tab ngang; mỗi file chỉ tải khi bạn bấm chọn tab.</p>
   <p>Chuyển trang PDF: trang trước {readable(keymap.pdfPrev)}, trang sau {readable(keymap.pdfNext)}, trang đầu {readable(keymap.pdfFirst)}, trang cuối {readable(keymap.pdfLast)}. Chỉnh hàng khớp với trang đang xem: {readable(keymap.overlayRowDec)} / {readable(keymap.overlayRowInc)}. Đổi tổ hợp trong Trợ giúp (?) → Phím tắt.</p>
@@ -814,28 +861,36 @@
   onlogin={openGoogleDialog} onrefresh={()=>excel.reloadGoogleSheet()} onstatus={tell}/>
 
 <style>
-  .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:#fff3df;color:#85561c;border-bottom:1px solid #e6cd9d;font-size:12px}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
+  .global-search{display:flex;align-items:center;gap:8px;width:clamp(188px,19vw,300px);height:28px;margin-right:8px;background:var(--ui-surface);color:var(--ui-muted);border:1px solid var(--ui-border);border-radius:6px}
+  .global-search kbd{margin-left:auto}
+  .global-search:disabled{opacity:.75}
+  @media(max-width:690px){.global-search{width:auto;padding:4px}.global-search span,.global-search kbd{display:none}}
+  .restore-notice{display:flex;align-items:center;gap:12px;padding:7px 10px;background:var(--ui-warm-soft);color:var(--ui-warm);border-bottom:1px solid var(--ui-border-strong);font-size:var(--fs)}.restore-notice span{flex:1;min-width:0;overflow-wrap:anywhere}.restore-notice button{flex:none}
   .panes{position:relative;overflow:hidden}
   .save-dot{width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--ui-warm)}
   .format-host.off{opacity:.45}
   .settings{display:grid;box-sizing:border-box;width:260px;padding:6px}
-  .setting-section{font-size:11px;font-weight:600;color:#52667a;padding:3px 6px}
-  .setting-row{display:flex;align-items:center;gap:4px;justify-content:space-between;padding:4px 6px;font-size:12.5px}
+  .theme-choice{display:flex;gap:2px;border:1px solid var(--ui-border);border-radius:6px;padding:2px;background:var(--ui-ribbon)}
+  .theme-choice button{min-width:54px;border-color:transparent;background:transparent;color:var(--ui-muted)}
+  .theme-choice button:hover{background:var(--ui-hover)}
+  .theme-choice button[aria-pressed="true"]{background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent-hover);font-weight:600}
+  .setting-section{font-size:var(--fs-small);font-weight:600;color:var(--ui-muted);padding:3px 6px}
+  .setting-row{display:flex;align-items:center;gap:4px;justify-content:space-between;padding:4px 6px;font-size:var(--fs)}
   .setting-row input{width:76px;height:26px;text-align:right}
   .setting-row input[type="checkbox"]{width:auto;height:auto;margin:0}
-  .setting-hint{margin:0;padding:2px 6px 4px;font-size:11px;line-height:1.35;color:#5b6b78;white-space:normal}
+  .setting-hint{margin:0;padding:2px 6px 4px;font-size:var(--fs-small);line-height:1.35;color:var(--ui-muted);white-space:normal}
   .setting-row input[type="color"]{width:38px;padding:2px;cursor:pointer}
   /* Park the existing pane instead of display:none/unmount. Keep its real dimensions
      and scroll range; inert prevents pointer and keyboard interaction. */
   .panes>.parked{position:absolute;inset:0 auto auto 0;width:var(--park-width);height:var(--park-height);visibility:hidden;pointer-events:none;overflow:hidden}
   /* A modal sheet picker may be opened from the visible PDF navigation. */
   .panes>.parked :global(dialog[open]){visibility:visible;pointer-events:auto}
-  .sync-pill{height:24px;padding:0 8px;font-size:12px;color:#1e6b46;background:#e6f4ec;border-color:#98c4ad;font-weight:600}
-  .sync-pill.syncing{color:#8a5a14;background:#fff4df;border-color:#e5c588}
-  .sync-pill.error{color:#a82424;background:#fdecec;border-color:#e2a2a2}
-  .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:#eef4f1;border-bottom:1px solid #cddad3;min-width:0}.sheet-switch>button{flex:none}
-  .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:#4a6070}.preference-hint{color:#718491;font-size:12px;margin:12px 0 0}
-  .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:11px;padding-inline:7px}
-  .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:600}
-  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #e1e8ed;margin-top:12px;padding:12px 0 4px;font-size:12px}.page-key-note button{flex:none;color:#35654d}
+  .sync-pill{height:24px;padding:0 8px;font-size:var(--fs);color:var(--ui-success);background:var(--ui-success-soft);border-color:var(--ui-border-strong);font-weight:600}
+  .sync-pill.syncing{color:var(--ui-warm);background:var(--ui-warm-soft);border-color:var(--ui-border-strong)}
+  .sync-pill.error{color:var(--ui-danger);background:var(--ui-danger-soft);border-color:var(--ui-border-strong)}
+  .sheet-switch{display:flex;align-items:center;gap:5px;padding:3px 7px;background:var(--ui-ribbon);border-bottom:1px solid var(--ui-border);min-width:0}.sheet-switch>button{flex:none}
+  .preferences{max-height:90dvh;overflow:auto}.pref-lead{margin:4px 0 12px;color:var(--ui-muted)}.preference-hint{color:var(--ui-muted);font-size:var(--fs);margin:12px 0 0}
+  .preferences .keyrow{flex-wrap:wrap;column-gap:12px}.binding-controls{display:flex;align-items:center;gap:6px;margin-left:auto}.preferences .cancel-recording{min-width:0;font-size:var(--fs-small);padding-inline:7px}
+  .key-alert{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:var(--ui-danger-soft);border:1px solid var(--ui-border-strong);color:var(--ui-danger);font-size:var(--fs);font-weight:600}
+  .page-key-note{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--ui-border);margin-top:12px;padding:12px 0 4px;font-size:var(--fs)}.page-key-note button{flex:none;color:var(--ui-accent)}
 </style>
