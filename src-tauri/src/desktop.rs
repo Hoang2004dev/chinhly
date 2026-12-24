@@ -1,13 +1,13 @@
 use crate::google_auth::{AuthStatus, GoogleAuthManager};
 use crate::google_sheets::{
-    CatalogTab, GoogleSheetsApi, HighlightBatch, HighlightSheet, IssueReport, IssueReportResult,
+    CatalogFormatItem, CatalogTab, ExcelUpload, ExcelUploadResult, GoogleSheetsApi, HighlightBatch, HighlightSheet, IssueReport, IssueReportResult,
     SerialBatch, SerialSheet, SheetActionResult,
 };
 use crate::gsheet_catalog::{CatalogFormatOptions, CatalogFormatReport};
 use crate::gsheet_grid::GridOperation;
 use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
 use crate::local_excel_pdf::{export_workbook_sheets_pdf, pack_pdf_parts, LocalExportControl};
-use crate::pdf_folder::scan_pdf_folder;
+use crate::pdf_folder::{natural_cmp, scan_folder, scan_pdf_folder};
 use crate::pdf_progress::{PdfProgress, PdfProgressStore};
 use crate::recent_files::{DocumentKind as Kind, RecentStore};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
@@ -56,6 +56,15 @@ struct PdfFolderState {
 }
 #[derive(Default)]
 struct PdfFolderRegistry(Mutex<PdfFolderState>);
+/// Các tệp Excel đang chờ đẩy lên Google Sheet. Giao diện chỉ biết mã, không biết đường dẫn.
+#[derive(Default)]
+struct ExcelBatchRegistry(Mutex<HashMap<String, PathBuf>>);
+#[derive(Serialize)]
+struct ExcelBatchEntry {
+    id: String,
+    name: String,
+    size: u64,
+}
 #[derive(Serialize)]
 struct Selected {
     id: String,
@@ -539,6 +548,81 @@ async fn read_excel(id: String, sessions: Sessions<'_>) -> Res<Response> {
     })
     .await
 }
+/// Chọn nhiều tệp, hoặc mọi tệp Excel nằm trực tiếp trong một thư mục.
+#[tauri::command]
+async fn select_excel_batch(
+    folder: bool,
+    window: WebviewWindow,
+    batch: State<'_, ExcelBatchRegistry>,
+) -> Res<Option<Vec<ExcelBatchEntry>>> {
+    let dialog = AsyncFileDialog::new().set_parent(&window);
+    let picked: Option<Vec<PathBuf>> = if folder {
+        dialog
+            .set_title("Chọn thư mục chứa file Excel")
+            .pick_folder()
+            .await
+            .map(|dir| vec![dir.path().to_path_buf()])
+    } else {
+        dialog
+            .set_title("Chọn các file Excel cần đẩy")
+            .add_filter("Excel", &["xlsx", "xlsm"])
+            .pick_files()
+            .await
+            .map(|files| files.iter().map(|f| f.path().to_path_buf()).collect())
+    };
+    let Some(paths) = picked else {
+        return Ok(None);
+    };
+    let found = blocking(move || {
+        if folder {
+            // Định dạng cũ vẫn được liệt kê để giao diện báo lý do không đẩy được.
+            return scan_folder(&paths[0], &["xlsx", "xlsm", "xls", "xlsb"])
+                .map(|files| files.into_iter().map(|f| (f.path, f.name, f.size)).collect::<Vec<_>>())
+                .map_err(|e| format!("Đọc thư mục Excel: {e}"));
+        }
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let size = std::fs::metadata(&path)
+                .map_err(|e| format!("Mở {}: {e}", label(&path)))?
+                .len();
+            let name = label(&path);
+            files.push((path, name, size));
+        }
+        files.sort_by(|a, b| natural_cmp(&a.1, &b.1).then_with(|| a.1.cmp(&b.1)));
+        Ok(files)
+    })
+    .await?;
+    let mut paths = HashMap::with_capacity(found.len());
+    let mut entries = Vec::with_capacity(found.len());
+    for (path, name, size) in found {
+        let id = Uuid::new_v4().to_string();
+        paths.insert(id.clone(), path);
+        entries.push(ExcelBatchEntry { id, name, size });
+    }
+    *batch.0.lock().map_err(lock_err)? = paths;
+    Ok(Some(entries))
+}
+#[tauri::command]
+async fn read_excel_batch_file(id: String, batch: State<'_, ExcelBatchRegistry>) -> Res<Response> {
+    let path = batch
+        .0
+        .lock()
+        .map_err(lock_err)?
+        .get(&id)
+        .cloned()
+        .ok_or("File Excel không còn trong danh sách đã chọn.")?;
+    blocking(move || {
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .and_then(|f| f.take(MAX_BOOK + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("Đọc {}: {e}", label(&path)))?;
+        if bytes.len() as u64 > MAX_BOOK {
+            return Err("Workbook vượt giới hạn mở 256 MiB.".into());
+        }
+        Ok(Response::new(bytes))
+    })
+    .await
+}
 #[tauri::command]
 async fn read_pdf_range(id: String, start: u64, end: u64, sessions: Sessions<'_>) -> Res<Response> {
     let doc = sessions.get(&id)?;
@@ -634,6 +718,31 @@ async fn save_excel(
 #[tauri::command]
 fn google_auth_status(auth: State<'_, Arc<GoogleAuthManager>>) -> Res<AuthStatus> {
     auth.status()
+}
+
+#[tauri::command]
+async fn google_oauth_sign_in(
+    auth: State<'_, Arc<GoogleAuthManager>>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<AuthStatus> {
+    let status = auth.sign_in_oauth().await?;
+    api.reset_drive_probe();
+    Ok(status)
+}
+
+#[tauri::command]
+fn google_oauth_cancel(auth: State<'_, Arc<GoogleAuthManager>>) {
+    auth.cancel_oauth();
+}
+
+#[tauri::command]
+fn google_oauth_sign_out(
+    auth: State<'_, Arc<GoogleAuthManager>>,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<AuthStatus> {
+    let status = auth.sign_out_oauth()?;
+    api.reset_drive_probe();
+    Ok(status)
 }
 
 #[tauri::command]
@@ -780,6 +889,26 @@ async fn gsheet_format_catalog(
 ) -> Res<CatalogFormatReport> {
     api.format_catalog(&spreadsheet_id, &sheet_id, &sheet_title, options.unwrap_or_default(), apply)
         .await
+}
+
+#[tauri::command]
+async fn gsheet_format_catalogs(
+    spreadsheet_id: String,
+    tabs: Vec<CatalogTab>,
+    options: Option<CatalogFormatOptions>,
+    apply: bool,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Vec<CatalogFormatItem>> {
+    api.format_catalogs(&spreadsheet_id, &tabs, options.unwrap_or_default(), apply).await
+}
+
+#[tauri::command]
+async fn gsheet_upload_excel(
+    spreadsheet_id: String,
+    upload: ExcelUpload,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<ExcelUploadResult> {
+    api.upload_excel(&spreadsheet_id, &upload).await
 }
 
 #[tauri::command]
@@ -994,6 +1123,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Registry::default())
         .manage(PdfFolderRegistry::default())
+        .manage(ExcelBatchRegistry::default())
         .manage(Arc::new(LocalExportControl::default()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -1013,7 +1143,11 @@ pub fn run() {
                     .ok_or_else(|| std::io::Error::other("Không xác định được thư mục ứng dụng"))?
                     .to_path_buf()
             };
-            let auth = Arc::new(GoogleAuthManager::new(config_dir.join("google-sheet.json")));
+            let auth = Arc::new(GoogleAuthManager::with_paths(
+                config_dir.join("google-sheet.json"),
+                data_dir.join("google-oauth-token.json"),
+                config_dir.clone(),
+            ));
             let sheets_api = Arc::new(GoogleSheetsApi::new(auth.clone()));
             app.manage(auth);
             app.manage(sheets_api);
@@ -1035,6 +1169,9 @@ pub fn run() {
             save_excel,
             close_document,
             google_auth_status,
+            google_oauth_sign_in,
+            google_oauth_cancel,
+            google_oauth_sign_out,
             google_save_service_account_config,
             gsheet_open,
             gsheet_sort_tabs,
@@ -1051,7 +1188,11 @@ pub fn run() {
             gsheet_grid_update,
             gsheet_update_cells,
             gsheet_format_catalog,
+            gsheet_format_catalogs,
             gsheet_print_tabs,
+            gsheet_upload_excel,
+            select_excel_batch,
+            read_excel_batch_file,
             gsheet_export_pdf,
             gsheet_clear_tab_colors,
             export_local_excel_pdfs,

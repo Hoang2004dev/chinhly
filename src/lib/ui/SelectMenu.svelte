@@ -240,11 +240,11 @@
 
 <style>
   .ui-select{position:relative;display:inline-flex;min-width:0;max-width:100%;height:32px;vertical-align:middle;font-size:13px;font-weight:400;color:#213444}
-  .ui-select.sm{height:27px;font-size:12px}
-  .ui-select .field{flex:1;display:flex;align-items:center;gap:7px;width:100%;min-width:0;height:100%;min-height:0;margin:0;padding:0 9px;border:1px solid #c1cdd5;border-radius:6px;background:#fff;color:inherit;font:inherit;text-align:left;transition:border-color .12s,box-shadow .12s}
+  .ui-select.sm{height:var(--ui-control);font-size:12px}
+  .ui-select .field{flex:1;display:flex;align-items:center;gap:7px;width:100%;min-width:0;height:100%;min-height:0;margin:0;padding:0 9px;border:1px solid var(--ui-border-strong);border-radius:6px;background:#fff;color:inherit;font:inherit;text-align:left;transition:border-color .12s,box-shadow .12s}
   .ui-select.sm .field{padding:0 7px;border-radius:4px}
   .ui-select .field:hover:enabled{background:#fff;border-color:#8facbf}
-  .ui-select.open .field,.ui-select .field:focus-visible{outline:0;border-color:#2177a6;box-shadow:0 0 0 2px #2177a633}
+  .ui-select.open .field,.ui-select .field:focus-visible{outline:0;border-color:var(--ui-focus);box-shadow:0 0 0 2px #2177a633}
   .ui-select.disabled{opacity:.55}
   .ui-select .field:disabled{opacity:1}
   .ui-select .placeholder{color:#5b6b7b}
@@ -254,9 +254,9 @@
   .ui-select input.field,.ui-select.sm input.field{padding-right:22px}
   .ui-select .field.right{text-align:right;font-variant-numeric:tabular-nums}
   .ui-select .arrow{position:absolute;right:1px;top:1px;bottom:1px;display:grid;place-items:center;width:20px;height:auto;min-width:0;min-height:0;padding:0;border:0;border-radius:3px;background:transparent;color:#5b6b7b}
-  .ui-select .arrow:hover:enabled{background:#e6f0f7}
+  .ui-select .arrow:hover:enabled{background:var(--ui-hover)}
 
-  .ui-select .menu{position:fixed;inset:auto;z-index:100;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 16px));margin:0;padding:4px;flex-direction:column;overflow:hidden;border:1px solid #bbcbd8;border-radius:8px;background:#fff;box-shadow:0 10px 28px #1c283e2e;color:#213444;font-size:inherit;font-weight:400;text-align:left;white-space:normal;display:flex}
+  .ui-select .menu{position:fixed;inset:auto;z-index:100;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 16px));margin:0;padding:4px;flex-direction:column;overflow:hidden;border:1px solid #bbcbd8;border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:#213444;font-size:inherit;font-weight:400;text-align:left;white-space:normal;display:flex}
   .ui-select .search{flex:none;width:100%;height:30px;margin:0 0 4px;padding:0 8px;border:1px solid #d5dfe6;border-radius:5px;background:#f8fafc;font:inherit}
   .ui-select .search:focus{outline:0;border-color:#2177a6}
   /* WebKit collapses this list to zero height with flex: 1 when measuring the popover. */
@@ -265,11 +265,11 @@
   .ui-select.sm .option{min-height:26px;padding:3px 8px}
   .ui-select .option .text{flex:1;min-width:0;overflow-wrap:anywhere;color:inherit;font-size:inherit}
   .ui-select .option.right{text-align:right;font-variant-numeric:tabular-nums}
-  .ui-select .option.active{background:#e9f2f8}
-  .ui-select .option[aria-selected='true']{color:#164f75;font-weight:600}
+  .ui-select .option.active{background:var(--ui-hover)}
+  .ui-select .option[aria-selected='true']{color:var(--ui-accent-hover);font-weight:600}
   .ui-select .option[aria-disabled='true']{opacity:.45;cursor:default}
   .ui-select small{display:block;font-size:11.5px;font-weight:400;color:#5b6b7b}
-  .check{flex:none;visibility:hidden;color:#188038}
+  .check{flex:none;visibility:hidden;color:var(--ui-accent)}
   .option[aria-selected='true'] .check{visibility:visible}
   .dot{flex:none;width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1px #0f172a33}
   .dot.blank{visibility:hidden}

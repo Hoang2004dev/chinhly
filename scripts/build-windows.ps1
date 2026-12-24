@@ -16,6 +16,7 @@ $oldPath = $env:Path
 $oldEncoding = [Console]::OutputEncoding
 $env:CARGO_TARGET_DIR = Join-Path $root 'src-tauri\target'
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+$oauthOld = @{}
 $stage = $null
 $started = $false
 $code = 1
@@ -25,8 +26,29 @@ function Run-Checked([string]$Exe, [string[]]$Arguments) {
     # write straight to the console, which would hide the actual build error.
     # 'Continue' is local: PowerShell 5.1 otherwise treats any stderr line as fatal.
     $ErrorActionPreference = 'Continue'
-    & $Exe @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
+    # A blank stderr line would print as "System.Management.Automation.RemoteException".
+    & $Exe @Arguments 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message.Replace('System.Management.Automation.RemoteException', '') }
+        else { Write-Host "$_" }
+    }
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
+}
+# Google sign-in settings are compiled into the app (option_env! in google_auth.rs).
+# Only names are printed: values must never reach the build log.
+function Import-OAuthEnv([string]$Path) {
+    $names = @('GOOGLE_OAUTH_CLIENT_ID','GOOGLE_OAUTH_CLIENT_SECRET','GOOGLE_OAUTH_AUTH_URI','GOOGLE_OAUTH_TOKEN_URI','GOOGLE_OAUTH_REDIRECT_URI')
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+            if ($line -notmatch '^\s*([A-Z_]+)\s*=\s*(.*?)\s*$') { continue }
+            $name = $Matches[1]; $value = $Matches[2]
+            if ($value -match '^"(.*)"$' -or $value -match "^'(.*)'$") { $value = $Matches[1] }
+            if ($names -cnotcontains $name -or -not $value) { continue }
+            if (-not $oauthOld.ContainsKey($name)) { $oauthOld[$name] = [Environment]::GetEnvironmentVariable($name) }
+            [Environment]::SetEnvironmentVariable($name, $value)
+        }
+    }
+    if ($env:GOOGLE_OAUTH_CLIENT_ID -and $env:GOOGLE_OAUTH_CLIENT_SECRET) { Write-Host 'Google sign-in: embedded in this build.' -ForegroundColor Green }
+    else { Write-Host 'Google sign-in: NOT embedded (.env has no GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET).' -ForegroundColor Yellow }
 }
 function Run-WithRetry([string]$Exe, [string[]]$Arguments, [int]$Attempts = 3) {
     for ($n = 1; ; $n++) {
@@ -63,6 +85,8 @@ try {
     $nsis = Join-Path $release 'bundle\nsis'
     # Only remove generated installers in our explicitly assigned target directory.
     if ((-not $PortableOnly) -and (Test-Path -LiteralPath $nsis)) { Remove-Item -LiteralPath $nsis -Recurse -Force }
+    # After the tests, so they never see real credentials.
+    Import-OAuthEnv (Join-Path $root '.env')
     $config = @()
     if ($OnlineInstaller) { $config = @('--config','src-tauri/online-installer.json') }
     Run-Checked npm.cmd (@('run','tauri','--','build','--target',$target,'--no-bundle') + $config + @('--','--locked'))
@@ -116,6 +140,7 @@ try {
     if ($started) { Stop-Transcript | Out-Null }
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:Path = $oldPath
+    foreach ($name in $oauthOld.Keys) { [Environment]::SetEnvironmentVariable($name, $oauthOld[$name]) }
     [Console]::OutputEncoding = $oldEncoding
 }
 exit $code

@@ -125,10 +125,12 @@ export function fillPlan(model, source, end, series) {
  for(let c=source.c1;c<=source.c2;c++){
    const raw=r=>String(model.cells[addr(r,c)]?.raw??'');
    const x=raw(source.r1),y=raw(source.r2);
+   // Google: giữ chữ như "1-2" là chữ khi điền, không để bị đổi thành ngày.
+   const copy=r=>{const cell=model.cells[addr(r,c)];return cell?.textValue&&!cell.formula&&cell.raw?"'"+cell.raw:raw(r);};
    const seq=series&&height===2&&/^\d{1,15}$/.test(x)&&/^\d{1,15}$/.test(y);
    for(let r=source.r2+1;r<=end;r++){
      const n=seq?BigInt(y)+(BigInt(y)-BigInt(x))*BigInt(r-source.r2):0n;
-     let value=seq?(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(/^0\d/.test(x)||/^0\d/.test(y)?Math.max(x.length,y.length):1,'0'):raw(source.r1+(r-source.r2-1)%height);
+     let value=seq?(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(/^0\d/.test(x)||/^0\d/.test(y)?Math.max(x.length,y.length):1,'0'):copy(source.r1+(r-source.r2-1)%height);
      out.push({r,c,value});
    }
  }

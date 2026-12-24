@@ -15,10 +15,13 @@ import {
 } from '../src/lib/pdf/pdf-folder.js';
 import {
   isBlackTabColor,
+  hasTabColor,
   isSheetDone,
   countDoneSheets,
+  summarizeSheetColors,
   filterSheetTabs
 } from '../src/lib/sheet-done.js';
+import { tabColorName } from '../src/lib/tab-color-filter.js';
 import { sheetMatches } from '../src/lib/grid-model.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -198,4 +201,41 @@ test('black sheet tabs mark matching PDF entries done and support filtering and 
   assert.equal(countDonePdfEntries(entries, sheets), 3);
   assert.deepEqual(filterPdfEntries(entries, '', 'done', sheets).map((e) => e.id), ['p1', 'p2', 'p3']);
   assert.deepEqual(filterPdfEntries(entries, '', 'pending', sheets).map((e) => e.id), ['p4']);
+});
+
+test('sheet color analysis treats uncolored tabs as pending and supports filtering by color', () => {
+  const sheets = [
+    { id: 's1', name: '1-1', color: '#000000' },
+    { id: 's2', name: '1-2', color: '#FF0000' },
+    { id: 's3', name: '1-3', color: '#FF0000' },
+    { id: 's4', name: '1-4', color: '' },
+    { id: 's5', name: '1-5', color: '#FFFFFF' },
+    { id: 's6', name: '1-6', color: '#00B050' }
+  ];
+
+  assert.equal(hasTabColor(sheets[0]), true);
+  assert.equal(hasTabColor(sheets[3]), false);
+  assert.equal(hasTabColor(sheets[4]), false);
+  assert.equal(tabColorName('#000000'), 'Đen');
+  assert.equal(tabColorName('#FF0000'), 'Đỏ');
+  assert.equal(tabColorName('#00B050'), 'Xanh lá');
+  assert.equal(tabColorName('#FFFFFF'), 'Không màu');
+
+  const stats = summarizeSheetColors(sheets);
+  assert.equal(stats.total, 6);
+  assert.equal(stats.uncoloredCount, 2);
+  assert.equal(stats.coloredCount, 4);
+  assert.deepEqual(
+    stats.colors.map((c) => [c.key, c.name, c.count]),
+    [
+      ['#FF0000', 'Đỏ', 2],
+      ['#000000', 'Đen', 1],
+      ['#00B050', 'Xanh lá', 1]
+    ]
+  );
+
+  assert.deepEqual(filterSheetTabs(sheets, '', 'uncolored', sheetMatches).map((s) => s.id), ['s4', 's5']);
+  assert.deepEqual(filterSheetTabs(sheets, '', 'colored', sheetMatches).map((s) => s.id), ['s1', 's2', 's3', 's6']);
+  assert.deepEqual(filterSheetTabs(sheets, '', 'color:#ff0000', sheetMatches).map((s) => s.id), ['s2', 's3']);
+  assert.deepEqual(filterSheetTabs(sheets, '1-3', 'color:#FF0000', sheetMatches).map((s) => s.id), ['s3']);
 });

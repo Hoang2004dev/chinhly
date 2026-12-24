@@ -15,7 +15,7 @@
   import ColumnPicker from './pdf/ColumnPicker.svelte';
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import { resolvePdfEntryStatus } from './pdf/pdf-folder.js';
-  import { shouldAlignRight } from './ui/popover.js';
+  import ToolPopover from './ui/ToolPopover.svelte';
   import { defaultKeys } from './keys.js';
   import {
     LOUPE_WIDTH, LOUPE_HEIGHT, LOUPE_ZOOMS,
@@ -41,20 +41,8 @@
   $: openPdfStatus=title?resolvePdfEntryStatus({name:title},sheets):{sheetDone:false,matchedSheet:null};
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   $: columnHeadings=Array.from({length:Math.min(26,overlayMaxCol)},(_,i)=>overlayHeading(overlaySnapshot?.model,overlaySettings.firstRow,i+1));
-  let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
+  let settingsOpen=false, colorMenu=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
-  function toggleSettings(e){
-    if(settingsOpen){settingsOpen=false;return;}
-    zoomMenu=false;colorMenu=false;colMenu=false;
-    settingsRight=shouldAlignRight(e.currentTarget.closest('.opacity-pop-wrap'),'.pdf-pane',300);
-    settingsOpen=true;
-  }
-  function toggleColorMenu(e){
-    if(colorMenu){colorMenu=false;return;}
-    settingsOpen=false;zoomMenu=false;colMenu=false;
-    colorMenuRight=shouldAlignRight(e.currentTarget.closest('.color-picker-wrap'),'.pdf-pane',216);
-    colorMenu=true;
-  }
   $: panelView=overlaySettings.view==='panel';
   $: scanOpacity=overlayOn&&!panelView?overlaySettings.imageOpacity/100:1;
   $: canMatch=overlayOn&&!!pdf&&!!overlaySnapshot?.model&&currentPage>0;
@@ -445,7 +433,7 @@
   onDestroy(()=>{serial++;clearLoupeState();cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;destroyTask(docTask,docAbort,docWorker);docTask=null;docAbort=null;docWorker=null;});
 </script>
 
-<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'){if(loupeOn||loupePeek){loupeOn=false;loupePeek=false;clearLoupeState();e.stopPropagation();return;}if(settingsOpen||colorMenu){settingsOpen=false;colorMenu=false;e.stopPropagation();}}}} on:blur={()=>{settingsOpen=false;colorMenu=false;loupePeek=false;if(!loupeOn)clearLoupeState();}}/>
+<svelte:window on:keydown={e=>{if(e.key==='Escape'&&!e.defaultPrevented&&(loupeOn||loupePeek)){loupeOn=false;loupePeek=false;clearLoupeState();e.stopPropagation();}}} on:blur={()=>{loupePeek=false;if(!loupeOn)clearLoupeState();}}/>
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
@@ -510,21 +498,18 @@
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
       <SelectMenu size="sm" width="124px" ariaLabel="Kiểu hiện chữ" title="Nổi trên trang: chữ nằm trên bản scan. Bảng dò: chữ nằm dưới, không che bản scan." value={overlaySettings.view} options={VIEWS} onchange={view=>onoverlaychange({view})}/>
       {#if !panelView}
-      <div class="color-picker-wrap">
-        <button type="button" class="color-tool" class:pressed={colorMenu} title="Màu chữ nổi" aria-label="Màu chữ nổi" aria-expanded={colorMenu} aria-haspopup="dialog" on:click={toggleColorMenu}>
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <ToolPopover boxed label="Màu chữ nổi" bind:open={colorMenu}>
+        {#snippet trigger()}
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             <rect x="2" y="12.5" width="12" height="2.5" rx="0.5" fill={overlaySettings.color}/>
           </svg>
-        </button>
-        {#if colorMenu}
-          <ColorMenu activeColor={overlaySettings.color} alignRight={colorMenuRight} ariaLabel="Chọn màu chữ nổi" resetLabel="Màu mặc định (Đỏ)" resetColor={defaultOverlay.color} onpick={pickOverlayColor}/>
-        {/if}
-      </div>
+        {/snippet}
+        <ColorMenu activeColor={overlaySettings.color} ariaLabel="Chọn màu chữ nổi" resetLabel="Màu mặc định (Đỏ)" resetColor={defaultOverlay.color} onpick={pickOverlayColor}/>
+      </ToolPopover>
       {/if}
-      <div class="opacity-pop-wrap">
-        <button type="button" class:pressed={settingsOpen} aria-expanded={settingsOpen} aria-haspopup="dialog" on:click={toggleSettings}>Tùy chỉnh {settingsOpen?'▴':'▾'}</button>
-        {#if settingsOpen}<div class="overlay-settings" class:align-right={settingsRight} role="dialog" aria-label="Tùy chỉnh chữ nổi" inert={!!editTarget||overlayBusy}>
+      <ToolPopover boxed text="Tùy chỉnh" caret label="Tùy chỉnh chữ nổi" bind:open={settingsOpen}>
+        <div class="overlay-settings" inert={!!editTarget||overlayBusy}>
           <h3>Hiển thị</h3>
           {#each panelView?SLIDERS.slice(0,1):SLIDERS as [key,label,min,max,unit]}
             <label class="pop-slider"><span>{label}</span><input aria-label={label} type="range" {min} {max} value={overlaySettings[key]} on:input={e=>onoverlaychange({[key]:Number(e.currentTarget.value)})}/><output>{overlaySettings[key]}{unit}</output></label>
@@ -544,8 +529,8 @@
           </div>
           {/if}
           <button type="button" class="pop-reset" title="Giữ nguyên cột, hàng và vị trí chữ" on:click={()=>onoverlaychange(DISPLAY_DEFAULTS)}>Hiển thị mặc định</button>
-        </div>{/if}
-      </div>
+        </div>
+      </ToolPopover>
     </div>
     {/if}
   </div>
@@ -649,7 +634,7 @@
 </section>
 <style>
 .pdf-pane{display:flex;flex-direction:column;height:100%;min-width:0;position:relative;background:#eef1f3}
-header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:6px 8px;background:#f7f9fa;border-bottom:1px solid #cfd8dd;min-height:36px;box-sizing:border-box}
+header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:5px 8px;background:var(--ui-ribbon,#f3f4f6);border-bottom:1px solid var(--ui-border,#e1e5eb);min-height:34px;box-sizing:border-box}
 strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
 .sheet-done-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#e5e7eb;border:1px solid #9ca3af;color:#111827;font-size:11px;font-weight:600;white-space:nowrap}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
@@ -660,7 +645,7 @@ strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 .loupe-zoom-chip:last-child{border-right:0}
 .loupe-zoom-chip.active{background:#1d4ed8;color:#fff}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
-.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
+.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:var(--ui-ribbon,#f3f4f6);border-top:1px solid var(--ui-border,#e1e5eb);min-height:32px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
 .pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
 .pdf-pager button{height:26px;width:22px;padding:0}
 .pdf-pager input{width:3.4em;height:26px;text-align:center;box-sizing:border-box}
@@ -689,12 +674,8 @@ aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;backgroun
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}
 .overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:#248a5b}
-.overlay-toggle-btn[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
-.color-picker-wrap{position:relative;display:inline-flex;align-items:center}
-.overlay-bar .color-tool{width:27px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-.opacity-pop-wrap{position:relative;display:inline-flex;align-items:center}
-.overlay-settings{position:absolute;top:calc(100% + 5px);left:0;z-index:25;display:grid;gap:8px;width:min(300px,86vw);padding:10px 12px;background:#fff;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
-.overlay-settings.align-right{left:auto;right:0}
+.overlay-toggle-btn[aria-pressed="true"]{background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent-hover);font-weight:600}
+.overlay-settings{display:grid;gap:8px;box-sizing:border-box;width:min(300px,86vw);padding:10px 12px}
 .overlay-settings label.pop-slider{display:grid;grid-template-columns:96px 1fr 40px;align-items:center;gap:8px;font-size:12px}
 .overlay-settings input[type=range]{width:100%;accent-color:#467b65;padding:0;border:0;background:transparent}
 .overlay-settings output{text-align:right;color:#466052;font-variant-numeric:tabular-nums}

@@ -1,0 +1,50 @@
+/* Kiểu dùng chung cho nút ribbon, menu, popover và tooltip.
+   Để global vì bits-ui dựng menu/popover ở cuối body, ngoài phạm vi CSS của từng khung. */
+.ui-icon {flex:none;width:var(--ui-icon);height:var(--ui-icon)}
+
+.ui-btn {display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;box-sizing:border-box;min-width:var(--ui-control);height:var(--ui-control);padding:0 4px;border:1px solid transparent;border-radius:var(--ui-radius);background:transparent;color:var(--ui-text);font:12px var(--ui-font);white-space:nowrap;cursor:pointer}
+.ui-btn.has-text {padding:0 7px}
+.ui-btn:hover:enabled {background:var(--ui-hover);border-color:transparent}
+.ui-btn:active:enabled {background:var(--ui-press)}
+.ui-btn.pressed, .ui-btn.pressed:hover:enabled, .ui-btn[data-state="open"] {background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent-hover)}
+.ui-btn.boxed {background:var(--ui-surface);border-color:var(--ui-border-strong)}
+.ui-btn.boxed:hover:enabled {background:var(--ui-hover);border-color:var(--ui-border-strong)}
+.ui-btn.boxed.pressed, .ui-btn.boxed[data-state="open"] {background:var(--ui-accent-soft);border-color:var(--ui-accent-line)}
+.ui-btn:disabled {opacity:.42;cursor:default}
+.ui-btn .ui-caret {width:10px;height:10px;margin-left:-2px;color:var(--ui-muted)}
+.ui-split {display:inline-flex}
+.ui-split>.ui-btn:first-child {border-radius:var(--ui-radius) 0 0 var(--ui-radius);padding-right:4px}
+.ui-split>.ui-btn:last-child {min-width:16px;padding:0 2px;border-radius:0 var(--ui-radius) var(--ui-radius) 0}
+.ui-split>.ui-btn:last-child .ui-caret {margin:0}
+.ui-split:hover>.ui-btn:enabled:not([data-state="open"]) {background:var(--ui-hover)}
+
+.ui-group {display:inline-flex;align-items:center;gap:1px;flex:none}
+.ui-group:not(:last-child)::after {content:"";flex:none;width:1px;height:18px;margin:0 5px;background:var(--ui-border)}
+.ui-group.tall::after {height:44px;margin:0 7px}
+.ui-stack {display:flex;flex-direction:column;gap:2px}
+.ui-row {display:flex;align-items:center;gap:2px}
+.ui-inline-sep {width:1px;height:16px;margin:0 3px;background:var(--ui-border);flex:none}
+
+.ui-popup {z-index:70;box-sizing:border-box;max-width:calc(100vw - 16px);border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:var(--ui-text);font:12.5px/1.4 var(--ui-font);outline:0}
+/* Lặp class để thắng [tabindex]:focus-visible trong style.css: mục đang chọn đã có nền riêng. */
+.ui-popup.ui-popup:focus-visible, .ui-menu-item.ui-menu-item:focus-visible {outline:0}
+.ui-menu {min-width:190px;max-height:var(--bits-dropdown-menu-content-available-height,80vh);padding:4px;overflow:auto}
+.ui-popover {max-height:var(--bits-popover-content-available-height,80vh);overflow:auto}
+.ui-menu-item {display:flex;align-items:center;gap:8px;min-height:28px;padding:0 8px;border-radius:var(--ui-radius);cursor:pointer;user-select:none;outline:0;white-space:nowrap}
+.ui-menu-item[data-highlighted] {background:var(--ui-hover)}
+.ui-menu-item[data-disabled] {opacity:.45;cursor:default}
+.ui-menu-item.danger {color:var(--ui-danger)}
+.ui-menu-item.danger[data-highlighted] {background:#fdf1f0}
+.ui-menu-item .label {flex:1}
+.ui-menu-item kbd {margin-left:18px;color:var(--ui-muted);font:11px var(--ui-font)}
+.ui-menu-item .slot {display:grid;place-items:center;flex:none;width:var(--ui-icon);height:var(--ui-icon)}
+.ui-menu-item[data-state="checked"] {font-weight:600}
+.ui-menu-head {padding:4px 8px 3px;color:var(--ui-muted);font-size:11px;font-weight:600}
+.ui-menu-line {height:1px;margin:3px 2px;background:var(--ui-border)}
+.ui-menu-note {max-width:250px;margin:3px 8px 4px;color:var(--ui-muted);font-size:11.5px;line-height:1.35}
+.ui-menu-note.err {color:var(--ui-danger)}
+
+.ui-tip {z-index:80;max-width:300px;padding:5px 8px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);box-shadow:0 4px 14px #1c283e24;color:var(--ui-text);font:12px/1.4 var(--ui-font);pointer-events:none}
+.ui-tip b {font-weight:600}
+.ui-tip kbd {margin-left:8px;color:var(--ui-muted);font:11px var(--ui-font)}
+.ui-tip span {display:block;color:var(--ui-muted);font-size:11.5px}

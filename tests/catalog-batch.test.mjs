@@ -90,3 +90,35 @@ test('client applies a tab range once, blocks edits meanwhile and reloads the ac
   assert.equal(client.structureBusy, false);
   client.close();
 });
+
+test('groups share one call, keep per-tab results and fall back to single tabs', async () => {
+  const many = Array.from({ length: 23 }, (_, i) => ({ id: String(i), name: 't' + i }));
+  const groups = [], singles = [], events = [];
+  const results = await runCatalogBatch({
+    tabs: many, apply: true, sleep: async () => {}, onProgress: e => events.push(e),
+    callMany: async group => {
+      groups.push(group.length);
+      if (group[0].id === '10') throw Error('PERMISSION: vùng đang bị bảo vệ');
+      return group.map(t => t.id === '3' ? { id: t.id, report: null, error: 'NOT_CATALOG: sai mẫu' } : { id: t.id, report: report(), error: null }).reverse();
+    },
+    call: async t => { singles.push(t.id); if (t.id === '12') throw Error('PERMISSION: vùng đang bị bảo vệ'); return report(); },
+  });
+  assert.deepEqual(groups, [10, 10, 3]);
+  assert.deepEqual(singles, many.slice(10, 20).map(t => t.id));
+  assert.deepEqual(results.map(r => r.tab.id), many.map(t => t.id));
+  assert.deepEqual(results.filter(r => r.status !== 'ok').map(r => [r.tab.id, r.status]), [['3', 'skipped'], ['12', 'error']]);
+  assert.deepEqual(events.filter(e => e.phase === 'done').map(e => e.index), many.map((_, i) => i));
+});
+
+test('a group with an unknown write outcome is never replayed', async () => {
+  const many = Array.from({ length: 15 }, (_, i) => ({ id: String(i), name: 't' + i }));
+  let calls = 0;
+  const results = await runCatalogBatch({
+    tabs: many, apply: true, sleep: async () => {},
+    callMany: async () => { calls++; throw Error('OUTCOME_UNKNOWN: mạng rớt'); },
+    call: async () => { calls++; return report(); },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(results.map(r => r.status), [...Array(10).fill('error'), ...Array(5).fill('cancelled')]);
+  assert.equal(results[0].code, 'OUTCOME_UNKNOWN');
+});

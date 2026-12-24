@@ -53,7 +53,7 @@ fn exchange(path: &str, first: &'static str) -> Result<Value, String> {
                 api.http.post(url).json(&json!({}))
             };
             let req = req.timeout(Duration::from_millis(500));
-            let result = api.send_with_retry(req, "mock".into()).await;
+            let result = api.send_with_retry(req, "mock".into(), true).await;
             server.abort();
             result
         })

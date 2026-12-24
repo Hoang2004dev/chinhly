@@ -7,6 +7,9 @@ export async function choose(kind){
   return invoke('select_'+kind);
 }
 export async function readExcel(id){return new Uint8Array(await invoke('read_excel',{id}));}
+// Các file Excel chờ đẩy lên Google Sheet: [{id,name,size}], hoặc null nếu người dùng hủy.
+export async function selectExcelBatch(folder){return invoke('select_excel_batch',{folder});}
+export async function readExcelBatchFile(id){return new Uint8Array(await invoke('read_excel_batch_file',{id}));}
 export async function readRange(id,start,end){return new Uint8Array(await invoke('read_pdf_range',{id,start,end}));}
 export async function saveExcel(file,bytes,copy){return invoke('save_excel',bytes,{headers:{'x-document-id':file.id,'x-save-copy':copy?'1':'0'}});}
 export async function closeFile(file){if(file)await invoke('close_document',{id:file.id});}

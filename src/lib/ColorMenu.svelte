@@ -1,5 +1,5 @@
 <script>
-  export let activeColor='', alignRight=false, ariaLabel='Chọn màu', resetLabel='Màu tự động', resetColor='#000000', onpick=()=>{}, embedded=false, showReset=true, disabled=false;
+  export let activeColor='', ariaLabel='Chọn màu', resetLabel='Màu tự động', resetColor='#000000', onpick=()=>{}, embedded=false, showReset=true, disabled=false;
   const themeColors=[
     ['#FFFFFF','#000000','#E7E6E6','#44546A','#4472C4','#ED7D31','#A5A5A5','#FFC000','#5B9BD5','#70AD47'],
     ['#F2F2F2','#7F7F7F','#D0CECE','#D6DCE4','#D9E2F3','#FCE4D6','#EDEDED','#FFF2CC','#DEEBF6','#E2EFDA'],
@@ -12,7 +12,7 @@
   $: current=String(activeColor||'').toUpperCase();
 </script>
 
-<div class="color-menu" class:align-right={alignRight} class:embedded role={embedded ? 'group' : 'dialog'} aria-label={ariaLabel}>
+<div class="color-menu" class:embedded role={embedded ? 'group' : 'dialog'} aria-label={ariaLabel}>
   <div class="color-heading">Màu chủ đề</div>
   <div class="color-grid">
     {#each themeColors as row,r}
@@ -33,9 +33,8 @@
 </div>
 
 <style>
-  .color-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:26;background:white;border:1px solid #bbcbd8;border-radius:7px;padding:8px;box-shadow:0 8px 24px #1c283e26;width:max-content}
-  .color-menu.align-right{left:auto;right:0}
-  .color-menu.embedded{position:static;box-sizing:border-box;width:100%;padding:0;border:0;box-shadow:none}
+  .color-menu{padding:8px;width:max-content}
+  .color-menu.embedded{box-sizing:border-box;width:100%;padding:0}
   .color-heading{font-size:11px;font-weight:600;color:#52667a;margin:0 0 5px}
   .color-grid{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}
   .color-row{display:flex;gap:3px}.color-row.theme-top{margin-bottom:4px}

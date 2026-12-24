@@ -509,6 +509,7 @@ async function prepareAxis(model,id,options,axis){
         if(s===target||formulas||links){
           next.rowXml=xmlBytes(xml);
           next.base=(s.base || s===target) ? model.readBase(xml.root) : undefined;
+          if(next.base)await model.loadNotes({path:s.path,noteParts:next.noteParts??s.noteParts},next.base);
           if(s===target){next.sizes=transformedSizes(s,op);next.merges=null;}
         }
       }

@@ -1,6 +1,9 @@
+@import './lib/ui/tokens.css';
+@import './lib/ui/controls.css';
+
 :root {
-  font: 13px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif;
-  color: #213444;
+  font: 13px/1.4 var(--ui-font);
+  color: var(--ui-text);
   background: #f5f7f9;
   color-scheme: light;
 }
@@ -35,8 +38,8 @@ select,
 input:not([type="color"]),
 textarea {
   background: #fff;
-  border: 1px solid #c1cdd5;
-  border-radius: 4px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius);
 }
 
 button {
@@ -46,12 +49,12 @@ button {
 }
 
 button:hover:enabled {
-  background: #edf5fa;
-  border-color: #8facbf;
+  background: var(--ui-hover);
+  border-color: var(--ui-border-strong);
 }
 
 button:active:enabled {
-  background: #deedf6;
+  background: var(--ui-press);
 }
 
 button:disabled {
@@ -63,77 +66,13 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid #2177a6;
+  outline: 2px solid var(--ui-focus);
   outline-offset: 1px;
 }
 
 input,
 select {
   padding: 3px 4px;
-}
-
-.global {
-  position: relative;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  background: #f1f5f7;
-  border-bottom: 1px solid #cbd6dd;
-  gap: 5px;
-  padding: 5px 7px;
-  flex-wrap: wrap;
-  z-index: 50;
-}
-
-.global .open {
-  font-weight: 600;
-  color: #234e6b;
-}
-
-.global i {
-  border-left: 1px solid #c9d3d9;
-  height: 21px;
-  margin: 0 3px;
-}
-
-.global label {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  color: #43596a;
-}
-
-.global input {
-  width: 54px;
-}
-
-.options {
-  position: relative;
-  margin-left: auto;
-}
-
-.menulist {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 60;
-  display: grid;
-  width: 235px;
-  max-height: 76vh;
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid #b7c6d1;
-  border-radius: 6px;
-  background: #fff;
-  box-shadow: 0 5px 24px #18394b23;
-}
-
-.menulist button {
-  text-align: left;
-  border: 0;
-  display: flex;
-  justify-content: space-between;
-  padding: 5px 8px;
 }
 
 kbd {
@@ -181,9 +120,11 @@ footer {
   display: flex;
   align-items: center;
   gap: 7px;
-  border-top: 1px solid #c2cfd7;
-  background: #f2f5f7;
-  padding: 3px 8px;
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-ribbon);
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 2px 8px;
   font-size: 12px;
   color: #486070;
 }
@@ -191,8 +132,8 @@ footer {
 footer b {
   margin-left: auto;
   white-space: nowrap;
-  color: #225b83;
-  font-weight: 600;
+  color: var(--ui-muted);
+  font-weight: 400;
 }
 
 .status {
@@ -210,7 +151,7 @@ footer b {
 }
 
 .lamp.dirty {
-  background: #ca8b27;
+  background: var(--ui-warm);
 }
 
 dialog {
@@ -218,8 +159,8 @@ dialog {
   background: #fff;
   color: inherit;
   box-shadow: 0 8px 40px #172f4140;
-  border-radius: 9px;
-  padding: 18px 20px;
+  border-radius: var(--ui-radius-popup);
+  padding: 14px 16px;
   max-width: min(470px, 92vw);
 }
 
@@ -228,7 +169,7 @@ dialog::backdrop {
 }
 
 h2 {
-  font-size: 18px;
+  font-size: 15px;
   margin: 0 0 9px;
 }
 
@@ -245,13 +186,14 @@ dialog form,
 }
 
 .primary {
-  background: #225e85;
+  background: var(--ui-accent);
   color: #fff;
-  border-color: #225e85;
+  border-color: var(--ui-accent);
 }
 
 .primary:hover:enabled {
-  background: #164d74;
+  background: var(--ui-accent-hover);
+  border-color: var(--ui-accent-hover);
   color: #fff;
 }
 
@@ -287,14 +229,6 @@ dt {
 }
 
 @media (max-width: 700px) {
-  .global {
-    gap: 3px;
-  }
-
-  .global button {
-    padding: 3px 6px;
-  }
-
   footer b {
     font-size: 10px;
   }

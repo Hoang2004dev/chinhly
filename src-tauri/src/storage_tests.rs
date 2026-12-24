@@ -123,7 +123,7 @@ fn opens_and_saves_the_supplied_v45_example_with_independent_copy() {
 }
 
 #[test]
-fn native_save_accepts_only_note_shape_moves_or_removal() {
+fn native_save_accepts_only_plain_note_moves_removal_or_addition() {
     let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">
         <v:shapetype id="_202"/><v:shape id="note1" type="#_202">
         <x:ClientData ObjectType="Note"><x:Anchor>1,5,4,3,4,7,9,2</x:Anchor><x:Row>3</x:Row>
@@ -133,10 +133,31 @@ fn native_save_accepts_only_note_shape_moves_or_removal() {
         .replace("1,5,4,3,4,7,9,2", "1,5,5,3,4,7,10,2");
     assert!(verify_note_vml(vml, Some(&shifted)));
     assert!(verify_note_vml(vml, None));
+    // Inserting a column moves the note sideways.
+    assert!(verify_note_vml(
+        vml,
+        Some(
+            &vml.replace(">2</x:Column>", ">3</x:Column>")
+                .replace("1,5,4,3,4,7,9,2", "2,5,4,3,5,7,9,2")
+        )
+    ));
+    // A quick note adds a shape next to the notes already saved in the file.
+    let added = |id: &str, kind: &str| {
+        format!(
+            r##"<v:shape id="{id}" type="#_x0000_t202" fillcolor="#ffffe1"><v:fill color2="#ffffe1"/>
+            <v:textbox><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="{kind}"><x:MoveWithCells/>
+            <x:SizeWithCells/><x:Anchor>2, 15, 4, 10, 4, 15, 8, 4</x:Anchor><x:AutoFill>False</x:AutoFill>
+            <x:Row>5</x:Row><x:Column>1</x:Column></x:ClientData></v:shape></xml>"##
+        )
+    };
+    let with = |shape: String| vml.replace("</xml>", &shape);
+    assert!(verify_note_vml(vml, Some(&with(added("_x0000_s1026", "Note")))));
+    assert!(!verify_note_vml(vml, Some(&with(added("_x0000_s1026", "Button")))));
+    assert!(!verify_note_vml(vml, Some(&with(added("payload", "Note")))));
     for changed in [
         shifted.replace("note1", "note2"),
-        shifted.replace(">2</x:Column>", ">3</x:Column>"),
-        shifted.replace("1,5,5,3,4,7,10,2", "2,5,5,3,4,7,10,2"),
+        shifted.replace(">2</x:Column>", ">16384</x:Column>"),
+        shifted.replace("1,5,5,3,4,7,10,2", "16384,5,5,3,4,7,10,2"),
         shifted.replace("ObjectType=\"Note\"", "ObjectType=\"Button\""),
         shifted.replace("</v:shape>", "<v:imagedata src=\"payload\"/></v:shape>"),
         shifted.replace("<v:shape id=", "<v:shape fillcolor=\"red\" id="),

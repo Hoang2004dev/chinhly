@@ -117,6 +117,9 @@ pub struct GSheetCell {
     pub formula: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub date_value: bool,
+    /// Text that Google would read as a number, date or formula if written back unquoted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_value: bool,
     #[serde(default, skip_serializing_if = "is_empty_style")]
     pub style: GSheetCellStyle,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -639,6 +642,22 @@ fn map_comment_thread(val: &Value) -> Option<GSheetCommentThread> {
     })
 }
 
+fn is_ambiguous_text(cell: &Value) -> bool {
+    // Plain-text cells are never parsed, so they need no quote.
+    if cell.pointer("/effectiveFormat/numberFormat/type").and_then(Value::as_str) == Some("TEXT") {
+        return false;
+    }
+    cell.pointer("/userEnteredValue/stringValue")
+        .and_then(Value::as_str)
+        .is_some_and(|s| {
+            let s = s.trim();
+            s.starts_with(['+', '-'])
+                || s.chars().any(|c| c.is_ascii_digit())
+                || s.eq_ignore_ascii_case("true")
+                || s.eq_ignore_ascii_case("false")
+        })
+}
+
 pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String> {
     let raw_sheets = json
         .get("sheets")
@@ -823,6 +842,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                                 formula: is_formula,
                                 date_value: cell_obj.pointer("/userEnteredValue/numberValue").is_some()
                                     && cell_obj.pointer("/effectiveFormat/numberFormat/type").and_then(Value::as_str) == Some("DATE"),
+                                text_value: is_ambiguous_text(cell_obj),
                                 style,
                                 entered_format,
                                 note,
@@ -848,6 +868,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                 text: String::new(),
                 formula: false,
                 date_value: false,
+                text_value: false,
                 style: GSheetCellStyle::default(),
                 entered_format: Map::new(),
                 note: None,
@@ -1036,6 +1057,24 @@ mod tests {
         assert!(sheet.cells["A1"].date_value);
         assert!(!sheet.cells["B1"].date_value);
         assert!(!sheet.cells["C1"].date_value);
+    }
+
+    #[test]
+    fn marks_text_that_google_would_parse_when_written_back() {
+        let payload = json!({"sheets":[{"properties":{"sheetId":20,"title":"A","gridProperties":{"rowCount":10,"columnCount":5}},
+            "data":[{"rowData":[{"values":[
+                {"userEnteredValue":{"stringValue":"1-2"},"formattedValue":"1-2"},
+                {"userEnteredValue":{"stringValue":"1-2"},"formattedValue":"1-2","effectiveFormat":{"numberFormat":{"type":"TEXT"}}},
+                {"userEnteredValue":{"stringValue":"Tờ trình"},"formattedValue":"Tờ trình"},
+                {"userEnteredValue":{"numberValue":12},"formattedValue":"12"},
+                {"userEnteredValue":{"formulaValue":"=A1"},"formattedValue":"1-2"}
+            ]}]}]}]});
+        let sheet = map_grid_sheet(&payload, "20").unwrap();
+        assert!(sheet.cells["A1"].text_value);
+        for key in ["B1", "C1", "D1", "E1"] {
+            assert!(!sheet.cells[key].text_value, "{key}");
+        }
+        assert_eq!(serde_json::to_value(&sheet.cells["A1"]).unwrap()["textValue"], true);
     }
 
     #[test]

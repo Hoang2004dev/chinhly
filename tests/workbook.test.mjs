@@ -148,7 +148,7 @@ test('removes obsolete calc chain on formula edit, preserves all other relations
   assert.equal(text(one(cell,'f')),'2+2');assert.equal(one(cell,'v'),undefined);
 });
 test('reads Google-Sheets-exported xlsx widths, default sizes, theme font color and borders identically',async()=>{
-  const gsheetSample=await readFile(new URL('../MAU_THU/6. MỤC LỤC AN VIỄN SCAN 5_12.xlsx',import.meta.url));
+  const gsheetSample=await readFile(new URL('../MAU_THU/MUC_LUC_XUAT_TU_GOOGLE_SHEET.xlsx',import.meta.url));
   const [m,id]=await open(gsheetSample);
   const sh=await m.sheet(id);
   assert.deepEqual([1,2,3,4,5,6,7].map(c=>sh.widths[c]),[46,140,100,310,110,75,70]);

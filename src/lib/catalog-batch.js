@@ -1,13 +1,15 @@
 // Chuẩn hóa nhiều tab mục lục liên tiếp ("từ tab … đến tab …") trên Google Sheets.
+// Google Sheets: gộp nhiều tab vào 1 yêu cầu đọc + 1 yêu cầu ghi.
 // Chạy tuần tự, giãn nhịp theo quota Sheets API (~60 yêu cầu đọc và 60 ghi/phút/người dùng),
 // tự chờ rồi thử lại khi Google báo vượt giới hạn, cho phép dừng giữa chừng.
 
 export const PREVIEW_PACE_MS = 1100;   // 1 lần đọc / tab
 export const APPLY_PACE_MS = 1200;     // 1 đọc + 1 ghi nguyên tử / tab
+export const CATALOG_GROUP_SIZE = 10;
 export const RATE_LIMIT_WAITS = Object.freeze([20000, 40000, 60000]);
 export const NETWORK_RETRY_WAITS = Object.freeze([4000, 10000]);
 
-const CODES = ['NOT_CATALOG', 'RATE_LIMIT', 'NETWORK', 'PERMISSION', 'AUTH', 'OUTCOME_UNKNOWN'];
+const CODES = ['NOT_CATALOG', 'RATE_LIMIT', 'NETWORK', 'PERMISSION', 'AUTH', 'OUTCOME_UNKNOWN', 'DUPLICATE'];
 
 export function cleanError(err) {
   const text = String(err?.message || err || 'Lỗi không xác định').trim();
@@ -42,8 +44,9 @@ export function tabsForScope(tabs, {scope, fromId, toId}, activeSheetId) {
 /** Tệp cục bộ không phải giãn nhịp theo quota Google. */
 export function estimateSeconds(count, apply, local = false) {
   if (local) return Math.max(1, Math.round(count * 0.15));
-  const perTab = (apply ? APPLY_PACE_MS + 1500 : PREVIEW_PACE_MS + 600) / 1000;
-  return Math.max(1, Math.round(count * perTab));
+  // Mỗi nhóm một lượt gọi, cộng thời gian đọc/ghi dữ liệu của từng tab.
+  const perGroup = (apply ? APPLY_PACE_MS + 1200 : PREVIEW_PACE_MS + 500) / 1000;
+  return Math.max(1, Math.round(Math.ceil(count / CATALOG_GROUP_SIZE) * perGroup + count * 0.3));
 }
 
 export function formatDuration(seconds) {
@@ -53,53 +56,88 @@ export function formatDuration(seconds) {
 
 /**
  * call(tab) trả về báo cáo của Rust (`CatalogFormatReport`).
+ * callMany(tabs) (tùy chọn) xử lý cả nhóm trong một yêu cầu, trả [{ id, report?, error? }].
+ * Nhóm lỗi mà chắc chắn chưa ghi gì thì chạy lại từng tab để biết tab nào hỏng.
  * Kết quả: [{ tab, status: 'ok'|'skipped'|'error'|'cancelled', report?, code?, message? }]
  */
 export async function runCatalogBatch({
-  tabs, call, apply = false, paceMs = apply ? APPLY_PACE_MS : PREVIEW_PACE_MS,
+  tabs, call, callMany = null, groupSize = CATALOG_GROUP_SIZE, apply = false, paceMs = apply ? APPLY_PACE_MS : PREVIEW_PACE_MS,
   sleep = ms => new Promise(r => setTimeout(r, ms)), isCancelled = () => false, onProgress = () => {},
 }) {
-  const results = [];
+  const results = [], total = tabs.length;
   let stopReason = '';
   const waitFor = async ms => {
     // Chờ theo từng nhịp ngắn để nút Dừng phản hồi ngay.
     for (let left = ms; left > 0 && !isCancelled(); left -= 500) await sleep(Math.min(500, left));
   };
-  for (let i = 0; i < tabs.length; i++) {
-    const tab = tabs[i];
-    if (isCancelled() || stopReason) {
-      results.push({ tab, status: 'cancelled', message: stopReason || 'Đã dừng theo yêu cầu.' });
-      continue;
-    }
-    onProgress({ phase: 'run', index: i, total: tabs.length, tab });
-    let rateTries = 0, netTries = 0, result;
-    while (!result) {
+  const attempt = async (run, index) => {
+    const tab = tabs[index];
+    for (let rateTries = 0, netTries = 0; ;) {
       try {
-        result = { tab, status: 'ok', report: await call(tab) };
+        return { value: await run() };
       } catch (err) {
         const { code, message } = cleanError(err);
-        if (code === 'RATE_LIMIT' && rateTries < RATE_LIMIT_WAITS.length && !isCancelled()) {
-          const ms = RATE_LIMIT_WAITS[rateTries++];
-          onProgress({ phase: 'wait', index: i, total: tabs.length, tab, waitMs: ms });
-          await waitFor(ms);
-          if (!isCancelled()) continue;
-        }
+        let ms = 0;
+        if (code === 'RATE_LIMIT' && rateTries < RATE_LIMIT_WAITS.length) ms = RATE_LIMIT_WAITS[rateTries++];
         // Đọc lỗi mạng thì thử lại; ghi lỗi mạng đã thành OUTCOME_UNKNOWN ở Rust nên không lặp lại.
-        if (code === 'NETWORK' && netTries < NETWORK_RETRY_WAITS.length && !isCancelled()) {
-          const ms = NETWORK_RETRY_WAITS[netTries++];
-          onProgress({ phase: 'wait', index: i, total: tabs.length, tab, waitMs: ms });
+        if (code === 'NETWORK' && netTries < NETWORK_RETRY_WAITS.length) ms = NETWORK_RETRY_WAITS[netTries++];
+        if (ms && !isCancelled()) {
+          onProgress({ phase: 'wait', index, total, tab, waitMs: ms });
           await waitFor(ms);
           if (!isCancelled()) continue;
         }
-        result = { tab, status: code === 'NOT_CATALOG' ? 'skipped' : 'error', code, message };
-        if (code === 'OUTCOME_UNKNOWN') stopReason = 'Đã dừng: chưa rõ Google đã áp dụng tab trước hay chưa.';
-        else if (code === 'AUTH' || (code === 'PERMISSION' && /không có quyền truy cập/i.test(message))) stopReason = 'Đã dừng do lỗi quyền truy cập Google Sheet.';
-        else if (code === 'RATE_LIMIT') stopReason = 'Đã dừng: Google vẫn giới hạn tốc độ sau nhiều lần chờ.';
+        return { code, message };
       }
     }
+  };
+  const stopFor = ({ code, message }) => {
+    if (code === 'OUTCOME_UNKNOWN') return 'Đã dừng: chưa rõ Google đã áp dụng tab trước hay chưa.';
+    if (code === 'AUTH' || (code === 'PERMISSION' && /không có quyền truy cập/i.test(message))) return 'Đã dừng do lỗi quyền truy cập Google Sheet.';
+    return code === 'RATE_LIMIT' ? 'Đã dừng: Google vẫn giới hạn tốc độ sau nhiều lần chờ.' : '';
+  };
+  const failed = (tab, { code, message }) => ({ tab, status: code === 'NOT_CATALOG' ? 'skipped' : 'error', code, message });
+  const finish = result => {
     results.push(result);
-    onProgress({ phase: 'done', index: i, total: tabs.length, tab, result });
-    if (i < tabs.length - 1 && !isCancelled() && !stopReason) await waitFor(paceMs);
+    onProgress({ phase: 'done', index: results.length - 1, total, tab: result.tab, result });
+  };
+  const pause = async () => { if (results.length < total && !isCancelled() && !stopReason) await waitFor(paceMs); };
+
+  while (results.length < total) {
+    const start = results.length;
+    if (isCancelled() || stopReason) {
+      results.push({ tab: tabs[start], status: 'cancelled', message: stopReason || 'Đã dừng theo yêu cầu.' });
+      continue;
+    }
+    const group = tabs.slice(start, start + (callMany ? groupSize : 1));
+    onProgress({ phase: 'run', index: start, total, tab: group[0] });
+    if (group.length > 1) {
+      const out = await attempt(() => callMany(group), start);
+      if (out.value) {
+        const byId = new Map(out.value.map(item => [item.id, item]));
+        for (const tab of group) {
+          const item = byId.get(tab.id);
+          finish(item?.report ? { tab, status: 'ok', report: item.report }
+            : failed(tab, cleanError(item?.error || 'Không nhận được kết quả của sheet này.')));
+        }
+        await pause();
+        continue;
+      }
+      // Lỗi quyền có thể chỉ do một tab bị khóa, nên vẫn thử từng tab.
+      stopReason = out.code === 'PERMISSION' ? '' : stopFor(out);
+      if (stopReason) {
+        for (const tab of group) finish(failed(tab, out));
+        continue;
+      }
+      await waitFor(paceMs);
+    }
+    for (const [i, tab] of group.entries()) {
+      if (isCancelled() || stopReason) break;
+      if (i) onProgress({ phase: 'run', index: start + i, total, tab });
+      const out = await attempt(() => call(tab), start + i);
+      if (out.value) finish({ tab, status: 'ok', report: out.value });
+      else { stopReason = stopFor(out); finish(failed(tab, out)); }
+      await pause();
+    }
   }
   return results;
 }

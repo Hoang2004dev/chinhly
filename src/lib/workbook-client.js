@@ -23,7 +23,9 @@ export class WorkbookClient {
   info(){return this.call('info');}
   sheet(id){return this.call('sheet',id);}
   edit(id,changes){return this.call('edit',id,changes);}
+  markCell(id,change){return this.call('markCell',id,change);}
   editMany(batches){return this.call('editMany',batches);}
+  readUpload(title){return this.call('readUpload',title);}
   readSerials(tabs){return this.call('readSerials',tabs);}
   writeSerials(batches,restore=false){return this.call('writeSerials',batches,restore);}
   readHighlights(tabs){return this.call('readHighlights',tabs);}
@@ -34,6 +36,7 @@ export class WorkbookClient {
   merge(id,range,mode='merge'){return this.call('merge',id,range,mode);}
   layout(id,options){return this.call('layout',id,options);}
   sheetAction(id,action,value){return this.call('sheetAction',id,action,value);}
+  sortTabs(before,after){return this.call('sortTabs',before,after);}
   printTabs(){return this.call('printTabs');}
   clearTabColors(items){return this.call('clearTabColors',items);}
   undo(){return this.call('undo');}

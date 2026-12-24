@@ -105,7 +105,7 @@ pub enum GridOperation {
     },
 }
 
-fn grid_range(sheet: i32, range: &GSheetMerge) -> Result<Value, String> {
+pub(crate) fn grid_range(sheet: i32, range: &GSheetMerge) -> Result<Value, String> {
     if range.r1 == 0
         || range.c1 == 0
         || range.r2 < range.r1
@@ -121,7 +121,7 @@ fn grid_range(sheet: i32, range: &GSheetMerge) -> Result<Value, String> {
     )
 }
 
-fn rgb_style(value: &Value) -> Result<Value, String> {
+pub(crate) fn rgb_style(value: &Value) -> Result<Value, String> {
     if value.get("themeColor").is_some() || value.get("rgbColor").is_some() {
         return Ok(value.clone());
     }
@@ -135,7 +135,7 @@ fn rgb_style(value: &Value) -> Result<Value, String> {
     Ok(json!({"rgbColor": {"red":channel(16), "green":channel(8), "blue":channel(0)}}))
 }
 
-fn format_request(range: Value, patch: &Map<String, Value>) -> Result<Value, String> {
+pub(crate) fn format_request(range: Value, patch: &Map<String, Value>) -> Result<Value, String> {
     let mut format = json!({});
     let mut fields = Vec::new();
     for (key, value) in patch {

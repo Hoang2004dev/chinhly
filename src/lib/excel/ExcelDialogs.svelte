@@ -3,6 +3,7 @@
   import { tick } from 'svelte';
   import ColorMenu from '../ColorMenu.svelte';
   import { isSheetDone } from '../sheet-done.js';
+  import { tabColorKey, tabColorName } from '../tab-color-filter.js';
 
   const FIND_SCOPES = [
     { value: 'sheet', label: 'Sheet hiện tại' },
@@ -15,6 +16,7 @@
   export let info = { sheets: [] };
   export let sheetOptions = [];
   export let doneSheetCount = 0;
+  export let sheetColorStats = { total: 0, uncoloredCount: 0, coloredCount: 0, colors: [] };
   export let sheetStatusFilter = 'all';
   export let matchSheet = 0;
   export let query = '';
@@ -95,6 +97,7 @@
 
 <dialog
   bind:this={lookup}
+  class:sheets-dialog={modal === 'sheets'}
   class:find-dialog={modal === 'find' || modal === 'replace'}
   class:tab-color-dialog={modal === 'tab' && tabForm === 'color'}
   on:cancel={(e) => {
@@ -107,33 +110,86 @@
   {#if modal === 'sheets'}
     <div class="sheet-head">
       <h3>Tìm và đến sheet</h3>
-      {#if doneSheetCount > 0}<span class="sheet-progress">{doneSheetCount}/{info.sheets.length} xong</span>{/if}
+      <span class="sheet-progress" data-done-count={doneSheetCount}>{sheetColorStats.coloredCount}/{sheetColorStats.total} có màu · {sheetColorStats.uncoloredCount} chưa xong</span>
     </div>
+    {#if sheetColorStats.total > 0}
+      <div class="color-bar" role="img" aria-label={`Phân bố màu tab: ${sheetColorStats.coloredCount} có màu, ${sheetColorStats.uncoloredCount} chưa xong`}>
+        {#each sheetColorStats.colors as c (c.key)}
+          <span
+            class="color-seg"
+            style:width={`${(c.count / sheetColorStats.total) * 100}%`}
+            style:background={c.color}
+            title={`${c.name} (${c.color}): ${c.count} tab (${c.percent}%)`}
+          ></span>
+        {/each}
+        {#if sheetColorStats.uncoloredCount > 0}
+          <span
+            class="color-seg uncolored"
+            style:width={`${(sheetColorStats.uncoloredCount / sheetColorStats.total) * 100}%`}
+            title={`Chưa xong (không màu): ${sheetColorStats.uncoloredCount} tab`}
+          ></span>
+        {/if}
+      </div>
+    {/if}
     <div class="sheet-filters" role="group" aria-label="Lọc tab theo trạng thái">
-      <button type="button" class:active={sheetStatusFilter === 'all'} on:click={() => { sheetStatusFilter = 'all'; matchSheet = 0; }}>Tất cả ({info.sheets.length})</button>
-      <button type="button" class:active={sheetStatusFilter === 'pending'} on:click={() => { sheetStatusFilter = 'pending'; matchSheet = 0; }}>Chưa xong ({info.sheets.length - doneSheetCount})</button>
-      <button type="button" class:active={sheetStatusFilter === 'done'} on:click={() => { sheetStatusFilter = 'done'; matchSheet = 0; }}>Đã xong ({doneSheetCount})</button>
+      <button type="button" class:active={sheetStatusFilter === 'all'} on:click={() => { sheetStatusFilter = 'all'; matchSheet = 0; }}>Tất cả ({sheetColorStats.total})</button>
+      <button type="button" class:active={sheetStatusFilter === 'uncolored'} on:click={() => { sheetStatusFilter = 'uncolored'; matchSheet = 0; }}>
+        <span class="sheet-color-dot empty" aria-hidden="true"></span>Chưa xong ({sheetColorStats.uncoloredCount})
+      </button>
+      <button type="button" class:active={sheetStatusFilter === 'colored'} on:click={() => { sheetStatusFilter = 'colored'; matchSheet = 0; }}>Có màu ({sheetColorStats.coloredCount})</button>
     </div>
-    <input
-      class="search"
-      placeholder="Nhập tên sheet…"
-      aria-label="Tìm tên sheet"
-      bind:this={lookupInput}
-      bind:value={query}
-      on:input={() => (matchSheet = 0)}
-    />
+    {#if sheetColorStats.colors.length > 0}
+      <div class="color-filters" role="group" aria-label="Lọc tab theo màu">
+        {#each sheetColorStats.colors as c (c.key)}
+          {@const filterValue = 'color:' + c.key}
+          <button
+            type="button"
+            class="color-chip"
+            class:active={sheetStatusFilter === filterValue}
+            title={`${c.name} (${c.color}) · ${c.count} tab`}
+            on:click={() => { sheetStatusFilter = sheetStatusFilter === filterValue ? 'all' : filterValue; matchSheet = 0; }}
+          >
+            <span class="sheet-color-dot" style:background={c.color} aria-hidden="true"></span>
+            <span>{c.name}</span>
+            <small>{c.count}</small>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <div class="sheet-search-wrap">
+      <input
+        class="search"
+        placeholder="Nhập tên sheet…"
+        aria-label="Tìm tên sheet"
+        bind:this={lookupInput}
+        bind:value={query}
+        on:input={() => (matchSheet = 0)}
+      />
+      <span class="search-count">{sheetOptions.length}</span>
+    </div>
     <div class="sheetlist">
       {#each sheetOptions as s, i (s.id)}
-        {@const done = isSheetDone(s)}
-        <button class:picked={matchSheet === i} class:done on:click={() => onselectsheet(s.id)}>
+        {@const colorKey = tabColorKey(s.color)}
+        {@const colorName = tabColorName(colorKey)}
+        <button class:picked={matchSheet === i} class:uncolored={!colorKey} on:click={() => onselectsheet(s.id)}>
           <span class="sheet-row-name">
-            {#if s.color}<span class="sheet-color-dot" style:background={s.color} aria-hidden="true"></span>{/if}
+            {#if colorKey}
+              <span class="sheet-color-dot" style:background={colorKey} aria-hidden="true"></span>
+            {:else}
+              <span class="sheet-color-dot empty" aria-hidden="true"></span>
+            {/if}
             <span>{s.name}</span>
           </span>
-          {#if done}<em class="sheet-done-pill">✓ Đã xong</em>{/if}
+          {#if !colorKey}
+            <em class="sheet-status-pill pending">Chưa xong</em>
+          {:else}
+            <em class="sheet-status-pill colored" title={`${colorName} (${colorKey})`}>
+              <span class="mini-dot" style:background={colorKey} aria-hidden="true"></span>{colorName}
+            </em>
+          {/if}
         </button>
       {:else}
-        <p>Không tìm thấy sheet.</p>
+        <p class="sheet-empty">Không tìm thấy sheet.</p>
       {/each}
     </div>
   {:else if modal === 'tab' && menuSheet}
@@ -235,7 +291,10 @@
     </p>
   {/if}
   {#if modal !== 'tab' || !tabForm}
-    <footer><button disabled={working} on:click={oncloselookup}>Đóng</button></footer>
+    <footer class:sheet-foot={modal === 'sheets'}>
+      {#if modal === 'sheets'}<small class="sheet-legend">Không màu: chưa xong · Có màu: đã sửa / đang làm</small>{/if}
+      <button disabled={working} on:click={oncloselookup}>Đóng</button>
+    </footer>
   {/if}
 </dialog>
 
@@ -419,25 +478,117 @@
     white-space: nowrap;
   }
 
+  dialog.sheets-dialog {
+    width: min(520px, 94vw);
+  }
+
+  .color-bar {
+    display: flex;
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: #edf0f3;
+    border: 1px solid var(--ui-border, #e1e5eb);
+    margin-bottom: 10px;
+  }
+
+  .color-seg {
+    height: 100%;
+    min-width: 3px;
+  }
+
+  .color-seg.uncolored {
+    background: #e5e9ef;
+  }
+
   .sheet-filters {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 8px;
   }
 
   .sheet-filters button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     height: auto;
-    padding: 3px 9px;
+    padding: 3px 10px;
     border-radius: 999px;
     font-size: 11.5px;
     color: #465b6c;
   }
 
   .sheet-filters button.active {
-    background: #e2effa;
-    border-color: #8fbbe0;
-    color: #165685;
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent-line, #a7d4ba);
+    color: var(--ui-accent, #107c41);
     font-weight: 600;
+  }
+
+  .color-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+
+  .color-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    color: #3a4c5c;
+    background: #f8fafc;
+    border-color: #d7dee6;
+  }
+
+  .color-chip small {
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .color-chip.active {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent, #107c41);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
+  }
+
+  .color-chip.active small {
+    color: var(--ui-accent-hover, #0d6635);
+  }
+
+  .sheet-search-wrap {
+    position: relative;
+    margin: 2px 0 8px;
+  }
+
+  .sheet-search-wrap .search {
+    margin: 0;
+    padding-right: 42px;
+    height: 30px;
+  }
+
+  .search-count {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: #64748b;
+    pointer-events: none;
+  }
+
+  .sheetlist {
+    border: 1px solid var(--ui-border, #e1e5eb);
+    border-radius: 6px;
+    padding: 2px;
   }
 
   .sheetlist button {
@@ -446,17 +597,30 @@
     justify-content: space-between;
     gap: 8px;
     text-align: left;
-    border: 0;
+    border: 1px solid transparent;
   }
 
-  .sheetlist button.done {
-    color: #27303a;
+  .sheetlist button.picked {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent-line, #a7d4ba);
+    color: var(--ui-accent-hover, #0d6635);
+  }
+
+  .sheetlist button.uncolored {
+    color: #213444;
+  }
+
+  .sheet-empty {
+    margin: 12px;
+    text-align: center;
+    color: #64748b;
+    font-size: 12.5px;
   }
 
   .sheet-row-name {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -464,10 +628,48 @@
 
   .sheet-color-dot {
     flex: none;
-    width: 8px;
-    height: 8px;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    border: 1px solid #94a3b8;
+    border: 1px solid #00000026;
+    box-sizing: border-box;
+  }
+
+  .sheet-color-dot.empty {
+    background: transparent;
+    border: 1.5px dashed #8a99a8;
+  }
+
+  .sheet-status-pill {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .sheet-status-pill.pending {
+    background: #fff4e5;
+    color: #a35200;
+    border: 1px solid #f5d0a1;
+  }
+
+  .sheet-status-pill.colored {
+    background: #f3f5f8;
+    color: #334155;
+    border: 1px solid #dce2ea;
+  }
+
+  .mini-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid #00000026;
   }
 
   .sheet-done-pill {
@@ -479,6 +681,16 @@
     border-radius: 10px;
     background: #e5e7eb;
     color: #111827;
+  }
+
+  footer.sheet-foot {
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .sheet-legend {
+    color: #64748b;
+    font-size: 11.5px;
   }
 
   .menu-items {

@@ -73,7 +73,7 @@ export async function tabReferences(model,list,action,source,newName,duplicate){
       const doc=parseXml(xml);
       if(rewriteNode(doc.root,source.name,replacement)){
         next.rowXml=xmlBytes(doc);
-        if(s.base)next.base=model.readBase(doc.root);
+        if(s.base){next.base=model.readBase(doc.root);await model.loadNotes(s,next.base);}
       }
     }
     for(const [a,patch] of s.edits){

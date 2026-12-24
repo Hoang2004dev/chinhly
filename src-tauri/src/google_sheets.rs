@@ -1,4 +1,6 @@
 mod catalog;
+mod excel_upload;
+mod format_batch;
 mod highlights;
 mod issue_report;
 #[cfg(test)]
@@ -6,6 +8,8 @@ mod read_tests;
 mod serials;
 mod sort_tabs;
 pub(crate) use catalog::CatalogTab;
+pub(crate) use excel_upload::{ExcelUpload, ExcelUploadResult};
+pub(crate) use format_batch::CatalogFormatItem;
 pub(crate) use highlights::{HighlightBatch, HighlightSheet};
 pub(crate) use issue_report::{IssueReport, IssueReportResult};
 pub(crate) use serials::{SerialBatch, SerialSheet};
@@ -67,14 +71,22 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 struct ReadLimits {
     attempt: Duration,
     total: Duration,
+    // Polls run again by themselves; replaying them after a 429 only burns the shared quota.
+    retry_rate_limit: bool,
 }
 const SHEET_READ: ReadLimits = ReadLimits {
     attempt: Duration::from_secs(30),
     total: Duration::from_secs(65),
+    retry_rate_limit: true,
+};
+const SHEET_POLL: ReadLimits = ReadLimits {
+    retry_rate_limit: false,
+    ..SHEET_READ
 };
 const DRIVE_PROBE: ReadLimits = ReadLimits {
     attempt: Duration::from_secs(5),
     total: Duration::from_secs(12),
+    retry_rate_limit: false,
 };
 const STYLE_FIELDS: &str = "horizontalAlignment,verticalAlignment,wrapStrategy,backgroundColor,backgroundColorStyle,textFormat(fontFamily,fontSize,bold,italic,underline,foregroundColor,foregroundColorStyle)";
 const COMMENT_POST_FIELDS: &str = "postId,content,createTime,updateTime,deleted,commentAction,author(displayName,me,anonymous)";
@@ -211,6 +223,17 @@ fn retry_delay(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
     Duration::from_millis(base + jitter)
 }
 
+// The Sheets quota refills over a minute, so sub-second retries of a 429 only add load.
+// Waits 2s, 4s, 8s plus up to 1s of jitter; honours Retry-After up to 8s.
+fn rate_limit_delay(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
+    let secs = retry_after_secs.unwrap_or(1u64 << attempt.min(3)).min(8);
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis() as u64)
+        .unwrap_or(0);
+    Duration::from_millis(secs * 1000 + jitter)
+}
+
 pub struct GoogleSheetsApi {
     auth: Arc<GoogleAuthManager>,
     http: reqwest::Client,
@@ -250,7 +273,7 @@ impl GoogleSheetsApi {
     ) -> Result<Value, String> {
         tokio::time::timeout(limits.total, async {
             let token = self.auth.valid_access_token(false).await?;
-            self.send_with_retry(request.timeout(limits.attempt), token).await
+            self.send_with_retry(request.timeout(limits.attempt), token, limits.retry_rate_limit).await
         })
         .await
         .map_err(|_| "NETWORK: Google phản hồi quá chậm. Hãy kiểm tra kết nối và thử lại.".to_string())?
@@ -258,13 +281,14 @@ impl GoogleSheetsApi {
 
     async fn write_authed(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
         let token = self.auth.valid_access_token(false).await?;
-        self.send_with_retry(request, token).await
+        self.send_with_retry(request, token, true).await
     }
 
     async fn send_with_retry(
         &self,
         builder: reqwest::RequestBuilder,
         mut token: String,
+        retry_rate_limit: bool,
     ) -> Result<Value, String> {
         const MAX_TRANSIENT_RETRIES: u32 = 3;
         let mut auth_retried = false;
@@ -303,7 +327,8 @@ impl GoogleSheetsApi {
                 continue;
             }
             // 429 means the request was not applied, so it is safe to replay for every method.
-            let retriable = status.as_u16() == 429
+            let rate_limited = status.as_u16() == 429;
+            let retriable = (rate_limited && retry_rate_limit)
                 || (read && (status.as_u16() == 408 || status.is_server_error()));
             if retriable && transient < MAX_TRANSIENT_RETRIES {
                 transient += 1;
@@ -312,7 +337,11 @@ impl GoogleSheetsApi {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse::<u64>().ok());
-                tokio::time::sleep(retry_delay(transient, retry_after)).await;
+                tokio::time::sleep(if rate_limited {
+                    rate_limit_delay(transient, retry_after)
+                } else {
+                    retry_delay(transient, retry_after)
+                }).await;
                 continue;
             }
 
@@ -454,7 +483,8 @@ impl GoogleSheetsApi {
                 format!("OUTCOME_UNKNOWN: Hãy tải lại Google Sheet để kiểm tra thao tác đã được áp dụng hay chưa. ({e})")
             } else { e })?;
         if body.get("commentUpdateState").and_then(Value::as_str) == Some("ALL_FAILED_UNKNOWN_REASON") {
-            return Err("Không thể cập nhật bình luận trên Google Sheet. Hãy tải lại và kiểm tra quyền bình luận.".into());
+            // Comments are not atomic with the other edits in the same batch.
+            return Err("COMMENT_FAILED: Không thể cập nhật bình luận trên Google Sheet. Hãy tải lại và kiểm tra quyền bình luận.".into());
         }
         Ok(())
     }
@@ -476,21 +506,13 @@ impl GoogleSheetsApi {
             .ok()
             .filter(|id| *id >= 0)
             .ok_or("Mã sheet không hợp lệ.")?;
-        let values = if options.black_text {
-            "userEnteredValue,formattedValue"
-        } else {
-            "userEnteredValue,formattedValue,textFormatRuns"
-        };
         let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
         endpoint
             .query_pairs_mut()
             .append_pair("ranges", &quote_sheet_title(sheet_title))
             .append_pair("includeGridData", "true")
-            .append_pair(
-                "fields",
-                &format!("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges,data(startRow,startColumn,columnMetadata(hiddenByUser),rowData(values({values}))))"),
-            );
+            .append_pair("fields", &options.read_fields());
         let endpoint_str = endpoint.to_string();
         let body = self.get_authed(&endpoint_str).await?;
         let sheet = body
@@ -668,6 +690,7 @@ impl GoogleSheetsApi {
         sheet_title: &str,
         fields: &str,
         include_comments: bool,
+        limits: ReadLimits,
     ) -> Result<GSheetData, String> {
         let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
             .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
@@ -681,8 +704,7 @@ impl GoogleSheetsApi {
             }
             pairs.append_pair("fields", fields);
         }
-        let endpoint_str = endpoint.to_string();
-        let body = self.get_authed(&endpoint_str).await?;
+        let body = self.read_authed(self.http.get(endpoint), limits).await?;
         map_grid_sheet(&body, sheet_id)
     }
 
@@ -698,6 +720,7 @@ impl GoogleSheetsApi {
             sheet_title,
             &sheet_read_fields(),
             true,
+            SHEET_READ,
         )
         .await
     }
@@ -714,6 +737,7 @@ impl GoogleSheetsApi {
             sheet_title,
             fast_poll_fields(),
             false,
+            SHEET_POLL,
         )
         .await
     }

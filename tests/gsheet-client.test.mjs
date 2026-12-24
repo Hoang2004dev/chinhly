@@ -531,6 +531,57 @@ test('undo and redo push reversed values and round-trip overlay literal strings'
   client.close();
 });
 
+test('undo keeps text that looks like a date as text', async () => {
+  const api = makeFakeApi();
+  api.sheetData['10'].cells.C2 = { raw: '1-2', text: '1-2', formula: false, textValue: true, style: {} };
+  for (const writeDebounceMs of [0, 5]) {
+    const client = new GoogleSheetClient(api, { pollMs: 0, writeDebounceMs });
+    await client.open('1AbC_dEf-1234567890');
+    await client.edit('10', [{ r: 2, c: 3, value: 'x' }]);
+    assert.equal((await client.sheet('10')).cells.C2.textValue, undefined);
+    await client.undo();
+    await client.flushWrites();
+    assert.equal(api.calls.update.at(-1).changes[0].value, "'1-2");
+    assert.equal((await client.sheet('10')).cells.C2.raw, '1-2');
+    client.close();
+  }
+});
+
+test('an edit made while a failed write is retried still wins, and no queued write is lost', async () => {
+  const api = makeFakeApi();
+  const send = api.gsheetUpdateCells, server = {};
+  let calls = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  api.gsheetUpdateCells = async function (book, title, changes) {
+    calls++;
+    if (calls <= 2) throw Error('NETWORK: down');
+    if (calls === 3) await gate;
+    for (const ch of changes) server[ch.r] = ch.value;
+    return send.call(this, book, title, changes);
+  };
+  const client = new GoogleSheetClient(api, { pollMs: 0, writeDebounceMs: 5 });
+  await client.open('1AbC_dEf-1234567890');
+  await client.edit('10', [{ r: 2, c: 2, value: 'old' }]);
+  await client.flushWrites();
+  await client.edit('10', [{ r: 3, c: 2, value: 'other' }]);
+  await client.flushWrites();
+  assert.equal(client.failedQueue.length, 2);
+
+  const retries = [client.retryFailed(), client.retryFailed()];
+  while (calls < 3) await new Promise(resolve => setTimeout(resolve, 1));
+  await client.edit('10', [{ r: 2, c: 2, value: 'NEW' }]);
+  await new Promise(resolve => setTimeout(resolve, 20)); // let the debounce timer fire during the retry
+  release();
+  await Promise.all(retries);
+  await client.flushWrites();
+
+  assert.deepEqual(server, { 2: 'NEW', 3: 'other' });
+  assert.equal((await client.sheet('10')).cells.B2.raw, 'NEW');
+  assert.equal(client.failedQueue.length, 0);
+  assert.equal(client.getSyncState().status, 'synced');
+  client.close();
+});
+
 test('formatting an empty cell preserves contents and can be undone back to inherited formatting', async () => {
   const operations = [];
   const api = makeFakeApi({
@@ -1620,5 +1671,90 @@ test('tab prefetching warms adjacent tab cache in the background for instant tab
   const tab20 = await client.sheet('20');
   assert.equal(tab20.name, 'Trang 2');
   assert.equal(api.calls.read.length, 2);
+  client.close();
+});
+
+test('background reads stay within a budget while colleagues edit, without losing the last change', async () => {
+  let now = 1_000_000, revision = 0, reads = 0;
+  const api = makeFakeApi({ async gsheetCheckRevision() { return String(revision); } });
+  for (const name of ['gsheetOpen', 'gsheetReadSheet']) {
+    const original = api[name];
+    api[name] = (...args) => { reads++; return original(...args); };
+  }
+  const client = new GoogleSheetClient(api, { pollMs: 1200, readRefillMs: 6000, tabCheckGapMs: 15000, now: () => now });
+  await client.open('book');
+  client._stopPolling();
+  await client.sheet('10');
+  await client.pollSmart();
+  reads = 0;
+  // An isolated change is read on the very next poll.
+  revision++;
+  api.sheetData['10'].cells.A1.text = 'v1';
+  assert.equal(await client.pollSmart(), true);
+
+  for (let i = 0; i < 50; i++) {
+    now += 1200;
+    revision++;
+    api.sheetData['10'].cells.A1.text = 'edit ' + i;
+    await client.pollSmart();
+  }
+  assert.ok(reads <= 20, `${reads} reads in a minute`);
+  // Editing stops: the skipped revision is still picked up.
+  for (let i = 0; i < 6; i++) { now += 1200; await client.pollSmart(); }
+  assert.equal((await client.sheet('10')).cells.A1.text, 'edit 49');
+
+  client._notePollFailure(Error('RATE_LIMIT: quota'));
+  assert.equal(client._readSlowdown, 2);
+  now += 120_000;
+  client._canReadInBackground();
+  assert.equal(client._readSlowdown, 1);
+  client.close();
+});
+
+test('losing the network during a format and a cell edit recovers without a deadlock', async () => {
+  let down = true;
+  const api = makeFakeApi({ async gsheetGridUpdate() { if (down) throw Error('OUTCOME_UNKNOWN: timeout'); } });
+  const send = api.gsheetUpdateCells;
+  api.gsheetUpdateCells = async (...args) => { if (down) throw Error('NETWORK: offline'); return send(...args); };
+  const client = new GoogleSheetClient(api, { pollMs: 0, writeDebounceMs: 40 });
+  await client.open('book');
+  await client.sheet('10');
+  await client.edit('10', [{ r: 2, c: 2, value: 'quan trọng' }]);
+  await client.edit('10', [{ r: 1, c: 1, format: { italic: true } }]);
+  await client.flushWrites();
+  assert.equal(client.getSyncState().status, 'error');
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  down = false;
+  await client.retryFailed();
+  assert.equal(api.calls.update[0].changes[0].value, 'quan trọng');
+  // The unconfirmed format never reached Google, so the full refresh removes it.
+  api.sheetData['10'].cells.B2 = { raw: 'quan trọng', text: 'quan trọng', style: {} };
+  await client.pollSmart();
+  assert.equal((await client.sheet('10')).cells.A1.style.italic, undefined);
+  assert.equal(client.getSyncState().status, 'synced');
+  client.close();
+});
+
+test('an unconfirmed row insertion unlocks by itself but never under an open editor', async () => {
+  let now = 10_000, editing = false;
+  const updates = [];
+  const api = makeFakeApi({ async gsheetGridUpdate() { throw Error('OUTCOME_UNKNOWN: timeout'); } });
+  const client = new GoogleSheetClient(api, {
+    pollMs: 0, now: () => now, shouldDeferPoll: () => editing,
+    onRemoteUpdate: (id, _patch, sheet) => updates.push({ id, sheet }),
+  });
+  await client.open('book');
+  await client.sheet('10');
+  await assert.rejects(client.rows('10', { action: 'insert', start: 3, count: 1, templateRow: 3 }));
+  assert.equal(client.getSyncState().metadataUncertain, true);
+  await client._autoRecover();
+  now += 3000;
+  editing = true;
+  await client._autoRecover();
+  assert.equal(client.getSyncState().metadataUncertain, true);
+  editing = false;
+  await client._autoRecover();
+  assert.equal(client.getSyncState().metadataUncertain, false);
+  assert.equal(updates.at(-1).sheet, await client.sheet('10'));
   client.close();
 });

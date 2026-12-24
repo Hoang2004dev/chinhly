@@ -41,8 +41,8 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
 4. LÀM VIỆC CÙNG ĐỒNG NGHIỆP
 
 - Khi sửa nội dung ô, dán vùng ô, xóa ô hoặc sửa Chữ nổi trên PDF, ứng dụng gửi
-  các ô vừa sửa lên Google Sheet. Ứng dụng kiểm tra thay đổi từ người khác mỗi
-  4 giây và giữ nội dung ô đang gõ dở.
+  các ô vừa sửa lên Google Sheet. Thay đổi lẻ của người khác thường hiện sau
+  vài giây; khi nhiều người sửa liên tục, khoảng 6 giây một lần. Ô đang gõ dở được giữ.
 - Chấm xanh "Đã đồng bộ": các sửa đổi đã lên Google Sheet. Chấm vàng "Đang
   đồng bộ…": đang gửi dữ liệu. Chấm đỏ "Lỗi đồng bộ · Thử lại": bấm vào nút
   hoặc nhấn Ctrl+S để gửi lại các ô đang chờ sau khi xử lý lỗi.
@@ -54,7 +54,7 @@ nhập Google qua trình duyệt. Mỗi bảng tính cần chia sẻ quyền cho
   chiều cao theo nội dung. Menu Hàng và Cột cho phép chèn hoặc xóa vùng đã chọn.
 - Khi gộp hoặc tách ô, chèn hoặc xóa hàng/cột, ứng dụng xóa lịch sử hoàn tác
   trong phiên để các lần hoàn tác sau đó không ghi vào địa chỉ ô cũ.
-- Khi tab đang mở, ứng dụng kiểm tra thay đổi từ Google mỗi 4 giây, gồm nội dung,
+- Khi tab đang mở, ứng dụng tự kiểm tra thay đổi từ Google, gồm nội dung,
   định dạng, đường viền, kích thước hàng/cột và vùng gộp. Chữ nhiều dòng được
   hiển thị đủ chiều cao ở các hàng có kích thước mặc định. Nhấn F5 khi cần tải
   lại ngay cả dữ liệu và danh sách tab.
@@ -106,7 +106,7 @@ SẮP XẾP TẤT CẢ TAB
   STT đã thay đổi, ứng dụng bỏ qua tab đó để tránh ghi đè.
 
 KIỂM TRA LỖI HỒ SƠ VÀ BÔI ĐỎ
-- Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
+- Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ.
   Chọn tab hiện tại hoặc tất cả tab hiển thị có tên bắt đầu bằng số.
   Chọn cột rồi bấm Quét lỗi để xem trước từ dòng 5. Bước này chỉ đọc dữ liệu.
    - A · STT bắt đầu từ 1 và tăng đúng 1 theo từng hồ sơ trong mỗi tab.

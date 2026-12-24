@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import './ui/tool-dialog.css';
   import { cleanError } from './catalog-batch.js';
-  import { googleAuthStatus, googleSaveServiceAccountConfig } from './gsheet-api.js';
+  import { googleAuthStatus, googleOAuthCancel, googleOAuthSignIn, googleOAuthSignOut, googleSaveServiceAccountConfig } from './gsheet-api.js';
   import {
     filterRecentSheets, formatOpenedAt, loadRecentSheets, parseGoogleSheetUrl, removeRecentSheet, saveRecentSheets, togglePinnedSheet
   } from './gsheet-url.js';
@@ -13,11 +13,12 @@
   export let currentId = '';
 
   let dialog, urlInput, searchInput, listBox;
-  let auth = { configured: false, signedIn: false, email: null };
+  let auth = { configured: false, signedIn: false, email: null, mode: null, oauthConfigured: false };
   let url = '';
   let recent = [], query = '';
   let removed = null; // { name, list }: danh sách trước khi xóa, để hoàn tác
   let working = false;
+  let signingIn = false;
   let openingId = '';
   let copied = '';
   let error = '', denied = false;
@@ -45,11 +46,11 @@
     try {
       auth = await googleAuthStatus();
     } catch (e) {
-      auth = { configured: false, signedIn: false, email: null };
+      auth = { configured: false, signedIn: false, email: null, mode: null, oauthConfigured: false };
       error = cleanError(e).message;
     } finally {
       working = false;
-      editingConfig = !auth.signedIn;
+      editingConfig = !auth.signedIn && !auth.oauthConfigured;
       await tick();
       if (auth.signedIn) urlInput?.select();
     }
@@ -64,6 +65,44 @@
 
   function close() {
     if (!working && dialog?.open) dialog.close();
+  }
+
+  async function signInGoogle() {
+    if (working) return;
+    clearMessages();
+    working = true;
+    signingIn = true;
+    try {
+      auth = await googleOAuthSignIn();
+      clearConfigInput();
+      notice = auth.email ? `Đã đăng nhập Google: ${auth.email}` : 'Đã đăng nhập Google thành công.';
+      onstatus(notice);
+    } catch (e) {
+      error = cleanError(e).message;
+    } finally {
+      working = false;
+      signingIn = false;
+    }
+    await tick();
+    if (!error) urlInput?.focus();
+  }
+
+  // Người dùng có thể đã đóng trình duyệt: không bắt chờ hết thời gian đăng nhập.
+  function cancelSignIn() { googleOAuthCancel().catch(e => { error = cleanError(e).message; }); }
+
+  async function signOutGoogle() {
+    if (working) return;
+    clearMessages();
+    working = true;
+    try {
+      auth = await googleOAuthSignOut();
+      notice = 'Đã đăng xuất tài khoản Google.';
+      onstatus(notice);
+    } catch (e) {
+      error = cleanError(e).message;
+    } finally {
+      working = false;
+    }
   }
 
   async function saveConfig() {
@@ -95,7 +134,9 @@
       return;
     }
     if (!auth.signedIn) {
-      error = 'Chưa cấu hình tài khoản dịch vụ Google Sheets. Xem HUONG_DAN_GOOGLE_SHEET.txt.';
+      error = auth.oauthConfigured
+        ? 'Hãy đăng nhập bằng Google (hoặc cấu hình Service Account) trước khi mở Sheet.'
+        : 'Chưa cấu hình tài khoản dịch vụ Google Sheets. Xem HUONG_DAN_GOOGLE_SHEET.txt.';
       return;
     }
     working = true;
@@ -188,18 +229,32 @@
       <div class="note error" role="alert">
         {error}
         {#if denied && auth.email}
-          <div class="fix">Hãy chia sẻ bảng tính với <b>{auth.email}</b> quyền Người chỉnh sửa rồi mở lại.
-            <button type="button" on:click={() => copy(auth.email, 'fix')}>{copied === 'fix' ? 'Đã sao chép' : 'Sao chép email'}</button></div>
+          {#if auth.mode === 'oauth'}
+            <div class="fix">Tài khoản Google <b>{auth.email}</b> chưa có quyền chỉnh sửa bảng tính này. Hãy cấp quyền hoặc đăng nhập tài khoản khác.</div>
+          {:else}
+            <div class="fix">Hãy chia sẻ bảng tính với <b>{auth.email}</b> quyền Người chỉnh sửa rồi mở lại.
+              <button type="button" on:click={() => copy(auth.email, 'fix')}>{copied === 'fix' ? 'Đã sao chép' : 'Sao chép email'}</button></div>
+          {/if}
         {/if}
       </div>
     {/if}
     {#if notice}<div class="note" role="status">{notice}</div>{/if}
 
     <div class="account">
-      {#if auth.signedIn}
+      {#if auth.signedIn && auth.mode === 'oauth'}
+        <span class="who"><small>Đang đăng nhập bằng Google:</small><b title={auth.email}>{auth.email || 'Đã đăng nhập'}</b></span>
+        <button type="button" disabled={working} on:click={signOutGoogle}>Đăng xuất</button>
+      {:else if auth.signedIn}
         <span class="who"><small>Chia sẻ bảng tính với tài khoản dịch vụ này để mở và sửa:</small><b title={auth.email}>{auth.email || 'Đã cấu hình'}</b></span>
         {#if auth.email}<button type="button" on:click={() => copy(auth.email, 'email')}>{copied === 'email' ? 'Đã sao chép' : 'Sao chép email'}</button>{/if}
+        {#if auth.oauthConfigured}<button type="button" class="google-btn" disabled={working} on:click={signInGoogle}>{signingIn ? 'Đang mở trình duyệt…' : 'Đăng nhập Google'}</button>{/if}
+        {#if signingIn}<button type="button" on:click={cancelSignIn}>Hủy đăng nhập</button>{/if}
         {#if !editingConfig}<button type="button" disabled={working} on:click={() => { editingConfig = true; clearMessages(); }}>Thay cấu hình</button>{/if}
+      {:else if auth.oauthConfigured}
+        <span class="who"><b>Đăng nhập Google để mở và sửa bảng tính</b><small>Trình duyệt sẽ mở để bạn chọn tài khoản Google.</small></span>
+        <button type="button" class="google-btn" disabled={working} on:click={signInGoogle}>{signingIn ? 'Đang mở trình duyệt…' : 'Đăng nhập bằng Google'}</button>
+        {#if signingIn}<button type="button" on:click={cancelSignIn}>Hủy đăng nhập</button>{/if}
+        <button type="button" disabled={working} on:click={() => { editingConfig = !editingConfig; clearMessages(); }}>{editingConfig ? 'Ẩn Service Account' : 'Dùng Service Account'}</button>
       {:else}
         <span class="who"><b>{working ? 'Đang kiểm tra tài khoản dịch vụ…' : 'Chưa cấu hình tài khoản dịch vụ'}</b>{#if !working}<small>Dán cấu hình JSON service account bên dưới để kết nối Google Sheets.</small>{/if}</span>
       {/if}
@@ -272,6 +327,8 @@
   .url-row input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; }
   .go { padding: 6px 14px; border-radius: 6px; background: #188038; border-color: #188038; color: #fff; font-weight: 600; }
   .go:hover:enabled { background: #126b2e; border-color: #126b2e; }
+  .google-btn { padding: 6px 12px; border-radius: 6px; background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+  .google-btn:hover:enabled { background: #1557b0; border-color: #1557b0; }
   .note { overflow-wrap: anywhere; }
   .fix { margin-top: 6px; }
   .account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid #d5dce2; border-radius: 8px; background: #f8fafc; }

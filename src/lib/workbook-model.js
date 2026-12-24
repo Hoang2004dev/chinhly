@@ -5,6 +5,8 @@ import {prepareClone,writeCloneTypes} from './workbook-clone.js';
 import {prepareRows,prepareCols} from './workbook-rows.js';
 import {readSerials,writeSerials} from './workbook-serials.js';
 import {formatCatalog} from './workbook-catalog-format.js';
+import {prepareQuickNote} from './workbook-quick-note.js';
+import {readUpload} from './workbook-upload.js';
 import {readHighlights,writeHighlights} from './workbook-highlights.js';
 import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
@@ -199,7 +201,7 @@ export class WorkbookModel {
     const relPath=relFile(s.path);
     const relRaw=s.noteParts?.get(relPath);
     let relDoc=relRaw?parseXml(relRaw):null;
-    if(!relDoc&&this.zip.file(relPath))relDoc=await this.xml(relPath);
+    if(!s.noteParts?.has(relPath)&&this.zip.file(relPath))relDoc=await this.xml(relPath);
     if(!relDoc)return;
     const commentType=t=>t.endsWith('/comments');
     const threadType=t=>t.endsWith('/threadedComment');
@@ -281,6 +283,7 @@ export class WorkbookModel {
         const address=c.attrs.r || ref(rowNum,colNum+1),[r,k]=pos(address);colNum=k;
         if(r!==rowNum)rowSpans=null;
         if(r>MAX_ROWS)base.truncatedRows=true;
+        if(k>MAX_COLS && (one(c,'v') || one(c,'is')))base.truncatedCols=true;
         if(k>MAX_COLS || r>MAX_ROWS)continue;
         if (++count>1000000)throw Error('Sheet vượt giới hạn hiển thị một triệu ô có dữ liệu/định dạng.');
         const st=+val(c,'s',base.rowStyles[rowNum]??base.columnStyles[k]??0),type=val(c,'t','n'),v=text(one(c,'v')),f=one(c,'f');
@@ -295,6 +298,10 @@ export class WorkbookModel {
         if(c.attrs.cm || c.attrs.vm || one(c,'extLst'))base.locked.push(rect(address));
         const cell={text:f && !shown ? raw : shown,raw,formula:!!f,styleIndex:st};
         if(!f && (type==='s'?this.richStrings.has(+v):type==='inlineStr' && one(one(c,'is'),'r')))cell.rich=true;
+        // Typed values for uploading. A formula without a cached result has no `result`.
+        if(type==='n' && v.trim() && Number.isFinite(+v))cell.num=+v;
+        if(type==='b')cell.bool=v==='1';
+        if(f && (type==='str' || one(c,'v')) && (type!=='n' || v.trim()))cell.result=shown;
         // Preserve stored numbers separately from display strings like "0007".
         if(r>=5 && k<=8){
           if(r!==rowNum || address!==String.fromCharCode(64+k)+r || base.cells[address])base.invalidSerialAddress=address;
@@ -370,6 +377,16 @@ export class WorkbookModel {
     const cells=Object.fromEntries(Array.from(delta.keys(),a=>[a,this.cell(s,a)]));
     return {...this.status(),cells};
   }
+  // Tô/bỏ màu một ô kèm ghi chú nhanh trong cùng một bước hoàn tác.
+  async markCell(id,{r,c,format,note}) {
+    const {s,delta,previous,put}=await this.prepareEdit(id,[{r,c,format}]);
+    let patch=null,noteError='';
+    try{patch=await prepareQuickNote(this,s,r,c,note);}
+    catch(e){noteError=String(e?.message||e);}
+    this.txn(()=>{put(delta);patch?.apply();},()=>{put(previous);patch?.revert();});
+    const cells=Object.fromEntries(Array.from(delta.keys(),a=>[a,this.cell(s,a)]));
+    return {...this.status(),cells,noted:!!patch,noteError};
+  }
   async editMany(batches) {
     if(!Array.isArray(batches) || batches.reduce((n,b)=>n+b.changes.length,0)>MAX_CHANGES)
       throw Error('Mỗi lần sửa tối đa 50.000 ô.');
@@ -382,6 +399,7 @@ export class WorkbookModel {
     if(prepared.length)this.txn(()=>prepared.forEach(p=>p.put(p.delta)),()=>prepared.forEach(p=>p.put(p.previous)));
     return this.status();
   }
+  readUpload(title) {return readUpload(this,title);}
   readSerials(tabs) {return readSerials(this,tabs);}
   writeSerials(batches,restore=false) {return writeSerials(this,batches,restore,MAX_ROWS);}
   readHighlights(tabs) {return readHighlights(this,tabs);}
@@ -450,6 +468,28 @@ export class WorkbookModel {
     if(after.length)this.txn(()=>put(after),()=>put(before));
     return this.status();
   }
+  assertStructureEditable() {
+    if(this.sheets.some(sh=>!sh.worksheet)||Object.keys(this.zip.files).some(p=>
+      /^(?:xl\/(?:charts\/|pivot|tables\/|externalLinks\/|activeX\/|vbaProject|model\/|connections\.|slicer)|customXml\/)/i.test(p)))
+      throw Error('Workbook có macro, biểu đồ hoặc liên kết nâng cao. Hãy thực hiện thay đổi cấu trúc trong Excel.');
+  }
+  // Đổi thứ tự mọi tab hiển thị trong một giao dịch; tab ẩn giữ nguyên vị trí.
+  async sortTabs(before,after) {
+    if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    if(this.structLocked)throw Error('Cấu trúc workbook đang được bảo vệ.');
+    this.assertStructureEditable();
+    const visible=this.sheets.filter(s=>s.visible);
+    if(visible.length!==before?.length||visible.some((s,i)=>s.id!==before[i].id||s.name!==before[i].name))
+      throw Error('Danh sách tab đã thay đổi. Hãy đọc lại danh sách.');
+    const byId=new Map(visible.map(s=>[s.id,s])), sorted=[...new Set(after)].map(id=>byId.get(id));
+    if(after.length!==visible.length||sorted.length!==visible.length||sorted.includes(undefined))throw Error('Thứ tự tab không hợp lệ.');
+    if(sorted.every((s,i)=>s===visible[i]))return this.status();
+    let next=0;
+    const oldList=this.sheets, list=oldList.map(s=>s.visible?sorted[next++]:s), oldBook=this.rowBookXml;
+    const {bookXml}=await tabReferences(this,list,'move');
+    this.txn(()=>{this.sheets=list;this.rowBookXml=bookXml;},()=>{this.sheets=oldList;this.rowBookXml=oldBook;});
+    return this.status();
+  }
   async sheetAction(id,action,value) {
     const s=this.get(id);
     if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
@@ -459,9 +499,7 @@ export class WorkbookModel {
       const old=s.color;
       this.txn(()=>{s.color=value||'';},()=>{s.color=old;});return this.status();
     }
-    if(this.sheets.some(sh=>!sh.worksheet)||Object.keys(this.zip.files).some(p=>
-      /^(?:xl\/(?:charts\/|pivot|tables\/|externalLinks\/|activeX\/|vbaProject|model\/|connections\.|slicer)|customXml\/)/i.test(p)))
-      throw Error('Workbook có macro, biểu đồ hoặc liên kết nâng cao. Hãy thực hiện thay đổi cấu trúc trong Excel.');
+    this.assertStructureEditable();
     const oldList=[...this.sheets],oldActive=this.active;
     let list=[...this.sheets],active=oldActive,oldName=s.name,newName=s.name;
     if(['rename','clone'].includes(action)) {
@@ -631,7 +669,6 @@ export class WorkbookModel {
           const sourceRel=this.links.get(source.id), baseDir=this.bookPath.split('/').slice(0,-1).join('/')+'/';
           relDoc.root.children.push(element(relDoc.root,'Relationship',{Id:s.id,Type:sourceRel.attrs.Type,Target:s.path.slice(baseDir.length)}));relsChanged=true;
           types.root.children.push(element(types.root,'Override',{PartName:'/'+s.path,ContentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'}));ctChanged=true;
-          writeCloneTypes(types.root,s);
         }
         if(removed.length)await pruneSheetParts(this,removed,types.root);
         if(this.propertiesPath){
@@ -651,6 +688,7 @@ export class WorkbookModel {
         }
         bookChanged=true;
       }
+      for(const s of this.sheets)if(writeCloneTypes(types.root,s))ctChanged=true;
       if(values || structural){
         const calc=ensure(wb.root,'calcPr',laterThanCalc);calc.attrs.fullCalcOnLoad='1';calc.attrs.forceFullCalc='1';bookChanged=true;
         for(const r of kids(relDoc.root,'Relationship'))if(r.attrs.Type.endsWith('/calcChain')){

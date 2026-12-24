@@ -1,24 +1,7 @@
 /**
- * Shared floating popover and context-menu positioning helpers.
- * Pure geometry functions are separated from DOM lookups for direct unit testing.
+ * Pure geometry for SelectMenu and the note preview, unit tested without a DOM.
+ * Menus and popovers built on bits-ui are positioned by the library.
  */
-
-export function computeAlignRight(triggerRect, boundsRect, menuWidth, margin = 8) {
-  if (!triggerRect || !boundsRect) return false;
-  const overflowsRight = triggerRect.left + menuWidth > boundsRect.right - margin;
-  const fitsOnLeft = triggerRect.right - menuWidth >= boundsRect.left;
-  return overflowsRight && fitsOnLeft;
-}
-
-export function shouldAlignRight(triggerEl, containerSelector, menuWidth, margin = 8) {
-  if (!triggerEl) return false;
-  const triggerRect = triggerEl.getBoundingClientRect();
-  const container = containerSelector ? triggerEl.closest(containerSelector) : null;
-  const boundsRect = container
-    ? container.getBoundingClientRect()
-    : { left: 0, right: window.innerWidth };
-  return computeAlignRight(triggerRect, boundsRect, menuWidth, margin);
-}
 
 export function clampMenuPosition(
   rawX,

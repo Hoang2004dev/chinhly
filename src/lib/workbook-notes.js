@@ -21,7 +21,7 @@ function relationshipPath(sheet,rel){
   if(rel.attrs.TargetMode && rel.attrs.TargetMode!=='Internal')unsupported('ghi chú có liên kết bên ngoài');
   return resolvePart(sheet.path,rel.attrs.Target);
 }
-async function partsArePrivate(model,sheet,paths){
+export async function partsArePrivate(model,sheet,paths){
   // A comment part belongs to one worksheet. Never move/remove it for two owners.
   if(sheet.path!==sheet.source){
     if(paths.some(p=>!sheet.noteParts?.has(p)))unsupported('ghi chú của bản sao có liên kết dùng chung');
@@ -41,7 +41,8 @@ async function partsArePrivate(model,sheet,paths){
     }
     model.noteOwners=owners;
   }
-  for(const path of paths)if(model.noteOwners.get(path)!==sheet.source||model.zip.file(relFile(path)))
+  // Parts added in this session exist only in this sheet's overlay.
+  for(const path of paths.filter(p=>model.zip.file(p)||!sheet.noteParts?.has(p)))if(model.noteOwners.get(path)!==sheet.source||model.zip.file(relFile(path)))
     unsupported('ghi chú có quan hệ dùng chung hoặc có dữ liệu đính kèm');
 }
 function moveRecords(doc,kind,op,refs){

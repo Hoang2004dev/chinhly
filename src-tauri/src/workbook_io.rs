@@ -271,15 +271,18 @@ fn same_vml(a: roxmltree::Node, b: roxmltree::Node, depth: usize) -> bool {
     }
     if a.parent()
         .is_some_and(|p| p.has_tag_name((XL, "ClientData")))
-        && (a.has_tag_name((XL, "Row")) || a.has_tag_name((XL, "Anchor")))
+        && ["Row", "Column", "Anchor"]
+            .iter()
+            .any(|name| a.has_tag_name((XL, *name)))
     {
         if [a, b].iter().any(|n| n.children().any(|c| !c.is_text())) {
             return false;
         }
-        if a.has_tag_name((XL, "Row")) {
+        if !a.has_tag_name((XL, "Anchor")) {
+            let limit = if a.has_tag_name((XL, "Row")) { 1048576 } else { 16384 };
             return b
                 .text()
-                .is_some_and(|s| s.trim().parse::<u32>().is_ok_and(|r| r < 1048576));
+                .is_some_and(|s| s.trim().parse::<u32>().is_ok_and(|n| n < limit));
         }
         let offsets = |n: roxmltree::Node| {
             n.text()?
@@ -292,11 +295,9 @@ fn same_vml(a: roxmltree::Node, b: roxmltree::Node, depth: usize) -> bool {
         };
         return left.len() == 8
             && right.len() == 8
-            && [0, 1, 4, 5].iter().all(|&i| left[i] == right[i])
-            && right[2] < 1048576
-            && right[6] < 1048576
-            && right[3] < 65536
-            && right[7] < 65536;
+            && [0, 4].iter().all(|&i| right[i] < 16384)
+            && [2, 6].iter().all(|&i| right[i] < 1048576)
+            && [1, 3, 5, 7].iter().all(|&i| right[i] < 65536);
     }
     // Compare the root metadata separately from the shapes, which may be removed.
     let kept = |n: &roxmltree::Node| {
@@ -314,6 +315,12 @@ fn same_vml(a: roxmltree::Node, b: roxmltree::Node, depth: usize) -> bool {
     }
 }
 
+/// Shape IDs that Excel and this app give to cell notes.
+fn is_note_id(id: &str) -> bool {
+    id.strip_prefix("_x0000_s")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn verify_note_vml(original: &str, updated: Option<&str>) -> bool {
     let Ok(before) = roxmltree::Document::parse(original) else {
         return false;
@@ -321,11 +328,9 @@ fn verify_note_vml(original: &str, updated: Option<&str>) -> bool {
     let Some(old) = note_shapes(&before) else {
         return false;
     };
-    if old.is_empty() {
-        return false;
-    }
     let Some(s) = updated else {
-        return true;
+        // A pre-existing blank layer is never removed by this app.
+        return !old.is_empty();
     };
     let Ok(after) = roxmltree::Document::parse(s) else {
         return false;
@@ -333,10 +338,12 @@ fn verify_note_vml(original: &str, updated: Option<&str>) -> bool {
     let Some(notes) = note_shapes(&after) else {
         return false;
     };
+    // `note_shapes` already proved that every shape, including an added one, is a plain note.
     same_vml(before.root_element(), after.root_element(), 0)
-        && notes
-            .into_iter()
-            .all(|(id, node)| old.get(id).is_some_and(|&src| same_vml(src, node, 1)))
+        && notes.into_iter().all(|(id, node)| match old.get(id) {
+            Some(&src) => same_vml(src, node, 1),
+            None => is_note_id(id),
+        })
 }
 
 fn verify_package(source: &Path, stage: &Path) -> Res<()> {
@@ -401,7 +408,7 @@ fn verify_package(source: &Path, stage: &Path) -> Res<()> {
             };
             if !same {
                 if name.starts_with("xl/drawings/") && name.ends_with(".vml") {
-                    // A known worksheet note layer may change anchors or lose deleted notes.
+                    // A known worksheet note layer may change anchors, lose deleted notes or gain plain ones.
                     // Everything else still requires byte-for-byte preservation.
                     fn read_layer(mut entry: impl Read) -> Res<String> {
                         let mut content = String::new();

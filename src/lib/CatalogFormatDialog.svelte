@@ -5,6 +5,7 @@
   import {
     CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
   } from './catalog-format.js';
+  import { summarizeSheetColors } from './sheet-done.js';
   import { tabsInRange, estimateSeconds, formatDuration, batchCounts, cleanError } from './catalog-batch.js';
 
   /** Mã Google Sheet hoặc mã tệp Excel cục bộ đang mở. */
@@ -29,7 +30,7 @@
   let resume = false;
 
   // Bước 1
-  let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
+  let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false, colorFilter = 'all';
   let fromId = '', toId = '';
   let removeEmptyRows = true, trimGrid = true, blackText = true, whiteBackground = false;
   let hideExtraCols = false, showExtraCols = false, clearNotes = false;
@@ -40,12 +41,19 @@
   let cancelled = false, progress = { done: 0, total: 0 }, current = '', waitNote = '', eta = '';
 
   $: currentTab = tabs.find(t => t.id === currentSheetId);
-  $: eligible = eligibleTabs(tabs, { digitsOnly, skipHidden });
+  $: baseEligible = eligibleTabs(tabs, { digitsOnly, skipHidden });
+  $: colorStats = summarizeSheetColors(baseEligible);
+  $: if (colorFilter.startsWith('color:') && !colorStats.colors.some(c => c.key === colorFilter.slice(6))) colorFilter = 'all';
+  $: activeTabColors = colorFilter === 'all' ? null
+    : colorFilter === 'uncolored' ? ['']
+      : colorFilter === 'colored' ? colorStats.colors.map(c => c.key)
+        : [colorFilter.slice(6)];
+  $: eligible = eligibleTabs(baseEligible, { digitsOnly: false, tabColors: activeTabColors });
   $: tabOptions = eligible.map(t => ({ value: t.id, label: t.name, dot: t.color }));
   $: visible = eligibleTabs(eligible, { digitsOnly: false, query });
   $: target = eligible.filter(t => chosen.has(t.id));
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
-  $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
+  $: rangeTabs = eligibleTabs(tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden }), { digitsOnly: false, tabColors: activeTabColors });
   $: options = { removeEmptyRows, trimGrid, blackText, whiteBackground, hideExtraCols, showExtraCols, clearNotes };
   $: colorAction = blackText ? 'đổi chữ sang màu đen' : 'giữ màu chữ hiện có';
 
@@ -71,7 +79,7 @@
 
   function reset() {
     if (loadedId !== spreadsheetId) tabs = [];
-    step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = '';
+    step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = ''; colorFilter = 'all';
     clearNotes = false; // Xóa dữ liệu: phải chủ động tích lại mỗi lần mở.
     clearResults();
   }
@@ -111,6 +119,7 @@
     if (!/^\d/.test(currentTab.name)) digitsOnly = false;
     if (currentTab.hidden) skipHidden = false;
     query = '';
+    colorFilter = 'all';
     chosen = new Set([currentTab.id]);
     anchor = currentTab.id;
   }
@@ -257,6 +266,25 @@
         <button type="button" on:click={() => (chosen = new Set(rangeTabs.map(t => t.id)))} disabled={!rangeTabs.length}>Chọn dãy này{rangeTabs.length ? ` (${rangeTabs.length})` : ''}</button>
       </div>
 
+      {#if colorStats.total > 0}
+        <div class="color-filter-bar" role="group" aria-label="Lọc sheet theo màu tab">
+          <span class="cf-label">Màu tab:</span>
+          <button type="button" class="cf-chip" class:active={colorFilter === 'all'} on:click={() => (colorFilter = 'all')}>Tất cả <small>{colorStats.total}</small></button>
+          {#if colorStats.uncoloredCount > 0}
+            <button type="button" class="cf-chip" class:active={colorFilter === 'uncolored'} on:click={() => (colorFilter = colorFilter === 'uncolored' ? 'all' : 'uncolored')}>
+              <span class="cf-dot empty" aria-hidden="true"></span>Chưa có màu <small>{colorStats.uncoloredCount}</small>
+            </button>
+          {/if}
+          {#each colorStats.colors as c (c.key)}
+            {@const fv = 'color:' + c.key}
+            <button type="button" class="cf-chip" class:active={colorFilter === fv} title={`${c.name} (${c.color}) · ${c.count} sheet`}
+              on:click={() => (colorFilter = colorFilter === fv ? 'all' : fv)}>
+              <span class="cf-dot" style:background={c.color} aria-hidden="true"></span>{c.name} <small>{c.count}</small>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
       {#if loadError}
         <div class="note error" role="alert">Không tải được danh sách sheet: {loadError} <button type="button" on:click={loadTabs}>Thử lại</button></div>
       {/if}
@@ -270,7 +298,7 @@
             {#if t.id === currentSheetId}<small>đang mở</small>{:else if t.hidden}<small>ẩn</small>{/if}
           </label>
         {:else}
-          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : 'Không có sheet nào có tên bắt đầu bằng số.'}</div>
+          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : colorFilter !== 'all' ? 'Không có sheet nào khớp bộ lọc màu tab hiện tại.' : 'Không có sheet nào có tên bắt đầu bằng số.'}</div>
         {/each}
       </div>
       <div class="bar small">
@@ -383,3 +411,61 @@
     {/if}
   </div>
 </dialog>
+
+<style>
+  .color-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin: 2px 0;
+  }
+  .cf-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ui-muted, #52667a);
+    margin-right: 2px;
+  }
+  .cf-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 25px;
+    padding: 0 9px;
+    border: 1px solid var(--ui-border-strong, #cdd4de);
+    border-radius: 999px;
+    background: var(--ui-surface, #fff);
+    color: var(--ui-text, #213444);
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cf-chip:hover {
+    background: var(--ui-hover, #e8ecf1);
+  }
+  .cf-chip small {
+    color: var(--ui-muted, #52667a);
+    font-variant-numeric: tabular-nums;
+  }
+  .cf-chip.active {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent, #107c41);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
+  }
+  .cf-chip.active small {
+    color: var(--ui-accent-hover, #0d6635);
+  }
+  .cf-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 1px solid #00000026;
+    box-sizing: border-box;
+  }
+  .cf-dot.empty {
+    background: transparent;
+    border: 1.5px dashed #8a99a8;
+  }
+</style>

@@ -13,14 +13,14 @@ async function readPart(model,sheet,path){
   if(typeof xml!=='string')unsupported();
   return xml;
 }
-function allocate(path,reserved){
+export function allocate(path,reserved){
   const match=/^(.*?)(\d*)(\.[^/.]+)$/.exec(path);
   if(!match)unsupported();
   let n=0, candidate;
   do {candidate=match[1]+String(++n)+match[3];}while(reserved.has(candidate.toLowerCase()));
   reserved.add(candidate.toLowerCase());return candidate;
 }
-function relative(base,to){
+export function relative(base,to){
   const parts=base.split('/').slice(0,-1),target=to.split('/');
   while(parts.length && target.length && parts[0]===target[0]){parts.shift();target.shift();}
   return '../'.repeat(parts.length)+target.join('/');
@@ -48,7 +48,8 @@ function cloneNoteRecords(doc,kind,remap){
     }
   }
 }
-async function cloneNoteShapes(model,doc){
+// First free shape ID at the start of an unused 1024 block.
+export async function nextVmlBlock(model){
   // Excel allocates VML shape IDs in blocks of 1024, one or more per sheet.
   if(model.nextVmlId===undefined){
     let max=1024;
@@ -58,7 +59,10 @@ async function cloneNoteShapes(model,doc){
     }
     model.nextVmlId=max+1;
   }
-  let id=(Math.ceil(model.nextVmlId/1024)*1024)+1;
+  return (Math.ceil(model.nextVmlId/1024)*1024)+1;
+}
+async function cloneNoteShapes(model,doc){
+  let id=await nextVmlBlock(model);
   const blocks=new Set(), numbers=new Map(), root=doc.root;
   if(local(root)!=='xml')unsupported();
   for(const n of root.children.filter(c=>c?.name)){
@@ -124,11 +128,17 @@ export async function prepareClone(model,sheet,metadata){
     noteParts.set(relFile(metadata.path),xmlBytes(rr));
   }
   if(sheet.merges!==null)writeMerges(xml.root,sheet.merges);
+  const base=model.readBase(xml.root);
+  await model.loadNotes({path:metadata.path,noteParts},base);
   return {...sheet,...metadata,rowXml:xmlBytes(xml),noteParts,cloneTypes,
-    base:model.readBase(xml.root),edits:new Map(sheet.edits),sizes:new Map(sheet.sizes),merges:null};
+    base,edits:new Map(sheet.edits),sizes:new Map(sheet.sizes),merges:null};
 }
 export function writeCloneTypes(root,sheet){
+  let changed=false;
   for(const [path,ContentType] of sheet.cloneTypes||[]){
-    if(sheet.noteParts.get(path)!=null)root.children.push(element(root,'Override',{PartName:'/'+path,ContentType}));
+    const PartName='/'+path;
+    if(sheet.noteParts.get(path)==null||kids(root,'Override').some(n=>n.attrs.PartName===PartName))continue;
+    root.children.push(element(root,'Override',{PartName,ContentType}));changed=true;
   }
+  return changed;
 }

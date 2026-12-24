@@ -19,16 +19,20 @@
     "desktop:build": "tauri build --bundles nsis"
   },
   "dependencies": {
+    "@internationalized/date": "^3.12.4",
     "@tauri-apps/api": "^2.9.0",
+    "bits-ui": "^2.24.3",
     "jszip": "3.10.1",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "5.6.205",
     "sax": "1.6.1"
   },
   "devDependencies": {
+    "@iconify-json/fluent": "^1.2.63",
     "@sveltejs/vite-plugin-svelte": "^6.2.0",
     "@tauri-apps/cli": "^2.9.0",
     "svelte": "^5.35.5",
+    "unplugin-icons": "^24.0.1",
     "vite": "^7.3.1"
   }
 }

@@ -39,6 +39,7 @@ test('fill series preserves zeroes, does not infer folio or adjust formula',()=>
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:1,c2:1},4,true).map(p=>p.value),['10','11']);
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:2,c2:2},4,true).map(p=>p.value),['01-02','03-04']);
  assert.equal(fillPlan(data,{r1:1,r2:1,c1:3,c2:3},2,false)[0].value,'=A1');
+ assert.equal(fillPlan({cells:{A1:{raw:'1-2',textValue:true}}},{r1:1,r2:1,c1:1,c2:1},2,false)[0].value,"'1-2");
 });
 test('sheet search accepts Vietnamese accents and ranks exact result first',()=>{
  const s=['1-10','Sổ hộ tịch','1-1'].map(name=>({name}));

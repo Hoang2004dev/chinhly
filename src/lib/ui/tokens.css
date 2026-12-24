@@ -1,0 +1,25 @@
+/* Token giao diện desktop kiểu WPS Office: đổi màu, cỡ, bo góc tại đây. */
+:root {
+  --ui-ribbon: #f3f4f6;
+  --ui-surface: #ffffff;
+  --ui-border: #e1e5eb;
+  --ui-border-strong: #cdd4de;
+  --ui-text: #213444;
+  --ui-muted: #52667a;
+  --ui-hover: #e8ecf1;
+  --ui-press: #dce2ea;
+  --ui-accent: #107c41;
+  --ui-accent-hover: #0d6635;
+  --ui-accent-soft: #e6f4ec;
+  --ui-accent-line: #a7d4ba;
+  --ui-warm: #d9730d;
+  --ui-danger: #a1281d;
+  --ui-focus: #2177a6;
+  --ui-radius: 4px;
+  --ui-radius-popup: 6px;
+  --ui-control: 26px;
+  --ui-icon: 18px;
+  --ui-font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --ui-shadow: 0 8px 24px #1c283e29;
+  --ui-card-shadow: 0 1px 3px #0f172a12;
+}

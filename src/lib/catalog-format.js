@@ -1,3 +1,5 @@
+import { tabColorKey } from './tab-color-filter.js';
+
 // Văn bản và logic hiển thị cho tính năng "Chuẩn hóa định dạng mục lục" (mẫu 01-01).
 export const CATALOG_COLUMN_WIDTHS = Object.freeze([46, 140, 100, 310, 110, 75, 70]);
 
@@ -56,11 +58,13 @@ export function groupCounts(tabs, results) {
   return count;
 }
 
-/** Tab được phép chọn; ô tìm kiếm chỉ lọc phần hiển thị nên được truyền riêng. */
-export function eligibleTabs(tabs, { digitsOnly = true, skipHidden = false, query = '' } = {}) {
+/** Tab được phép chọn; ô tìm kiếm và bộ lọc màu chỉ lọc phần hiển thị nên được truyền riêng. */
+export function eligibleTabs(tabs, { digitsOnly = true, skipHidden = false, query = '', tabColors = null } = {}) {
   const q = query.trim().toLocaleLowerCase('vi');
+  const colorSet = tabColors == null ? null : new Set([...tabColors].map(tabColorKey));
   return tabs.filter(t => (!digitsOnly || /^\d/.test(t.name)) && (!skipHidden || !t.hidden)
-    && (!q || t.name.toLocaleLowerCase('vi').includes(q)));
+    && (!q || t.name.toLocaleLowerCase('vi').includes(q))
+    && (!colorSet || colorSet.has(tabColorKey(t.color))));
 }
 
 /** Bấm chọn một tab; giữ Shift để áp dụng cho cả dãy từ lần bấm trước. */

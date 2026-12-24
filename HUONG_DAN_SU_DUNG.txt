@@ -3,13 +3,19 @@
 Windows 10/11 x64. Mở DoiChieuExcelPDF.exe hoặc cài bộ setup.
 Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay API key.
 
-1. Mở Excel (.xlsx/.xlsm) và PDF trên thanh công cụ.
+THANH CÔNG CỤ (RIBBON)
+   Lệnh chia theo tab: Trang chủ, Định dạng, Đối chiếu, Công cụ hồ sơ, Hiển thị.
+   Góc trái luôn có Lưu / Lưu bản sao; góc phải có Cài đặt (bánh răng) và Trợ giúp (?).
+   Nhấp đúp vào tab hoặc nhấn Ctrl+F1 để thu gọn/mở lại. Rê chuột vào nút để xem tên và phím tắt.
+   Thanh kéo thu phóng Excel nằm ở góc dưới bên phải.
+
+1. Mở Excel (.xlsx/.xlsm) và PDF trong tab Trang chủ.
    App nhớ đường dẫn Excel/PDF được mở thành công gần nhất và tự mở lại khi khởi động.
    Nếu tệp đã bị chuyển, xóa hoặc không đọc được, app báo và vẫn mở tệp còn lại.
    Chọn lại bằng nút Mở/Đổi để cập nhật tệp dùng cho lần khởi động tiếp theo.
-2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
-   Hiện Excel/PDF: trở lại hai khung với tài liệu đang mở.
-   Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp.
+2. Tab Hiển thị: tắt Khung Excel thì PDF chiếm toàn khung, tắt Khung PDF thì Excel chiếm toàn khung.
+   Bật lại để trở về hai khung với tài liệu đang mở.
+   Nếu chưa có tệp, nút này hiển thị khung và hộp chọn tệp.
    Luôn giữ ít nhất một khung. Tỷ lệ chia khung được ghi nhớ.
 3. Thanh danh sách hiển thị nhiều tab sheet, cuộn ngang để xem thêm.
    Cuộn con lăn ngay trên thanh tab để lướt ngang; giữ chuột trái kéo tab và thả để đổi thứ tự.
@@ -36,18 +42,23 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Tới hàng đang chọn: cuộn PDF tới trang khớp với ô đang chọn bên Excel.
    Đánh dấu: tô nền ô tương ứng trong bảng tính; bấm Bỏ dấu để xóa màu.
    Để đổi màu đỏ mặc định, mở Cài đặt → Màu đánh dấu ô.
+   Comment nhanh: Cài đặt → Comment nhanh khi đánh dấu, rồi chọn hoặc gõ chữ/icon.
+   - Đánh dấu ô thì app comment luôn nội dung đó; bỏ dấu thì xóa hoặc Resolve theo cài đặt.
+   - Chỉ gỡ comment nhanh do app tạo. Comment đã có người trả lời chỉ được Resolve, không xóa.
+   - Google Sheet: Ctrl+Z chỉ hoàn tác màu, không hoàn tác comment. Hãy bấm Bỏ dấu.
+   - Excel trên máy: dùng ghi chú ô, bỏ dấu là xóa; Ctrl+Z hoàn tác cả màu và ghi chú.
    Sửa (hoặc nhấp đúp chữ): Enter nhận ngay, Shift+Enter xuống dòng, Esc hủy.
    Tùy chỉnh: cỡ chữ, độ rõ ảnh/chữ, nền trắng, tên cột, lăn chuột chuyển từng trang.
    Kéo tay nắm ✥ để dời chữ; vị trí tự lưu theo cột. Có thể khóa vị trí, và cho
    chữ bám theo trang PDF hoặc cố định màn hình.
    Vị trí đã lưu…: đặt tên và Lưu vị trí hiện tại để lưu nhiều bộ khác nhau; chọn
    Dùng lại để khôi phục. Lưu bộ mới không ghi đè bộ cũ. Dùng lại giữ cột, hàng
-   đầu, màu và cỡ chữ. Cũng mở được từ Tùy chọn → Vị trí chữ nổi đã lưu…
+   đầu, màu và cỡ chữ. Cũng mở được từ tab Đối chiếu → Vị trí chữ nổi đã lưu
 5. Ctrl+S lưu file Excel gốc. Ctrl+Shift+S lưu bản sao riêng.
    App kiểm tra file nguồn và tạo bản sao lưu .doi_chieu_backup cạnh Excel.
    F5 tải lại Excel; Shift+F5 tải lại PDF; F11 toàn màn hình.
    Alt+PageUp / Alt+PageDown: trang PDF trước / sau.
-   Trong Phím tắt… → Dùng F7 / F8 → Lưu phím: F7 lùi một trang, F8 tiến một trang.
+   Trong Trợ giúp (?) → Phím tắt… → Dùng F7 / F8 → Lưu phím: F7 lùi một trang, F8 tiến một trang.
    Các lệnh chuyển trang nhận mọi phím ứng dụng đọc được: chữ, số, dấu câu,
    Space, Enter, Tab, Esc, phím F và các tổ hợp. Nhấn Hủy gán nếu muốn ngừng ghi phím.
    Bấm vùng trang PDF để dùng phím đã gán; phím không chiếm thao tác nhập/sửa ô,
@@ -72,7 +83,7 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Với Excel, đóng hộp thoại rồi nhấn Ctrl+Z để hoàn tác hoặc Ctrl+S để lưu.
    Khôi phục STT cho xem trước lượt gần nhất trên máy theo đường dẫn tệp
    Excel hoặc mã bảng Google Sheets. Tab đã thay đổi sẽ được bỏ qua.
-8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ hoặc bấm Kiểm tra trên thanh công cụ.
+8. Vào Công cụ hồ sơ → Kiểm tra lỗi hồ sơ.
    Chọn sheet đang mở, tất cả sheet, từng sheet (tìm theo tên, lọc theo màu)
    hoặc “Từ tab… đến tab…”. Khoảng tab gồm cả hai đầu và các tab ở giữa
    theo thứ tự trong bảng. Chỉ quét tab hiển thị có tên bắt đầu bằng số.
@@ -111,7 +122,7 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
 
 CHUẨN HÓA VÀ IN 2 MẶT (GOOGLE SHEET VÀ EXCEL)
-7. Nút “Chuẩn hóa” (Google Sheet và tệp Excel trên máy): định dạng lại tab mục lục theo mẫu 01-01 (Times New Roman 15,
+7. Công cụ hồ sơ → “Chuẩn hóa” (Google Sheet và tệp Excel trên máy): định dạng lại tab mục lục theo mẫu 01-01 (Times New Roman 15,
    cột A–G 46/140/100/310/110/75/70 px, viền, gộp tiêu đề hàng 1–3, chống lỗi
    ngày/số tờ). Thực hiện theo 3 bước:
    - Chọn sheet: tích từng sheet (giữ Shift để chọn cả dãy), chọn dãy “Từ … đến …”
@@ -135,12 +146,35 @@ CHUẨN HÓA VÀ IN 2 MẶT (GOOGLE SHEET VÀ EXCEL)
    Với Google Sheet: không hoàn tác được bằng Ctrl+Z; muốn quay lại hãy dùng
    Tệp → Nhật ký phiên bản trên Google Sheet. App tự chờ khi Google giới hạn
    tốc độ; có nút Dừng.
-8. Nút “In 2 mặt” (Google Sheet và Excel cục bộ), thực hiện theo 3 bước:
+   “Sắp xếp tất cả tab” trong Công cụ hồ sơ cũng dùng được với tệp Excel trên máy,
+   cùng quy tắc như Google Sheet: xem trước rồi bấm Áp dụng, nhấn Ctrl+S để lưu.
+   Ctrl+Z hoàn tác cả lượt; “Khôi phục thứ tự cũ” vẫn dùng được sau khi đóng app.
+   Tệp có macro, biểu đồ hoặc bảng nâng cao phải sắp xếp trong Excel.
+8. Công cụ hồ sơ → “In 2 mặt” (Google Sheet và Excel cục bộ), thực hiện theo 3 bước:
    - Chọn sheet: sheet đỏ được chọn sẵn; có thể lọc theo màu, tìm kiếm, giữ Shift
      để chọn cả dãy. Lựa chọn được giữ khi đổi bộ lọc. Gồm cả sheet ẩn.
+     Màu tab được gom theo nhóm: đỏ, cam, vàng, xanh lá, xanh dương, tím, hồng, xám, đen, trắng.
+     Ở dòng “Không in màu”, bấm các màu muốn loại trừ. Ví dụ in tất cả trừ màu vàng:
+     bấm Vàng rồi bấm “Chọn tất cả màu còn lại”.
    - Xuất PDF: ghép khổ A4 theo thứ tự sheet. Hồ sơ lẻ trang được chèn 1 trang trắng
      để hồ sơ sau luôn bắt đầu ở mặt trước. Có nút Dừng. Với Google Sheet, nếu lỗi
      giữa chừng, bấm “Xuất tiếp” để chỉ xuất phần còn thiếu.
    - Kết quả: số hồ sơ, số tờ giấy cần in. Khi in chọn A4, 2 mặt, lật theo cạnh dài.
    Chỉ sau khi lưu PDF thành công, tab đỏ mới được bỏ màu (có thể tắt trong Tùy chọn);
    xuất lỗi hoặc hủy lưu thì không đổi màu. Với Excel, nhấn Ctrl+S để lưu màu mới.
+9. Trang chủ → “Đẩy Excel lên…”: đẩy nhiều file Excel lên Google Sheet đang mở, mỗi file
+   thành một tab mới ở cuối bảng, tên tab là tên file.
+   - Nút chỉ dùng được khi đã đăng nhập và mở Google Sheet. File luôn được đẩy vào
+     bảng đang mở, không cần dán link hay bấm kiểm tra. App tự đọc tên tab, chỉ xét trùng tên tab, không từ chối file vì nội dung.
+   - Chọn thư mục (không tìm trong thư mục con) hoặc chọn từng file .xlsx, .xlsm.
+     Chọn “Từ file … đến file …” rồi bấm “Chọn dãy này”, hoặc tích từng file.
+   - File trùng tên với tab đã có, kể cả tab ẩn, bị khóa và có cảnh báo. App không
+     phân biệt chữ hoa, chữ thường. Tên được kiểm tra lại ngay trước khi đẩy từng file.
+     Muốn đẩy lại, hãy đổi tên file, hoặc đổi tên hay xóa tab cũ.
+   - File có nhiều sheet: app đẩy sheet trùng tên file, nếu không có thì lấy sheet
+     hiển thị đầu tiên có dữ liệu.
+   - Giữ nội dung, phông, màu, viền, ô gộp, kích thước hàng cột và ghi chú. Công thức
+     được đẩy dưới dạng kết quả; công thức chưa có kết quả lưu sẵn được đẩy dưới dạng
+     chữ và có ghi chú. Hình ảnh, biểu đồ, danh sách chọn và định dạng riêng
+     từng đoạn chữ trong ô không được đẩy.
+   - App đọc file đã lưu trên máy, nên hãy lưu file trước khi đẩy.

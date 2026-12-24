@@ -38,7 +38,7 @@ test('catalog format describes the shared template once and lists changes per sh
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{clearNotes\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{hideExtraCols\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{showExtraCols\}/);
-  assert.match(read('src-tauri/src/google_sheets.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);
+  assert.match(read('src-tauri/src/gsheet_catalog.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);
   assert.equal(catalogFormatBrief(report), '36 dòng · 3 ô sửa về chữ · xóa 1 hàng trống');
   assert.equal(catalogFormatBrief({ dataRows: 5, fixedCount: 0, removedRows: [] }), '5 dòng · chỉ chỉnh định dạng');
 });
@@ -63,6 +63,16 @@ test('sheet picker filters tabs and shift-click applies to the whole visible run
   assert.deepEqual(ids(toggleTab(new Set(['a', 'c', 'd']), visible, 'a', false, { shift: true, anchor: 'c' })), ['d']);
   // Mốc cũ đã bị bộ lọc ẩn đi: chỉ đổi đúng tab vừa bấm.
   assert.deepEqual(ids(toggleTab(new Set(), visible, 'd', true, { shift: true, anchor: 'b' })), ['d']);
+  // Lọc theo màu tab: rỗng / #FFFFFF là chưa có màu.
+  const coloredTabs = [
+    { id: '1', name: '1-1', color: '#000000' },
+    { id: '2', name: '1-2', color: '#FF0000' },
+    { id: '3', name: '1-3', color: '' },
+    { id: '4', name: '1-4', color: '#FFFFFF' },
+  ];
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: ['#000000'] })), ['1']);
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: [''] })), ['3', '4']);
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: ['#000000', '#ff0000'] })), ['1', '2']);
 });
 
 test('formatCatalog previews without writing, then applies and reloads the tab', async () => {
@@ -97,10 +107,10 @@ test('catalog format command is registered and wired into the toolbar', () => {
   assert.match(read('src/lib/gsheet-api.js'), /invoke\('gsheet_format_catalog',\s*\{ spreadsheetId, sheetId, sheetTitle, options, apply \}\)/);
   assert.match(read('src-tauri/src/desktop.rs'), /tauri::generate_handler!\[[^\]]*\bgsheet_format_catalog\b/);
   const pane = read('src/lib/ExcelPane.svelte');
-  assert.ok(pane.includes('onformatcatalog={openCatalogFormat}'));
+  assert.match(pane, /if\(kind==='catalogFormat'\)\{\s*openCatalogFormat\(\);/);
   assert.ok(pane.includes('<CatalogFormatDialog'));
   assert.ok(pane.includes("class:gsheet={!!info.liveSync}"));
-  assert.ok(read('src/lib/excel/ExcelFormatBar.svelte').includes('on:click={onformatcatalog}'));
+  assert.ok(read('src/App.svelte').includes("onclick={()=>openCatalogTool('catalogFormat')}"));
 });
 
 test('ExcelPane accepts every tool offered by the catalog menu', () => {
