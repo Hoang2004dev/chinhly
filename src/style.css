@@ -1,7 +1,7 @@
 :root {
   font: 13px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif;
-  color: #213444;
-  background: #f5f7f9;
+  color: #252b32;
+  background: #f5f5f7;
   color-scheme: light;
 }
 
@@ -35,8 +35,8 @@ select,
 input:not([type="color"]),
 textarea {
   background: #fff;
-  border: 1px solid #c1cdd5;
-  border-radius: 4px;
+  border: 1px solid #d4d9de;
+  border-radius: 6px;
 }
 
 button {
@@ -46,8 +46,8 @@ button {
 }
 
 button:hover:enabled {
-  background: #edf5fa;
-  border-color: #8facbf;
+  background: #eef3f8;
+  border-color: #a9bac9;
 }
 
 button:active:enabled {
@@ -74,13 +74,13 @@ select {
 
 .global {
   position: relative;
-  min-height: 40px;
+  min-height: 36px;
   display: flex;
   align-items: center;
-  background: #f1f5f7;
-  border-bottom: 1px solid #cbd6dd;
-  gap: 5px;
-  padding: 5px 7px;
+  background: #f7f7f8;
+  border-bottom: 1px solid #d9dde1;
+  gap: 4px;
+  padding: 3px 7px;
   flex-wrap: wrap;
   z-index: 50;
 }
@@ -167,7 +167,7 @@ hr {
 .splitter {
   grid-column: 2;
   grid-row: 1;
-  background: #d1dce3;
+  background: #e2e5e8;
   cursor: col-resize;
   touch-action: none;
 }
@@ -182,8 +182,8 @@ footer {
   align-items: center;
   gap: 7px;
   border-top: 1px solid #c2cfd7;
-  background: #f2f5f7;
-  padding: 3px 8px;
+  background: #f7f7f8;
+  padding: 2px 8px;
   font-size: 12px;
   color: #486070;
 }

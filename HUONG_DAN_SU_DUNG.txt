@@ -13,6 +13,8 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    App nhớ đường dẫn Excel/Google Sheets/PDF mở thành công gần nhất và tự mở lại khi khởi động.
    Nếu tệp đã bị chuyển, xóa hoặc không đọc được, app báo và vẫn mở tệp còn lại.
    Chọn lại bằng nút Mở/Đổi để cập nhật tệp dùng cho lần khởi động tiếp theo.
+   Khi mở Google Sheets, thanh danh sách tệp Excel được ẩn để dành chỗ; khi mở lại
+   Excel, thanh này hiện lại. Các tab trang tính vẫn dùng được với cả hai nguồn.
 2. Ẩn Excel: PDF chiếm toàn khung. Ẩn PDF: Excel chiếm toàn khung.
    Hiện Excel/PDF: trở lại hai khung với tài liệu đang mở.
    Nếu chưa có tệp, nút Mở hiển thị khung và hộp chọn tệp.
@@ -23,10 +25,23 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Nhấp tab để chuyển sheet; nhấp phải để đổi tên, màu, vị trí hoặc nhân bản.
    Dùng nút Trước/Sau hoặc tìm sheet (Ctrl+G).
    Khi chỉ xem PDF, thanh chuyển sheet vẫn hoạt động.
+   “Công cụ mục lục” gồm rà soát và sắp xếp tab theo tên tăng hoặc giảm dần.
+   Tên số được xếp tự nhiên (ví dụ 2-9 trước 2-10); tab ẩn giữ nguyên vị trí.
+   Ctrl+Z hoàn tác sắp xếp. Với Google Sheets, hãy lưu các thay đổi đang chờ trước;
+   ứng dụng kiểm tra danh sách tab trên Google trước khi gửi thứ tự mới.
    Chuyển sheet không tự đổi PDF đang mở.
+   Nút “Format mục lục” trên thanh công cụ định dạng trang đang mở. Với Google
+   Sheets, ứng dụng tính trước chiều cao hiển thị các hàng xuống dòng vì API có
+   thể trả về chiều cao mặc định. Với Excel, mặc định giữ chiều cao trong tệp;
+   dùng “Công cụ mục lục” → “Tự giãn hàng hiển thị” nếu muốn xem nội dung dài.
+   Việc tính chiều cao hiển thị không tự thay đổi dữ liệu hay kích thước nguồn.
+   Excel: Ctrl+Z hoàn tác, Ctrl+S lưu; ứng dụng báo nếu không thể gộp tiêu đề an toàn.
+   Google Sheets: đồng bộ các sửa đổi trước khi định dạng. Tiêu đề chưa tự gộp;
+   thao tác không thể hoàn tác trong ứng dụng sau khi đã đồng bộ lên Google.
 4. Bật Chữ nổi khi có cả Excel và PDF. Chọn cột, hàng đầu (thường 5).
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
    Bật “Trỏ hàng” (mặc định bật) để khi lật/cuộn trang PDF có Chữ nổi, con trỏ bảng tính bên trái tự trỏ và cuộn tới đúng hàng đang kiểm tra (hỗ trợ cả Excel và Google Sheets).
+   Mở “Hiển thị & vị trí” để chỉnh màu, nền, độ mờ và cách đặt chữ nổi.
    Bấm “📌 Ghim trang” (hoặc Alt+P) để ghim trang PDF bị scan/đẩy trùng tờ: cài đặt Từ hàng trước trang đó và từ/sau trang đó để khi xem qua trang mốc, Từ hàng tự động nhảy.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền.
    Kéo trực tiếp khung chữ nổi (từng ô hoặc cả hàng); tọa độ tự lưu theo cột, kéo được tới sát mọi góc trang.

@@ -28,6 +28,7 @@
   let fileTabs;
   export function findPdfFile(){return fileTabs?.openFinder?.();}
   let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
+  let advancedOpen=false;
   let invertScan=false;
   try{invertScan=typeof localStorage!=='undefined'&&localStorage.getItem('doi-chieu.pdfInvert.v1')==='1';}catch{}
   export function toggleInvertScan(){
@@ -289,7 +290,7 @@
   onDestroy(()=>{hideLens();serial++;cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;docTask?.destroy().catch(()=>{})});
 </script>
 
-<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'&&(settingsOpen||colorMenu)){settingsOpen=false;colorMenu=false;e.stopPropagation();}}} on:blur={()=>{settingsOpen=false;colorMenu=false;}}/>
+<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;if(advancedOpen&&!e.target.closest('.overlay-advanced'))advancedOpen=false;}} on:keydown={e=>{if(e.key==='Escape'&&(settingsOpen||colorMenu||advancedOpen)){settingsOpen=false;colorMenu=false;advancedOpen=false;e.stopPropagation();}}} on:blur={()=>{settingsOpen=false;colorMenu=false;advancedOpen=false;}}/>
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget&&!overlayOn||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
@@ -368,6 +369,9 @@
       >📌 {currentPinSegment?.exactPin?`Ghim tr.${currentPage}`:pdfPins.length?`Ghim (${pdfPins.length})`:'Ghim trang'}</button>
       <button type="button" class="follow-row-toggle" aria-pressed={overlaySettings.followRow} title="Khi chuyển trang PDF có Chữ nổi, tự động trỏ & cuộn tới hàng tương ứng bên Excel / Google Sheets" on:click={()=>onoverlaychange({followRow:!overlaySettings.followRow})}>Trỏ hàng</button>
     </div>
+    <div class="overlay-advanced">
+      <button type="button" class="advanced-trigger" aria-expanded={advancedOpen} aria-controls="overlay-advanced-content" on:click={()=>advancedOpen=!advancedOpen}>Hiển thị &amp; vị trí {advancedOpen?'▴':'▾'}</button>
+      {#if advancedOpen}<div id="overlay-advanced-content" class="advanced-content">
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
       <div class="color-picker-wrap">
         <button type="button" class="color-tool" class:pressed={colorMenu} title="Màu chữ nổi" aria-label="Màu chữ nổi" aria-expanded={colorMenu} aria-haspopup="dialog" on:click={toggleColorMenu}>
@@ -404,6 +408,8 @@
         </svg>
         <span>Đặt lại</span>
       </button>
+    </div>
+      </div>{/if}
     </div>
   </div>
   <div class="pdf-stage" class:overlay-active={overlayOn} bind:this={stage} use:wheel on:pointermove={moveLens} on:pointerleave={hideLens}>
@@ -471,8 +477,8 @@
 </section>
 <style>
 .pdf-pane{display:flex;flex-direction:column;height:100%;min-width:0;position:relative;background:#eef1f3}
-header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:6px 8px;background:#f7f9fa;border-bottom:1px solid #cfd8dd;min-height:36px;box-sizing:border-box}
-strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
+header{position:relative;z-index:7;display:flex;gap:6px;align-items:center;padding:3px 7px;background:#f8f8f9;border-bottom:1px solid #e0e3e6;min-height:32px;box-sizing:border-box}
+strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#303940;flex:1;min-width:0}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
 .magnifier-toggle[aria-pressed="true"]{background:#dcefe4;border-color:#75a78b;color:#18583a}
@@ -492,8 +498,12 @@ strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 .empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
 .empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}
 aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
-.overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:#f8fafc;border-bottom:1px solid #dce3ea;flex:none}
-.bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:#f2f6f9;border:1px solid #dde5ec;border-radius:5px}
+.overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px 7px;background:#f8f8f9;border-bottom:1px solid #e0e3e6;flex:none}
+.bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0;background:transparent;border:0}
+.overlay-advanced{position:relative;flex:none}
+.advanced-content{position:absolute;top:calc(100% + 5px);right:0;z-index:30;display:grid;gap:7px;padding:8px;background:#fff;border:1px solid #d3d9df;border-radius:8px;box-shadow:0 8px 24px #1c283e26;min-width:max-content}
+.advanced-content .bar-group{background:transparent;border:0;padding:0}
+:global(:root[data-theme="dark"]) .advanced-content{background:#1e2733;border-color:#324256}
 .bar-group label{display:flex;align-items:center;gap:4px;font-size:12px;color:#425666}
 .overlay-bar button,.overlay-bar select,.overlay-bar input.row-input{height:26px;box-sizing:border-box;font-size:12px}
 .overlay-bar button{padding:0 8px}

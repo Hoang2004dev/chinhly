@@ -1,11 +1,13 @@
 import JSZip from 'jszip';
 import {colorPalette,loadTabColors,tabColor,xmlDecoder} from './tab-colors.js';
-import {tabReferences,deleteCandidates,pruneSheetParts} from './workbook-tabs.js';
+import {tabReferences,deleteCandidates,pruneSheetParts,assertSafeSheetSort} from './workbook-tabs.js';
 import {prepareClone,writeCloneTypes} from './workbook-clone.js';
 import {prepareRows,prepareCols} from './workbook-rows.js';
+import {reorderVisibleSheets} from './sheet-sort.js';
 import {readSheetAnnotations,writeSheetAnnotations} from './workbook-notes.js';
 import {parseXml,xmlBytes,kids,one,local,val,text,rich,element,insert,ensure,remove,clone,ref,pos,rect,resolvePart,relFile,writeMerges} from './workbook-xml.js';
 import {Styles,validateFormat} from './workbook-styles.js';
+import {catalogFormatPlan} from './catalog-format-plan.js';
 
 const MAX_ROWS=100000, MAX_COLS=512, MAX_CHANGES=50000;
 const inside=(r,c,a)=>r>=a.r1 && r<=a.r2 && c>=a.c1 && c<=a.c2;
@@ -329,6 +331,67 @@ export class WorkbookModel {
     this.txn(()=>apply(delta,nextMerges),()=>apply(previous,oldMerges));
     return this.status();
   }
+  async _prepareFormatCatalog(id,rows={}) {
+    const s=await this.editable(id), b=s.base;
+    if(b.maxCol<7 || b.maxRow<4)throw Error('Trang tính cần có ít nhất 7 cột và 4 hàng.');
+    if(!this.styles.xfs.length || !this.styles.borders.length)throw Error('Workbook thiếu bảng định dạng hoặc đường viền chuẩn.');
+    const sheet=await this.sheet(id);
+    const plan=catalogFormatPlan(sheet,{explicit:true,comments:s.comments||[]});
+    if(sheet.merges.some(m=>m.c1<=7&&m.c2>7&&m.r1<=plan.lastRow))
+      throw Error('Vùng gộp giao với cột H trở đi; không thể định dạng A–G mà bảo toàn cột H.');
+    const source=s.rowXml?parseXml(s.rowXml):await this.xml(s.source);
+    if(plan.merges.length && (one(source.root,'hyperlinks') || one(source.root,'dataValidations') || one(source.root,'extLst') || b.locked.length)){
+      plan.merges=[];
+      plan.warnings.push('Không tự gộp tiêu đề vì trang tính có liên kết, kiểm tra dữ liệu hoặc cấu trúc đặc biệt.');
+    }
+    if(plan.lastRow>b.maxRow || plan.lastRow*7>MAX_CHANGES)throw Error('Vùng định dạng vượt giới hạn 50.000 ô.');
+    const delta=new Map(),previous=new Map(),beforeSizes=new Map(),afterSizes=new Map();
+    for(let r=1;r<=plan.lastRow;r++)for(let c=1;c<=7;c++){
+      const key=ref(r,c),old=s.edits.get(key),format={...(r<=4?plan.header:plan.body),wrap:true,border:r<=3?'none':'thin'};
+      previous.set(key,old);delta.set(key,{...old,format:{...old?.format,...format}});
+    }
+    for(let c=1;c<=7;c++){const key='c'+c;beforeSizes.set(key,s.sizes.get(key));afterSizes.set(key,plan.widths[c-1]);}
+    for(const [index,value] of Object.entries(rows)){
+      const n=Number(index);if(!Number.isInteger(n)||n<4||n>plan.lastRow||!Number.isFinite(value)||value<1||value>545)throw Error('Chiều cao hàng không hợp lệ.');
+      const key='r'+n;beforeSizes.set(key,s.sizes.get(key));afterSizes.set(key,value);
+    }
+    const previousMerges=s.merges, nextMerges=[...(s.merges??b.merges),...plan.merges];
+    const apply=(edits,sizes,merges)=>{
+      for(const [key,value] of edits){if(value===undefined)s.edits.delete(key);else s.edits.set(key,value);}
+      for(const [key,value] of sizes){if(value===undefined)s.sizes.delete(key);else s.sizes.set(key,value);}
+      s.merges=merges;
+    };
+    return {plan,applyFwd:()=>apply(delta,afterSizes,nextMerges),applyBack:()=>apply(previous,beforeSizes,previousMerges)};
+  }
+  async formatCatalog(id,rows={}) {
+    const prep=await this._prepareFormatCatalog(id,rows);
+    this.txn(prep.applyFwd,prep.applyBack);
+    return {...this.status(),warnings:prep.plan.warnings};
+  }
+  async formatCatalogMany(items=[]) {
+    if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    if(!Array.isArray(items)||!items.length)return {...this.status(),formattedCount:0,warnings:[]};
+    const prepared=[],warnings=[];
+    for(const item of items){
+      const id=item?.id;
+      const sh=this.sheets.find(x=>x.id===id&&x.worksheet&&x.visible);
+      if(!sh)continue;
+      try{
+        const prep=await this._prepareFormatCatalog(id,item?.rows||{});
+        prepared.push(prep);
+        for(const w of prep.plan.warnings)warnings.push(`${sh.name}: ${w}`);
+      }catch(e){
+        warnings.push(`${sh.name}: ${String(e?.message||e)}`);
+      }
+    }
+    if(prepared.length){
+      this.txn(
+        ()=>{for(const p of prepared)p.applyFwd();},
+        ()=>{for(let i=prepared.length-1;i>=0;i--)prepared[i].applyBack();}
+      );
+    }
+    return {...this.status(),formattedCount:prepared.length,warnings};
+  }
   async layout(id,options) {
     const s=await this.editable(id),before=[],after=[];
     for(const [kind,dict] of [['r',options.rows],['c',options.cols]]) {
@@ -356,6 +419,14 @@ export class WorkbookModel {
       throw Error('Workbook có macro, biểu đồ hoặc liên kết nâng cao. Hãy thực hiện thay đổi cấu trúc trong Excel.');
     const oldList=[...this.sheets],oldActive=this.active;
     let list=[...this.sheets],active=oldActive,oldName=s.name,newName=s.name;
+    if(action==='sort') {
+      list=reorderVisibleSheets(list,value);
+      if(list.every((item,index)=>item===oldList[index]))return this.status();
+      await assertSafeSheetSort(this);
+      const oldBook=this.rowBookXml,{bookXml}=await tabReferences(this,list,'move',s,newName);
+      this.txn(()=>{this.sheets=list;this.rowBookXml=bookXml;},()=>{this.sheets=oldList;this.rowBookXml=oldBook;});
+      return this.status();
+    }
     if(['rename','clone'].includes(action)) {
       newName=String(value??'').trim();
       if(!newName || newName.length>31 || /[\\/?*:\[\]\x00-\x1f]/.test(newName)||/^'|'$/.test(newName) || /^history$/i.test(newName) ||

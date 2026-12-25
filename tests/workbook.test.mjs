@@ -86,3 +86,79 @@ test('removes obsolete calc chain on formula edit, preserves all other relations
   const cell=kids(kids(one(parseXml(await saved.file(sheet2).async('string')).root,'sheetData'),'row')[2],'c')[1];
   assert.equal(text(one(cell,'f')),'2+2');assert.equal(one(cell,'v'),undefined);
 });
+
+test('catalog formatting preserves values and fills, is atomic to undo, and survives export',async()=>{
+  const [m,id]=await open();
+  await m.edit(id,[{r:5,c:6,value:'01-08',format:{fill:'#ff0000'}}]);
+  const before=await m.sheet(id),res=await m.formatCatalog(id,{5:100});
+  const after=await m.sheet(id);
+  assert.equal(after.cells.F5.raw,'01-08');assert.equal(after.cells.F5.style.fill,'#ff0000');
+  assert.deepEqual(Object.values(after.widths).slice(0,7),[46,140,100,310,110,75,70]);
+  assert.equal(after.cells.D5.style.font,'Times New Roman');assert.equal(after.cells.D5.style.bold,false);
+  assert.equal(after.cells.A4.style.bold,true);assert.equal(after.heights[5],100);assert.ok(Array.isArray(res.warnings));
+  m.undo();const undone=await m.sheet(id);assert.deepEqual(undone.merges,before.merges);assert.deepEqual(undone.widths,before.widths);assert.equal(undone.cells.F5.raw,'01-08');
+  m.redo();const bytes=await m.exportBytes(), [re,rid]=await open(bytes), restored=await re.sheet(rid);
+  assert.equal(restored.cells.F5.raw,'01-08');assert.equal(restored.cells.F5.style.fill,'#ff0000');assert.equal(restored.cells.D5.style.font,'Times New Roman');
+  const z=await JSZip.loadAsync(bytes),root=parseXml(await z.file('xl/styles.xml').async('string')).root;
+  assert.ok(kids(one(root,'borders'),'border').some(b=>one(b,'left')?.attrs.style==='thin'));
+});
+
+test('catalog format keeps column H intact and refuses a merge spanning into H',async()=>{
+ const source=await zipModified(async z=>{
+   let xml=await z.file(sheet1).async('string');
+   xml=xml.replace('<dimension ref="A1:G84"','<dimension ref="A1:H84"');
+   xml=xml.replace('</x:row>', '<x:c r="H1" t="inlineStr"><x:is><x:t>KEEP-001</x:t></x:is></x:c></x:row>');
+   z.file(sheet1,xml);
+ });
+ const [m,id]=await open(source), before=await m.sheet(id);assert.equal(before.cells.H1.raw,'KEEP-001');
+ await m.formatCatalog(id,{});
+ const saved=await m.exportBytes(),[re,rid]=await open(saved);assert.equal((await re.sheet(rid)).cells.H1.raw,'KEEP-001');
+ const cross=await zipModified(async z=>{let xml=await z.file(sheet1).async('string');xml=xml.replace('ref="A1:G1"','ref="A1:H1"');z.file(sheet1,xml);});
+ const [m2,id2]=await open(cross);await assert.rejects(m2.formatCatalog(id2,{}),/cột H/);assert.equal(m2.status().dirty,false);
+});
+
+test('catalog format leaves title rows unmerged when the sheet contains links',async()=>{
+ const source=await zipModified(async z=>{
+   let xml=await z.file(sheet1).async('string');
+   xml=xml.replace(/<x:mergeCells\b[^>]*>[\s\S]*?<\/x:mergeCells>/,'');
+   xml=xml.replace('</x:worksheet>','<x:hyperlinks><x:hyperlink ref="B1" location="Sheet2!A1"/></x:hyperlinks></x:worksheet>');
+   z.file(sheet1,xml);
+ });
+ const [m,id]=await open(source), result=await m.formatCatalog(id,{});
+ assert.ok(result.warnings.length);assert.equal((await m.sheet(id)).merges.length,0);
+ const saved=await JSZip.loadAsync(await m.exportBytes());
+ assert.match(await saved.file(sheet1).async('string'),/hyperlink[^>]+B1/);
+});
+
+test('formatCatalogMany formats multiple sheets in one atomic undoable transaction and skips invalid tabs',async()=>{
+  const [m,id1,id2]=await open();
+  await m.sheetAction(id1,'clone','48-155-02');
+  const cloned=m.info().sheets.find(s=>s.name==='48-155-02').id;
+  await m.edit(id1,[{r:5,c:6,value:'1-2'},{r:5,c:4,value:'Gốc 1',format:{font:'Arial',fill:'#ffff00'}}]);
+  await m.edit(cloned,[{r:5,c:4,value:'Nội dung',format:{font:'Arial'}}]);
+  const res=await m.formatCatalogMany([{id:id1,rows:{5:90}},{id:cloned,rows:{5:80}},{id:id2,rows:{}}]);
+  assert.equal(res.formattedCount,2);
+  assert.ok(res.warnings.some(w=>w.includes('ít nhất 7 cột')));
+  const s1=await m.sheet(id1),sc=await m.sheet(cloned);
+  assert.equal(s1.cells.D5.style.font,'Times New Roman');
+  assert.equal(s1.cells.D5.style.fill,'#ffff00');
+  assert.equal(sc.cells.D5.style.font,'Times New Roman');
+  assert.deepEqual(Object.values(sc.widths).slice(0,7),[46,140,100,310,110,75,70]);
+  m.undo();
+  const u1=await m.sheet(id1),uc=await m.sheet(cloned);
+  assert.equal(u1.cells.D5.style.font,'Arial');
+  assert.equal(uc.cells.D5.style.font,'Arial');
+});
+
+test('cell fill can be set and cleared cleanly with empty string, surviving undo and export',async()=>{
+  const [m,id]=await open();
+  await m.edit(id,[{r:5,c:2,format:{fill:'#FFFF00'}}]);
+  assert.equal((await m.sheet(id)).cells.B5.style.fill,'#FFFF00');
+  await m.edit(id,[{r:5,c:2,format:{fill:''}}]);
+  assert.equal((await m.sheet(id)).cells.B5.style.fill,'');
+  m.undo();
+  assert.equal((await m.sheet(id)).cells.B5.style.fill,'#FFFF00');
+  m.redo();
+  const bytes=await m.exportBytes(),[re,rid]=await open(bytes);
+  assert.equal((await re.sheet(rid)).cells.B5.style.fill,'');
+});

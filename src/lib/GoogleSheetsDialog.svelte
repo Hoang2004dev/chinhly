@@ -5,13 +5,25 @@
     gsheetSelectServiceAccount,
     gsheetRecentList
   } from './files.js';
+  import {
+    suggestPushTabName,
+    extractSpreadsheetIdFromInput,
+    loadSavedPushLinks,
+    upsertSavedPushLink,
+    removeSavedPushLink,
+    selectCodeTabIds
+  } from './sheet-push.js';
 
   export let hasWorkbook = false;
   export let activeSourceKind = '';
   export let currentGoogleUrl = '';
   export let currentGoogleTitle = '';
   export let activeSheetName = '';
+  export let activeSheetId = '';
   export let sheetCount = 0;
+  export let sheets = [];
+  export let folderEntries = [];
+  export let activeFolderEntryId = '';
   export let workbookName = '';
   export let onopen = async () => {};
   export let onpush = async () => {};
@@ -23,36 +35,52 @@
   let mode = 'open';
   let auth = { configured: false, clientEmail: '', projectId: '', fileName: '', source: '', warning: '' };
   let recent = [];
+  let savedLinks = [];
   let openUrl = '';
   let pushUrl = '';
+  let pushLabelDraft = '';
+  let saveLinkOpen = false;
   let pushScope = 'active';
   let pushTabName = '';
+  let selectedSheetIds = [];
+  let selectedFolderIds = [];
   let overwrite = false;
   let catalogFormat = false;
   let busy = false;
+  let pushProgressText = '';
   let issue = '';
   let notice = '';
   let copiedEmail = false;
   let copiedLink = false;
   let lastPushResult = null;
 
-  function suggestTabName(fileName, sheetName, count) {
-    const stem = String(fileName || '').replace(/\.(?:xlsx|xlsm)$/i, '').trim();
-    if (count === 1 && stem && /^(?:sheet\d*|mục lục.*|muc luc.*)$/i.test(String(sheetName || '').trim())) {
-      return stem;
-    }
-    return sheetName || stem || 'Sheet1';
-  }
+  $: visibleSheets = (Array.isArray(sheets) ? sheets : []).filter(s => s && s.visible !== false);
+  $: canPush = hasWorkbook || (Array.isArray(folderEntries) && folderEntries.length > 0);
+  $: selectedSheetSet = new Set(selectedSheetIds);
+  $: selectedFolderSet = new Set(selectedFolderIds);
 
   export async function showDialog(initialMode = 'open') {
-    mode = initialMode === 'push' && hasWorkbook ? 'push' : 'open';
+    mode = initialMode === 'push' && canPush ? 'push' : 'open';
     issue = '';
     notice = '';
+    pushProgressText = '';
     lastPushResult = null;
     copiedEmail = false;
     copiedLink = false;
-    pushScope = 'active';
-    pushTabName = suggestTabName(workbookName, activeSheetName, sheetCount);
+    saveLinkOpen = false;
+    pushLabelDraft = '';
+    pushScope = hasWorkbook ? 'active' : 'folder';
+    pushTabName = suggestPushTabName(workbookName, activeSheetName, sheetCount);
+    const codeIds = selectCodeTabIds(visibleSheets);
+    selectedSheetIds = codeIds.length
+      ? codeIds
+      : activeSheetId
+        ? [activeSheetId]
+        : visibleSheets.slice(0, 1).map(s => s.id);
+    selectedFolderIds = activeFolderEntryId
+      ? [activeFolderEntryId]
+      : (folderEntries || []).slice(0, 1).map(e => e.id);
+    savedLinks = loadSavedPushLinks();
     if (currentGoogleUrl && !openUrl) openUrl = currentGoogleUrl;
     if (currentGoogleUrl && !pushUrl) pushUrl = currentGoogleUrl;
     if (!dialog.open) dialog.showModal();
@@ -141,6 +169,41 @@
     }
   }
 
+  function toggleChoice(list, id) {
+    return list.includes(id) ? list.filter(x => x !== id) : [...list, id];
+  }
+
+  async function pastePushUrl() {
+    if (busy) return;
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (clip) {
+        pushUrl = clip;
+        issue = '';
+      }
+    } catch {
+      targetInput?.focus();
+    }
+  }
+
+  function confirmSaveLink() {
+    const clean = String(pushUrl || '').trim();
+    if (!clean) {
+      issue = 'Hãy dán liên kết Google Sheets trước khi lưu.';
+      return;
+    }
+    const recentMatch = recent.find(r => r.spreadsheetId === extractSpreadsheetIdFromInput(clean));
+    const label = String(pushLabelDraft || '').trim() || recentMatch?.title || '';
+    savedLinks = upsertSavedPushLink({ url: clean, label });
+    saveLinkOpen = false;
+    pushLabelDraft = '';
+    notice = 'Đã lưu link Sheet hay dùng.';
+  }
+
+  function removePinnedLink(idOrUrl) {
+    savedLinks = removeSavedPushLink(idOrUrl);
+  }
+
   async function submitPush() {
     const link = String(pushUrl || '').trim();
     if (!link) {
@@ -155,26 +218,43 @@
       issue = 'Hãy nhập tên tab đích trên Google Sheets.';
       return;
     }
+    if (pushScope === 'selected' && !selectedSheetIds.length) {
+      issue = 'Hãy chọn ít nhất 1 sheet để đẩy lên Google Sheets.';
+      return;
+    }
+    if (pushScope === 'folder' && !selectedFolderIds.length) {
+      issue = 'Hãy chọn ít nhất 1 file Excel trong thư mục để đẩy lên Google Sheets.';
+      return;
+    }
     busy = true;
     issue = '';
     notice = '';
+    pushProgressText = '';
     lastPushResult = null;
     try {
       const res = await onpush({
         targetUrlOrId: link,
         scope: pushScope,
         tabName: String(pushTabName || '').trim(),
+        selectedIds: selectedSheetIds,
+        folderEntryIds: selectedFolderIds,
         overwrite,
-        catalogFormat
+        catalogFormat,
+        onProgress: p => {
+          pushProgressText = p?.phase === 'read'
+            ? `Đang đọc file ${p.current}/${p.total} (${p.name})…`
+            : `Đang đẩy ${p.current}/${p.total} (${p.name})…`;
+        }
       });
       if (res) {
         lastPushResult = res;
-        notice = `Đã đẩy ${res.pushedTabs.length} tab (${res.pushedTabs.join(', ')}) lên “${res.spreadsheetTitle}”.`;
+        notice = `Đã đẩy ${res.pushedTabs.length} tab (${res.pushedTabs.slice(0, 6).join(', ')}${res.pushedTabs.length > 6 ? `, +${res.pushedTabs.length - 6}` : ''}) lên “${res.spreadsheetTitle}”.`;
         recent = await gsheetRecentList().catch(() => recent);
       }
     } catch (e) {
       issue = String(e?.message || e);
     } finally {
+      pushProgressText = '';
       busy = false;
     }
   }
@@ -226,10 +306,10 @@
       role="tab"
       aria-selected={mode === 'push'}
       class:active={mode === 'push'}
-      disabled={busy || !hasWorkbook}
-      title={hasWorkbook ? 'Đẩy dữ liệu từ bảng đang mở lên Google Sheets' : 'Mở một file Excel hoặc bảng tính trước khi đẩy'}
+      disabled={busy || !canPush}
+      title={canPush ? 'Đẩy dữ liệu sheet hoặc file Excel lên link Google Sheets đích' : 'Mở một file Excel, thư mục Excel hoặc Google Sheets trước khi đẩy'}
       on:click={() => { mode = 'push'; issue = ''; notice = ''; }}>
-      Đẩy bảng đang mở lên Sheets
+      Đẩy lên link Sheet
     </button>
   </div>
 
@@ -281,9 +361,22 @@
     </form>
   {:else}
     <form class="panel" on:submit|preventDefault={submitPush}>
-      <p class="source-note">Nguồn đang mở: <strong>{workbookName || 'Bảng tính'}</strong> ({sheetCount} sheet · đang xem tab <strong>{activeSheetName}</strong>)</p>
+      {#if hasWorkbook}
+        <p class="source-note">Nguồn đang mở: <strong>{workbookName || 'Bảng tính'}</strong> ({sheetCount} sheet · đang xem tab <strong>{activeSheetName}</strong>)</p>
+      {:else}
+        <p class="source-note">Thư mục Excel đang mở có <strong>{folderEntries.length}</strong> tệp sẵn sàng đẩy lên Google Sheets.</p>
+      {/if}
 
-      <label class="field-label" for="gsheet-push-url">Bảng tính Google Sheets đích (liên kết hoặc ID)</label>
+      <div class="field-head">
+        <label class="field-label" for="gsheet-push-url">Liên kết hoặc mã ID Google Sheets đích</label>
+        <div class="url-mini-actions">
+          <button type="button" class="mini" disabled={busy} on:click={pastePushUrl} title="Dán link từ bộ nhớ tạm">Dán link</button>
+          {#if pushUrl}
+            <button type="button" class="mini" disabled={busy} on:click={() => { pushUrl = ''; targetInput?.focus(); }} title="Xóa để nhập link khác">Xóa</button>
+            <button type="button" class="mini" disabled={busy} on:click={() => { saveLinkOpen = !saveLinkOpen; pushLabelDraft = ''; }} title="Lưu link này để dùng lại nhanh">+ Lưu link</button>
+          {/if}
+        </div>
+      </div>
       <input
         id="gsheet-push-url"
         bind:this={targetInput}
@@ -292,38 +385,129 @@
         placeholder="https://docs.google.com/spreadsheets/d/..."
         autocomplete="off"
       />
+      {#if saveLinkOpen}
+        <div class="pin-link-bar">
+          <input
+            type="text"
+            bind:value={pushLabelDraft}
+            maxlength="40"
+            placeholder="Tên gợi nhớ cho link (vd: Long Bình, Rà soát T12…)"
+            disabled={busy}
+          />
+          <button type="button" class="mini primary" disabled={busy} on:click={confirmSaveLink}>Lưu</button>
+          <button type="button" class="mini" disabled={busy} on:click={() => { saveLinkOpen = false; }}>Hủy</button>
+        </div>
+      {/if}
+
+      {#if savedLinks.length}
+        <div class="chips-block">
+          <span class="chips-label">Link đã lưu:</span>
+          <div class="quick-chips" aria-label="Link Sheet đã lưu">
+            {#each savedLinks as item (item.id)}
+              <span class="chip-wrap">
+                <button
+                  type="button"
+                  class="chip chip-saved"
+                  class:selected={pushUrl.includes(item.id) || pushUrl.trim() === item.url}
+                  disabled={busy}
+                  title={item.url}
+                  on:click={() => { pushUrl = item.url; }}>
+                  ★ {item.label}
+                </button>
+                <button
+                  type="button"
+                  class="chip-del"
+                  disabled={busy}
+                  aria-label={'Bỏ lưu ' + item.label}
+                  on:click={() => removePinnedLink(item.id)}>×</button>
+              </span>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       {#if recent.length}
-        <div class="quick-chips" aria-label="Chọn nhanh bảng đích gần đây">
-          {#each recent.slice(0, 5) as item (item.spreadsheetId)}
-            <button
-              type="button"
-              class="chip"
-              class:selected={pushUrl.includes(item.spreadsheetId)}
-              disabled={busy}
-              on:click={() => { pushUrl = item.url || item.spreadsheetId; }}>
-              {item.title || item.spreadsheetId.slice(0, 12)}
-            </button>
-          {/each}
+        <div class="chips-block">
+          <span class="chips-label">Gần đây:</span>
+          <div class="quick-chips" aria-label="Chọn nhanh bảng đích gần đây">
+            {#each recent.slice(0, 5) as item (item.spreadsheetId)}
+              <button
+                type="button"
+                class="chip"
+                class:selected={pushUrl.includes(item.spreadsheetId)}
+                disabled={busy}
+                on:click={() => { pushUrl = item.url || item.spreadsheetId; }}>
+                {item.title || item.spreadsheetId.slice(0, 12)}
+              </button>
+            {/each}
+          </div>
         </div>
       {/if}
 
       <fieldset class="scope-group" disabled={busy}>
         <legend>Phạm vi đẩy</legend>
-        <label class="radio-row">
-          <input type="radio" bind:group={pushScope} value="active" />
-          <span>Chỉ sheet đang xem (<strong>{activeSheetName}</strong>)</span>
-        </label>
-        {#if pushScope === 'active'}
-          <div class="sub-field">
-            <label for="gsheet-push-tabname">Tên tab tạo/cập nhật trên Google Sheets:</label>
-            <input id="gsheet-push-tabname" bind:value={pushTabName} maxlength="100" required />
-          </div>
+        {#if hasWorkbook}
+          <label class="radio-row">
+            <input type="radio" bind:group={pushScope} value="active" />
+            <span>Chỉ sheet đang xem (<strong>{activeSheetName}</strong>)</span>
+          </label>
+          {#if pushScope === 'active'}
+            <div class="sub-field">
+              <label for="gsheet-push-tabname">Tên tab tạo/cập nhật trên Google Sheets:</label>
+              <input id="gsheet-push-tabname" bind:value={pushTabName} maxlength="100" required />
+            </div>
+          {/if}
+          {#if visibleSheets.length > 1}
+            <label class="radio-row">
+              <input type="radio" bind:group={pushScope} value="selected" />
+              <span>Chọn các sheet cụ thể ({selectedSheetIds.length}/{visibleSheets.length} tab)</span>
+            </label>
+            {#if pushScope === 'selected'}
+              <div class="picker-box">
+                <div class="picker-actions">
+                  <button type="button" class="mini" on:click={() => { selectedSheetIds = visibleSheets.map(s => s.id); }}>Chọn tất cả</button>
+                  <button type="button" class="mini" on:click={() => { selectedSheetIds = selectCodeTabIds(visibleSheets); }}>Chỉ tab có mã</button>
+                  <button type="button" class="mini" on:click={() => { selectedSheetIds = []; }}>Bỏ chọn</button>
+                </div>
+                <div class="picker-list">
+                  {#each visibleSheets as s (s.id)}
+                    <label class="picker-item">
+                      <input type="checkbox" checked={selectedSheetSet.has(s.id)} on:change={() => { selectedSheetIds = toggleChoice(selectedSheetIds, s.id); }} />
+                      <span>{s.name}</span>
+                    </label>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+            <label class="radio-row">
+              <input type="radio" bind:group={pushScope} value="all" />
+              <span>Toàn bộ các sheet đang mở ({visibleSheets.length} tab, giữ nguyên tên từng tab)</span>
+            </label>
+          {/if}
         {/if}
-        <label class="radio-row">
-          <input type="radio" bind:group={pushScope} value="all" />
-          <span>Toàn bộ các sheet đang mở ({sheetCount} tab, giữ nguyên tên từng tab)</span>
-        </label>
+
+        {#if folderEntries.length > 0}
+          <label class="radio-row">
+            <input type="radio" bind:group={pushScope} value="folder" />
+            <span>Chọn file Excel trong thư mục đang mở ({selectedFolderIds.length}/{folderEntries.length} file)</span>
+          </label>
+          {#if pushScope === 'folder'}
+            <div class="picker-box">
+              <div class="picker-actions">
+                <button type="button" class="mini" on:click={() => { selectedFolderIds = folderEntries.map(e => e.id); }}>Chọn tất cả</button>
+                <button type="button" class="mini" on:click={() => { selectedFolderIds = []; }}>Bỏ chọn</button>
+              </div>
+              <div class="picker-list">
+                {#each folderEntries as entry (entry.id)}
+                  <label class="picker-item">
+                    <input type="checkbox" checked={selectedFolderSet.has(entry.id)} on:change={() => { selectedFolderIds = toggleChoice(selectedFolderIds, entry.id); }} />
+                    <span>{entry.name}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        {/if}
       </fieldset>
 
       <div class="checks">
@@ -338,6 +522,7 @@
       </div>
 
       <div class="push-actions">
+        {#if pushProgressText}<span class="progress-text">{pushProgressText}</span>{/if}
         <button type="submit" class="primary" disabled={busy}>
           {busy ? 'Đang đẩy dữ liệu…' : 'Đẩy lên Google Sheets'}
         </button>
@@ -634,8 +819,110 @@
   }
   .push-actions {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
+    gap: 10px;
     margin-top: 4px;
+  }
+  .progress-text {
+    flex: 1;
+    font-size: 12px;
+    color: #2b5a7a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .field-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .url-mini-actions {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .pin-link-bar {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 5px 7px;
+    background: #f3f7fa;
+    border: 1px solid #d5e2eb;
+    border-radius: 5px;
+  }
+  .pin-link-bar input {
+    flex: 1;
+    height: 27px;
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+  .chips-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .chips-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #546a7a;
+  }
+  .chip-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
+  .chip-saved {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .chip-del {
+    padding: 3px 6px;
+    font-size: 11.5px;
+    border-left: 0;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-top-right-radius: 999px;
+    border-bottom-right-radius: 999px;
+    background: #f3f7f9;
+    color: #6b7d8c;
+  }
+  .chip-del:hover {
+    color: #b42318;
+    background: #fee2e2;
+  }
+  .picker-box {
+    margin: 4px 0 6px 20px;
+    border: 1px solid #d7e1e7;
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: #fbfcfd;
+  }
+  .picker-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .picker-list {
+    max-height: 145px;
+    overflow: auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+    gap: 4px 8px;
+  }
+  .picker-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .picker-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .push-done {
     padding: 9px 11px;

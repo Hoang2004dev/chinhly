@@ -130,6 +130,8 @@ pub struct GoogleCellStyle {
     pub valign: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borders: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,6 +278,11 @@ pub enum GoogleSyncOp {
         sheet_id: String,
         cells: Vec<GoogleCellPatch>,
     },
+    #[serde(rename_all = "camelCase")]
+    FormatCatalog {
+        sheet_id: String,
+        last_row: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,6 +292,45 @@ pub struct GoogleSaveResult {
     pub title: String,
     pub new_gids: HashMap<String, i64>,
     pub applied_requests: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCatalogFormattedSheet {
+    pub id: String,
+    pub last_row: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleCatalogBatchResult {
+    pub formatted_count: usize,
+    pub formatted_sheets: Vec<GoogleCatalogFormattedSheet>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleRenumberSttChange {
+    pub r: u32,
+    pub c: u32,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleRenumberSttSheetResult {
+    pub id: String,
+    pub changes: Vec<GoogleRenumberSttChange>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleRenumberSttResult {
+    pub updated_sheet_count: usize,
+    pub updated_cell_count: usize,
+    pub updated_sheets: Vec<GoogleRenumberSttSheetResult>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -757,42 +803,107 @@ fn format_google_api_error(code: u16, raw_body: &str, client_email: &str) -> Str
     }
 }
 
-fn api_get(url: &str, token: &str, client_email: &str) -> Res<Value> {
-    match http_agent()?
-        .get(url)
-        .set("Authorization", &format!("Bearer {token}"))
-        .call()
-    {
-        Ok(resp) => resp
-            .into_json()
-            .map_err(|e| format!("Dữ liệu JSON từ Google Sheets không hợp lệ: {e}")),
-        Err(ureq::Error::Status(code, resp)) => {
-            let text = resp.into_string().unwrap_or_default();
-            Err(format_google_api_error(code, &text, client_email))
-        }
-        Err(ureq::Error::Transport(t)) => {
-            Err(format!("Mất kết nối tới Google Sheets: {t}"))
+const DEFAULT_RETRY_DELAYS_MS: &[u64] = &[2000, 5000, 10000, 20000];
+
+fn is_retryable_http_status(code: u16) -> bool {
+    matches!(code, 429 | 500 | 502 | 503)
+}
+
+fn retry_delay_from_response(resp: &ureq::Response, fallback_ms: u64) -> Duration {
+    if let Some(raw) = resp.header("Retry-After") {
+        if let Ok(secs) = raw.trim().parse::<u64>() {
+            return Duration::from_secs(secs.min(65));
         }
     }
+    Duration::from_millis(fallback_ms)
+}
+
+fn send_google_json_with_delays<F>(
+    client_email: &str,
+    transport_prefix: &str,
+    invalid_json_prefix: &str,
+    retry_delays_ms: &[u64],
+    mut make_call: F,
+) -> Res<Value>
+where
+    F: FnMut() -> Result<ureq::Response, ureq::Error>,
+{
+    let max_attempts = retry_delays_ms.len() + 1;
+    for attempt in 0..max_attempts {
+        match make_call() {
+            Ok(resp) => {
+                return resp
+                    .into_json()
+                    .map_err(|e| format!("{invalid_json_prefix}: {e}"));
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                if is_retryable_http_status(code) && attempt < retry_delays_ms.len() {
+                    let delay = retry_delay_from_response(&resp, retry_delays_ms[attempt]);
+                    drop(resp);
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    continue;
+                }
+                let text = resp.into_string().unwrap_or_default();
+                return Err(format_google_api_error(code, &text, client_email));
+            }
+            Err(ureq::Error::Transport(t)) => {
+                if attempt < retry_delays_ms.len() {
+                    let delay = Duration::from_millis(retry_delays_ms[attempt].min(2000));
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    continue;
+                }
+                return Err(format!("{transport_prefix}: {t}"));
+            }
+        }
+    }
+    unreachable!()
+}
+
+fn api_get_with_delays(
+    url: &str,
+    token: &str,
+    client_email: &str,
+    retry_delays_ms: &[u64],
+) -> Res<Value> {
+    let agent = http_agent()?;
+    let auth = format!("Bearer {token}");
+    send_google_json_with_delays(
+        client_email,
+        "Mất kết nối tới Google Sheets",
+        "Dữ liệu JSON từ Google Sheets không hợp lệ",
+        retry_delays_ms,
+        || agent.get(url).set("Authorization", &auth).call(),
+    )
+}
+
+fn api_post_with_delays(
+    url: &str,
+    token: &str,
+    client_email: &str,
+    payload: &Value,
+    retry_delays_ms: &[u64],
+) -> Res<Value> {
+    let agent = http_agent()?;
+    let auth = format!("Bearer {token}");
+    send_google_json_with_delays(
+        client_email,
+        "Mất kết nối khi lưu lên Google Sheets",
+        "Dữ liệu phản hồi từ Google Sheets không hợp lệ",
+        retry_delays_ms,
+        || agent.post(url).set("Authorization", &auth).send_json(payload.clone()),
+    )
+}
+
+fn api_get(url: &str, token: &str, client_email: &str) -> Res<Value> {
+    api_get_with_delays(url, token, client_email, DEFAULT_RETRY_DELAYS_MS)
 }
 
 fn api_post(url: &str, token: &str, client_email: &str, payload: &Value) -> Res<Value> {
-    match http_agent()?
-        .post(url)
-        .set("Authorization", &format!("Bearer {token}"))
-        .send_json(payload.clone())
-    {
-        Ok(resp) => resp
-            .into_json()
-            .map_err(|e| format!("Dữ liệu phản hồi từ Google Sheets không hợp lệ: {e}")),
-        Err(ureq::Error::Status(code, resp)) => {
-            let text = resp.into_string().unwrap_or_default();
-            Err(format_google_api_error(code, &text, client_email))
-        }
-        Err(ureq::Error::Transport(t)) => {
-            Err(format!("Mất kết nối khi lưu lên Google Sheets: {t}"))
-        }
-    }
+    api_post_with_delays(url, token, client_email, payload, DEFAULT_RETRY_DELAYS_MS)
 }
 
 fn api_delete(url: &str, token: &str, client_email: &str) -> Res<()> {
@@ -1193,7 +1304,12 @@ fn parse_cell_from_google(val: &Value) -> Option<GoogleCellView> {
 
     let mut style = GoogleCellStyle::default();
     let mut has_notable_fill = false;
+    let mut has_border = false;
     if let Some(fmt) = eff_fmt {
+        if let Some(borders) = fmt.get("borders").and_then(Value::as_object) {
+            has_border = borders.values().any(|b| b.get("style").and_then(Value::as_str).is_some_and(|s| s != "NONE"));
+            if has_border { style.borders = Some(Value::Object(borders.clone())); }
+        }
         if let Some(bg) = fmt.get("backgroundColor").and_then(rgb_to_hex) {
             if !bg.eq_ignore_ascii_case("#ffffff") {
                 style.fill = Some(bg);
@@ -1255,7 +1371,7 @@ fn parse_cell_from_google(val: &Value) -> Option<GoogleCellView> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    if !has_user_val && text.is_empty() && !has_notable_fill && note.is_none() {
+    if !has_user_val && text.is_empty() && !has_notable_fill && !has_border && note.is_none() {
         return None;
     }
 
@@ -1336,7 +1452,7 @@ fn read_sheet_grid_with_base(
 
     let range_param = encode_uri_component(&quote_a1_sheet(&title));
     let fields = encode_uri_component(
-        "properties(spreadsheetTheme.themeColors),sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges,data(startRow,startColumn,rowData(values(formattedValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy))),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))",
+        "properties(spreadsheetTheme.themeColors),sheets(properties(sheetId,title,tabColorStyle,tabColor,gridProperties(rowCount,columnCount)),merges,data(startRow,startColumn,rowData(values(formattedValue,userEnteredValue,note,effectiveFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy,borders))),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))",
     );
     let url = format!(
         "{sheets_api_base}/{}?ranges={range_param}&includeGridData=true&fields={fields}",
@@ -1651,6 +1767,642 @@ fn build_cell_patch_request(gid: i64, patch: &GoogleCellPatch) -> Option<Value> 
     }))
 }
 
+fn append_format_catalog_requests(pending_requests: &mut Vec<Value>, gid: i64, last_row: u32) {
+    let range = |start: u32, end: u32| {
+        json!({
+            "sheetId": gid,
+            "startRowIndex": start,
+            "endRowIndex": end,
+            "startColumnIndex": 0,
+            "endColumnIndex": 7
+        })
+    };
+    pending_requests.push(json!({
+        "repeatCell": {
+            "range": range(0, last_row),
+            "cell": {
+                "userEnteredFormat": {
+                    "textFormat": { "fontFamily": "Times New Roman", "fontSize": 15 },
+                    "horizontalAlignment": "CENTER",
+                    "verticalAlignment": "MIDDLE",
+                    "wrapStrategy": "WRAP"
+                }
+            },
+            "fields": "userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.horizontalAlignment,userEnteredFormat.verticalAlignment,userEnteredFormat.wrapStrategy"
+        }
+    }));
+    for (start, end, bold) in [(0, 4, true), (4, last_row, false)] {
+        if start < end {
+            pending_requests.push(json!({
+                "repeatCell": {
+                    "range": range(start, end),
+                    "cell": { "userEnteredFormat": { "textFormat": { "bold": bold } } },
+                    "fields": "userEnteredFormat.textFormat.bold"
+                }
+            }));
+        }
+    }
+    for (start, end, border) in [
+        (0, 3, json!({ "style": "NONE" })),
+        (
+            3,
+            last_row,
+            json!({ "style": "SOLID", "color": { "red": 0, "green": 0, "blue": 0 } }),
+        ),
+    ] {
+        pending_requests.push(json!({
+            "updateBorders": {
+                "range": range(start, end),
+                "top": border,
+                "bottom": border,
+                "left": border,
+                "right": border,
+                "innerHorizontal": border,
+                "innerVertical": border
+            }
+        }));
+    }
+    for (column, width) in [46, 140, 100, 310, 110, 75, 70].into_iter().enumerate() {
+        pending_requests.push(json!({
+            "updateDimensionProperties": {
+                "range": {
+                    "sheetId": gid,
+                    "dimension": "COLUMNS",
+                    "startIndex": column,
+                    "endIndex": column + 1
+                },
+                "properties": { "pixelSize": width },
+                "fields": "pixelSize"
+            }
+        }));
+    }
+    pending_requests.push(json!({
+        "autoResizeDimensions": {
+            "dimensions": {
+                "sheetId": gid,
+                "dimension": "ROWS",
+                "startIndex": 3,
+                "endIndex": last_row
+            }
+        }
+    }));
+}
+
+struct CatalogSheetInfo {
+    id: String,
+    gid: i64,
+    name: String,
+    row_count: u32,
+    col_count: u32,
+    merges: Vec<GoogleMergeRange>,
+    protected: bool,
+}
+
+fn sheet_has_whole_protection(sheet_val: &Value) -> bool {
+    sheet_val
+        .get("protectedRanges")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|pr| {
+                let warning_only = pr.get("warningOnly").and_then(Value::as_bool).unwrap_or(false);
+                if warning_only {
+                    return false;
+                }
+                let has_exceptions = pr
+                    .get("unprotectedRanges")
+                    .and_then(Value::as_array)
+                    .is_some_and(|u| !u.is_empty());
+                if has_exceptions {
+                    return false;
+                }
+                match pr.get("range") {
+                    None => true,
+                    Some(range) => {
+                        range.get("startColumnIndex").is_none()
+                            && range.get("endColumnIndex").is_none()
+                            && range.get("startRowIndex").is_none()
+                            && range.get("endRowIndex").is_none()
+                    }
+                }
+            })
+        })
+}
+
+pub fn format_catalog_many(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleCatalogBatchResult> {
+    format_catalog_many_with_base(
+        session_id,
+        sheet_ids,
+        recent,
+        auth,
+        registry,
+        SHEETS_API_BASE,
+        DEFAULT_RETRY_DELAYS_MS,
+        Duration::from_millis(400),
+        Duration::from_millis(800),
+    )
+}
+
+fn fetch_catalog_sheet_map(
+    session: &GoogleSession,
+    token: &str,
+    email: &str,
+    sheets_api_base: &str,
+    retry_delays_ms: &[u64],
+) -> Res<HashMap<String, CatalogSheetInfo>> {
+    let meta_fields = encode_uri_component(
+        "sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)),merges,protectedRanges)",
+    );
+    let meta_url = format!(
+        "{sheets_api_base}/{}?includeGridData=false&fields={meta_fields}",
+        session.spreadsheet_id
+    );
+    let meta_data = api_get_with_delays(&meta_url, token, email, retry_delays_ms)?;
+
+    let mut trackers: HashMap<i64, SheetTracker> = HashMap::new();
+    let mut sheet_by_id: HashMap<String, CatalogSheetInfo> = HashMap::new();
+    if let Some(arr) = meta_data.get("sheets").and_then(Value::as_array) {
+        for item in arr {
+            let Some(props) = item.get("properties") else { continue };
+            let sheet_type = props
+                .get("sheetType")
+                .and_then(Value::as_str)
+                .unwrap_or("GRID");
+            if sheet_type != "GRID" {
+                continue;
+            }
+            let gid = props.get("sheetId").and_then(Value::as_i64).unwrap_or(0);
+            let name = props
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Sheet")
+                .to_string();
+            let hidden = props.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            let grid = props.get("gridProperties");
+            let row_count = grid
+                .and_then(|g| g.get("rowCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1000)
+                .max(1) as u32;
+            let col_count = grid
+                .and_then(|g| g.get("columnCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(26)
+                .max(1) as u32;
+            trackers.insert(
+                gid,
+                SheetTracker {
+                    title: name.clone(),
+                    row_count,
+                    col_count,
+                },
+            );
+            if hidden {
+                continue;
+            }
+            let mut merges = Vec::new();
+            if let Some(merge_arr) = item.get("merges").and_then(Value::as_array) {
+                for m in merge_arr {
+                    let sr = m.get("startRowIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let er = m.get("endRowIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let sc = m.get("startColumnIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let ec = m.get("endColumnIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    if er > sr && ec > sc && er <= 100_000 && ec <= 512 {
+                        merges.push(GoogleMergeRange {
+                            r1: sr + 1,
+                            c1: sc + 1,
+                            r2: er,
+                            c2: ec,
+                        });
+                    }
+                }
+            }
+            let id = format!("gid:{gid}");
+            sheet_by_id.insert(
+                id.clone(),
+                CatalogSheetInfo {
+                    id,
+                    gid,
+                    name,
+                    row_count,
+                    col_count,
+                    merges,
+                    protected: sheet_has_whole_protection(item),
+                },
+            );
+        }
+    }
+
+    if let Ok(mut guard) = session.sheets.lock() {
+        *guard = trackers;
+    }
+
+    Ok(sheet_by_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_catalog_many_with_base(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+    retry_delays_ms: &[u64],
+    read_pause: Duration,
+    write_pause: Duration,
+) -> Res<GoogleCatalogBatchResult> {
+    let session = {
+        let guard = registry
+            .0
+            .lock()
+            .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or("Phiên Google Sheets đã đóng. Hãy mở lại bảng tính.")?
+    };
+
+    if sheet_ids.is_empty() {
+        return Ok(GoogleCatalogBatchResult {
+            formatted_count: 0,
+            formatted_sheets: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let sheet_by_id =
+        fetch_catalog_sheet_map(&session, &token, &email, sheets_api_base, retry_delays_ms)?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<&CatalogSheetInfo> = Vec::new();
+    for raw_id in sheet_ids {
+        if !seen.insert(raw_id.clone()) {
+            continue;
+        }
+        let Some(info) = sheet_by_id.get(&raw_id) else { continue };
+        if info.protected {
+            warnings.push(format!("{}: đang được bảo vệ, bỏ qua.", info.name));
+            continue;
+        }
+        if info.col_count < 7 || info.row_count < 4 {
+            warnings.push(format!(
+                "{}: cần ít nhất 7 cột và 4 hàng, bỏ qua.",
+                info.name
+            ));
+            continue;
+        }
+        candidates.push(info);
+    }
+
+    const READ_BATCH_SIZE: usize = 25;
+    let mut ready: Vec<(&CatalogSheetInfo, u32)> = Vec::new();
+    let read_chunks: Vec<&[&CatalogSheetInfo]> = candidates.chunks(READ_BATCH_SIZE).collect();
+    for (chunk_idx, chunk) in read_chunks.iter().enumerate() {
+        if chunk_idx > 0 && !read_pause.is_zero() {
+            std::thread::sleep(read_pause);
+        }
+        let mut ranges_query = String::new();
+        for info in *chunk {
+            let a1 = format!("{}!A1:G", quote_a1_sheet(&info.name));
+            ranges_query.push_str("&ranges=");
+            ranges_query.push_str(&encode_uri_component(&a1));
+        }
+        let read_url = format!(
+            "{sheets_api_base}/{}/values:batchGet?majorDimension=ROWS&valueRenderOption=FORMULA{ranges_query}",
+            session.spreadsheet_id
+        );
+        let resp = api_get_with_delays(&read_url, &token, &email, retry_delays_ms)?;
+        let value_ranges = resp
+            .get("valueRanges")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        for (idx, info) in chunk.iter().enumerate() {
+            let mut last_row: u32 = 4;
+            if let Some(rows) = value_ranges
+                .get(idx)
+                .and_then(|vr| vr.get("values"))
+                .and_then(Value::as_array)
+            {
+                for (r_idx, row_val) in rows.iter().enumerate() {
+                    let row_num = (r_idx as u32) + 1;
+                    let populated = row_val.as_array().is_some_and(|cells| {
+                        cells.iter().take(7).any(|cell| match cell {
+                            Value::Null => false,
+                            Value::String(s) => !s.is_empty(),
+                            _ => true,
+                        })
+                    });
+                    if populated {
+                        last_row = last_row.max(row_num);
+                    }
+                }
+            }
+            if last_row > info.row_count || last_row > 7142 {
+                warnings.push(format!(
+                    "{}: vùng định dạng vượt giới hạn 50.000 ô, bỏ qua.",
+                    info.name
+                ));
+                continue;
+            }
+            if info
+                .merges
+                .iter()
+                .any(|m| m.c1 <= 7 && m.c2 > 7 && m.r1 <= last_row)
+            {
+                warnings.push(format!("{}: có vùng gộp giao cột H, bỏ qua.", info.name));
+                continue;
+            }
+            ready.push((info, last_row));
+        }
+    }
+
+    const WRITE_BATCH_SIZE: usize = 15;
+    let batch_url = format!("{sheets_api_base}/{}:batchUpdate", session.spreadsheet_id);
+    let mut formatted_sheets = Vec::with_capacity(ready.len());
+    let write_chunks: Vec<&[(&CatalogSheetInfo, u32)]> = ready.chunks(WRITE_BATCH_SIZE).collect();
+    for (chunk_idx, chunk) in write_chunks.iter().enumerate() {
+        if chunk_idx > 0 && !write_pause.is_zero() {
+            std::thread::sleep(write_pause);
+        }
+        let mut reqs = Vec::with_capacity(chunk.len() * 14);
+        for (info, last_row) in *chunk {
+            append_format_catalog_requests(&mut reqs, info.gid, *last_row);
+        }
+        api_post_with_delays(
+            &batch_url,
+            &token,
+            &email,
+            &json!({ "requests": reqs }),
+            retry_delays_ms,
+        )?;
+        for (info, last_row) in *chunk {
+            formatted_sheets.push(GoogleCatalogFormattedSheet {
+                id: info.id.clone(),
+                last_row: *last_row,
+            });
+        }
+    }
+
+    Ok(GoogleCatalogBatchResult {
+        formatted_count: formatted_sheets.len(),
+        formatted_sheets,
+        warnings,
+    })
+}
+
+fn value_trimmed_text(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64() {
+                if f.fract() == 0.0 && f.abs() < (i64::MAX as f64) {
+                    return format!("{}", f as i64);
+                }
+            }
+            n.to_string()
+        }
+        Value::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        _ => String::new(),
+    }
+}
+
+fn detect_catalog_header_row(rows: &[Value]) -> Option<usize> {
+    let head_rows = rows.len().min(20);
+    for (idx, row) in rows.iter().take(head_rows).enumerate() {
+        let Some(cells) = row.as_array() else { continue };
+        let c1 = cells
+            .first()
+            .map(value_trimmed_text)
+            .unwrap_or_default()
+            .to_lowercase();
+        let compact: String = c1.split_whitespace().collect::<Vec<_>>().join(" ");
+        if compact == "stt" || compact == "số thứ tự" {
+            return Some(idx);
+        }
+    }
+    for (idx, row) in rows.iter().take(head_rows).enumerate() {
+        let Some(cells) = row.as_array() else { continue };
+        for cell in cells.iter().skip(1).take(11) {
+            let low = value_trimmed_text(cell).to_lowercase();
+            if low.contains("ký hiệu")
+                || low.contains("trích yếu")
+                || low.contains("ngày tháng")
+                || low.contains("tờ số")
+                || low.contains("trang số")
+            {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+pub fn renumber_stt_many(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleRenumberSttResult> {
+    renumber_stt_many_with_base(
+        session_id,
+        sheet_ids,
+        recent,
+        auth,
+        registry,
+        SHEETS_API_BASE,
+        DEFAULT_RETRY_DELAYS_MS,
+        Duration::from_millis(400),
+        Duration::from_millis(600),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn renumber_stt_many_with_base(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+    retry_delays_ms: &[u64],
+    read_pause: Duration,
+    write_pause: Duration,
+) -> Res<GoogleRenumberSttResult> {
+    let session = {
+        let guard = registry
+            .0
+            .lock()
+            .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or("Phiên Google Sheets đã đóng. Hãy mở lại bảng tính.")?
+    };
+
+    if sheet_ids.is_empty() {
+        return Ok(GoogleRenumberSttResult {
+            updated_sheet_count: 0,
+            updated_cell_count: 0,
+            updated_sheets: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let sheet_by_id =
+        fetch_catalog_sheet_map(&session, &token, &email, sheets_api_base, retry_delays_ms)?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<&CatalogSheetInfo> = Vec::new();
+    for raw_id in sheet_ids {
+        if !seen.insert(raw_id.clone()) {
+            continue;
+        }
+        let Some(info) = sheet_by_id.get(&raw_id) else { continue };
+        if info.protected {
+            warnings.push(format!("{}: đang được bảo vệ, bỏ qua.", info.name));
+            continue;
+        }
+        candidates.push(info);
+    }
+
+    const READ_BATCH_SIZE: usize = 25;
+    let mut pending_requests: Vec<Value> = Vec::new();
+    let mut updated_sheets: Vec<GoogleRenumberSttSheetResult> = Vec::new();
+    let mut updated_cell_count: usize = 0;
+
+    let read_chunks: Vec<&[&CatalogSheetInfo]> = candidates.chunks(READ_BATCH_SIZE).collect();
+    for (chunk_idx, chunk) in read_chunks.iter().enumerate() {
+        if chunk_idx > 0 && !read_pause.is_zero() {
+            std::thread::sleep(read_pause);
+        }
+        let mut ranges_query = String::new();
+        for info in *chunk {
+            let a1 = format!("{}!A1:F", quote_a1_sheet(&info.name));
+            ranges_query.push_str("&ranges=");
+            ranges_query.push_str(&encode_uri_component(&a1));
+        }
+        let read_url = format!(
+            "{sheets_api_base}/{}/values:batchGet?majorDimension=ROWS&valueRenderOption=FORMULA{ranges_query}",
+            session.spreadsheet_id
+        );
+        let resp = api_get_with_delays(&read_url, &token, &email, retry_delays_ms)?;
+        let value_ranges = resp
+            .get("valueRanges")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        for (idx, info) in chunk.iter().enumerate() {
+            let Some(rows) = value_ranges
+                .get(idx)
+                .and_then(|vr| vr.get("values"))
+                .and_then(Value::as_array)
+            else {
+                warnings.push(format!("{}: sheet trống, bỏ qua.", info.name));
+                continue;
+            };
+            let Some(header_idx) = detect_catalog_header_row(rows) else {
+                warnings.push(format!("{}: không tìm thấy dòng tiêu đề STT, bỏ qua.", info.name));
+                continue;
+            };
+
+            let mut data_rows: Vec<(u32, String)> = Vec::new();
+            for (r_idx, row_val) in rows.iter().enumerate().skip(header_idx + 1) {
+                let row_num = (r_idx as u32) + 1;
+                let Some(cells) = row_val.as_array() else { continue };
+                let has_value = cells
+                    .iter()
+                    .take(6)
+                    .any(|c| !value_trimmed_text(c).is_empty());
+                if has_value {
+                    let cur_a = cells.first().map(value_trimmed_text).unwrap_or_default();
+                    data_rows.push((row_num, cur_a));
+                }
+            }
+
+            let mut sheet_changes: Vec<GoogleRenumberSttChange> = Vec::new();
+            for (seq_idx, (row_num, cur_a)) in data_rows.iter().enumerate() {
+                let covered = info.merges.iter().any(|m| {
+                    *row_num >= m.r1
+                        && *row_num <= m.r2
+                        && 1 >= m.c1
+                        && 1 <= m.c2
+                        && (*row_num != m.r1 || 1 != m.c1)
+                });
+                if covered {
+                    continue;
+                }
+                let expected = (seq_idx + 1).to_string();
+                if cur_a.starts_with('=') || cur_a != &expected {
+                    let patch = GoogleCellPatch {
+                        r: *row_num,
+                        c: 1,
+                        has_value: true,
+                        value: expected.clone(),
+                        formula: false,
+                        format: None,
+                        has_note: false,
+                        note: String::new(),
+                    };
+                    if let Some(req) = build_cell_patch_request(info.gid, &patch) {
+                        pending_requests.push(req);
+                        sheet_changes.push(GoogleRenumberSttChange {
+                            r: *row_num,
+                            c: 1,
+                            value: expected,
+                        });
+                    }
+                }
+            }
+
+            if !sheet_changes.is_empty() {
+                updated_cell_count += sheet_changes.len();
+                updated_sheets.push(GoogleRenumberSttSheetResult {
+                    id: info.id.clone(),
+                    changes: sheet_changes,
+                });
+            }
+        }
+    }
+
+    if !pending_requests.is_empty() {
+        let batch_url = format!("{sheets_api_base}/{}:batchUpdate", session.spreadsheet_id);
+        let chunks: Vec<&[Value]> = pending_requests.chunks(350).collect();
+        for (chunk_idx, chunk) in chunks.iter().enumerate() {
+            if chunk_idx > 0 && !write_pause.is_zero() {
+                std::thread::sleep(write_pause);
+            }
+            api_post_with_delays(
+                &batch_url,
+                &token,
+                &email,
+                &json!({ "requests": chunk }),
+                retry_delays_ms,
+            )?;
+        }
+    }
+
+    Ok(GoogleRenumberSttResult {
+        updated_sheet_count: updated_sheets.len(),
+        updated_cell_count,
+        updated_sheets,
+        warnings,
+    })
+}
+
 fn resolve_sheet_gid(raw_id: &str, temp_map: &HashMap<String, i64>) -> Res<i64> {
     if let Some(&mapped) = temp_map.get(raw_id) {
         return Ok(mapped);
@@ -1932,6 +2684,14 @@ pub fn save_sync_ops(
                     }
                 }));
             }
+            GoogleSyncOp::FormatCatalog { sheet_id, last_row } => {
+                let gid = resolve_sheet_gid(&sheet_id, &temp_gids)?;
+                let tracker = trackers.get(&gid).ok_or("Không tìm thấy trang tính để định dạng.")?;
+                if last_row < 4 || last_row > tracker.row_count || last_row > 7142 || tracker.col_count < 7 {
+                    return Err("Phạm vi định dạng mục lục không hợp lệ.".into());
+                }
+                append_format_catalog_requests(&mut pending_requests, gid, last_row);
+            }
             GoogleSyncOp::UpdateCells { sheet_id, cells } => {
                 let gid = resolve_sheet_gid(&sheet_id, &temp_gids)?;
                 let max_r = cells.iter().map(|c| c.r).max().unwrap_or(1);
@@ -2104,7 +2864,10 @@ pub fn push_sheets_to_google(
     let mut pushed_tabs = Vec::with_capacity(sheets.len());
     let mut first_gid: Option<i64> = None;
 
-    for s in sheets {
+    for (tab_idx, s) in sheets.into_iter().enumerate() {
+        if tab_idx > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
         let tab_name = s.name.trim().to_string();
         let max_r = s.max_row.clamp(1, 100_000);
         let max_c = s.max_col.clamp(1, 512);
@@ -2672,6 +3435,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retains_google_borders_on_empty_cells_and_ignores_empty_borders() {
+        let cell = parse_cell_from_google(&json!({"effectiveFormat":{"borders":{"top":{"style":"SOLID","color":{"red":0,"green":0,"blue":0}}}}})).unwrap();
+        assert_eq!(cell.style.borders.as_ref().unwrap()["top"]["style"], "SOLID");
+        assert!(parse_cell_from_google(&json!({"effectiveFormat":{"borders":{"top":{"style":"NONE"}}}})).is_none());
+    }
+
+    #[test]
     fn parses_standard_and_user_scoped_google_sheets_urls_with_gid() {
         let (id, gid) = parse_spreadsheet_input(
             "https://docs.google.com/spreadsheets/d/1TestSpreadsheetIdExample_0123456789abcdef/edit?gid=1089409712#gid=1089409712",
@@ -2877,6 +3647,7 @@ mod tests {
                     })
                 } else {
                     assert!(target.contains("includeGridData=true"));
+                    assert!(target.contains("borders"));
                     assert_eq!(auth_header.as_deref(), Some("Bearer mock-access-token"));
                     json!({
                         "properties": {
@@ -3090,5 +3861,420 @@ mod tests {
         assert_eq!(sh, "1-1");
         assert_eq!(addr_s, "D5");
         assert_eq!(body, "Cần kiểm tra lại ngày ký");
+    }
+
+    #[test]
+    fn format_catalog_many_batches_reads_writes_and_retries_429() {
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        let mut rng = rsa::rand_core::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 1024).expect("generate test RSA key");
+        let pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("encode PKCS8 PEM")
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock HTTP");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let reqs_srv = Arc::clone(&requests);
+        let batch_get_attempts = Arc::new(AtomicUsize::new(0));
+        let batch_get_attempts_srv = Arc::clone(&batch_get_attempts);
+        let batch_update_attempts = Arc::new(AtomicUsize::new(0));
+        let batch_update_attempts_srv = Arc::clone(&batch_update_attempts);
+        let batch_update_payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let payloads_srv = Arc::clone(&batch_update_payloads);
+        let expected_aud = format!("http://{addr}/oauth2/token");
+        let expected_aud_srv = expected_aud.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut sock) = stream else { break };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0].to_string();
+                let target = parts[1].to_string();
+                let mut content_len: usize = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, val)) = trimmed.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                reqs_srv.lock().unwrap().push((method.clone(), target.clone()));
+
+                let (status_line, json_body) = if target == "/oauth2/token" {
+                    let body_str = String::from_utf8_lossy(&body);
+                    let assertion = body_str
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("assertion="))
+                        .map(decode_uri_component)
+                        .expect("OAuth request missing assertion JWT");
+                    let segs: Vec<&str> = assertion.split('.').collect();
+                    let claims: Value = serde_json::from_slice(
+                        &URL_SAFE_NO_PAD.decode(segs[1]).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(claims["aud"], expected_aud_srv);
+                    (
+                        "200 OK",
+                        json!({ "access_token": "mock-tok", "expires_in": 3600, "token_type": "Bearer" }),
+                    )
+                } else if target.contains("includeGridData=false") {
+                    (
+                        "200 OK",
+                        json!({
+                            "spreadsheetId": "1BatchTestSheetId_01234567",
+                            "properties": { "title": "Catalog Batch" },
+                            "sheets": [
+                                {
+                                    "properties": { "sheetId": 11, "title": "1-1", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 10 } },
+                                    "merges": [{ "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 7 }]
+                                },
+                                {
+                                    "properties": { "sheetId": 12, "title": "1-2", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 10 } }
+                                },
+                                {
+                                    "properties": { "sheetId": 13, "title": "1-3", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 10 } },
+                                    "protectedRanges": [{ "range": { "sheetId": 13 } }]
+                                },
+                                {
+                                    "properties": { "sheetId": 14, "title": "1-4", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 10 } },
+                                    "merges": [{ "startRowIndex": 4, "endRowIndex": 5, "startColumnIndex": 6, "endColumnIndex": 8 }]
+                                }
+                            ]
+                        }),
+                    )
+                } else if target.contains("/values:batchGet") {
+                    let hit = batch_get_attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    if hit == 0 {
+                        (
+                            "429 Too Many Requests",
+                            json!({ "error": { "code": 429, "message": "Quota exceeded for quota group ReadGroup" } }),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            json!({
+                                "valueRanges": [
+                                    { "range": "'1-1'!A1:G", "values": [["MUC LUC"], [], [], ["STT"], ["1", "0001"], ["2", "0002"]] },
+                                    { "range": "'1-2'!A1:G", "values": [["MUC LUC"], [], [], ["STT"], ["1", "0003"]] },
+                                    { "range": "'1-4'!A1:G", "values": [["MUC LUC"], [], [], ["STT"], ["1", "0004"]] }
+                                ]
+                            }),
+                        )
+                    }
+                } else if target.contains(":batchUpdate") {
+                    let hit = batch_update_attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    if hit == 0 {
+                        (
+                            "429 Too Many Requests",
+                            json!({ "error": { "code": 429, "message": "Quota exceeded for quota group WriteGroup" } }),
+                        )
+                    } else {
+                        let parsed: Value = serde_json::from_slice(&body).unwrap();
+                        payloads_srv.lock().unwrap().push(parsed);
+                        ("200 OK", json!({ "spreadsheetId": "1BatchTestSheetId_01234567", "replies": [] }))
+                    }
+                } else {
+                    ("404 Not Found", json!({ "error": { "code": 404, "message": "Unexpected path" } }))
+                };
+
+                let body_bytes = serde_json::to_vec(&json_body).unwrap();
+                let resp_head = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = sock.write_all(resp_head.as_bytes());
+                let _ = sock.write_all(&body_bytes);
+                let _ = sock.flush();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let sa_path = dir.path().join("service-account.json");
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "type": "service_account",
+                "project_id": "test-project",
+                "client_email": "test-bot@example.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": expected_aud,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = RecentStore::new(dir.path().join("recent.json"));
+        let auth = GoogleAuthState::default();
+        let reg = GoogleRegistry::default();
+        set_service_account_file(&sa_path, &store, &auth).unwrap();
+
+        let api_base = format!("http://{addr}/v4/spreadsheets");
+        let wb = open_spreadsheet_with_base(
+            "1BatchTestSheetId_01234567",
+            None,
+            false,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+        )
+        .unwrap();
+
+        let res = format_catalog_many_with_base(
+            &wb.session_id,
+            vec![
+                "gid:11".into(),
+                "gid:12".into(),
+                "gid:13".into(),
+                "gid:14".into(),
+            ],
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+            &[10, 10],
+            Duration::from_millis(0),
+            Duration::from_millis(0),
+        )
+        .expect("batched catalog format should succeed after 429 retry");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+
+        assert_eq!(res.formatted_count, 2);
+        assert_eq!(res.formatted_sheets.len(), 2);
+        assert_eq!(res.formatted_sheets[0].id, "gid:11");
+        assert_eq!(res.formatted_sheets[0].last_row, 6);
+        assert_eq!(res.formatted_sheets[1].id, "gid:12");
+        assert_eq!(res.formatted_sheets[1].last_row, 5);
+        assert_eq!(res.warnings.len(), 2);
+        assert!(res.warnings[0].contains("bảo vệ"));
+        assert!(res.warnings[1].contains("cột H"));
+        assert_eq!(batch_get_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(batch_update_attempts.load(Ordering::SeqCst), 2);
+
+        let payloads = batch_update_payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 1);
+        let reqs = payloads[0]["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 26, "2 tabs x 13 format requests in a single batchUpdate");
+    }
+
+    #[test]
+    fn renumber_stt_many_batches_reads_writes_and_skips_protected() {
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let mut rng = rsa::rand_core::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 1024).expect("generate test RSA key");
+        let pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("encode PKCS8 PEM")
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock HTTP");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let batch_update_payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let payloads_srv = Arc::clone(&batch_update_payloads);
+        let expected_aud = format!("http://{addr}/oauth2/token");
+        let expected_aud_srv = expected_aud.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut sock) = stream else { break };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let target = parts[1].to_string();
+                let mut content_len: usize = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, val)) = trimmed.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let json_body = if target == "/oauth2/token" {
+                    let body_str = String::from_utf8_lossy(&body);
+                    let assertion = body_str
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("assertion="))
+                        .map(decode_uri_component)
+                        .expect("OAuth request missing assertion JWT");
+                    let segs: Vec<&str> = assertion.split('.').collect();
+                    let claims: Value = serde_json::from_slice(
+                        &URL_SAFE_NO_PAD.decode(segs[1]).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(claims["aud"], expected_aud_srv);
+                    json!({ "access_token": "mock-tok", "expires_in": 3600, "token_type": "Bearer" })
+                } else if target.contains("includeGridData=false") {
+                    json!({
+                        "spreadsheetId": "1SttBatchTestId_01234567",
+                        "properties": { "title": "STT Batch" },
+                        "sheets": [
+                            { "properties": { "sheetId": 21, "title": "39A-144_1", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 8 } } },
+                            { "properties": { "sheetId": 22, "title": "39A-144_2", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 8 } }, "protectedRanges": [{ "range": { "sheetId": 22 } }] }
+                        ]
+                    })
+                } else if target.contains("/values:batchGet") {
+                    json!({
+                        "valueRanges": [
+                            {
+                                "range": "'39A-144_1'!A1:F",
+                                "values": [
+                                    ["MỤC LỤC"],
+                                    ["Số hồ sơ: 39A-144_1"],
+                                    ["Năm: 2017"],
+                                    ["STT", "Số, ký hiệu"],
+                                    ["1", "01/QĐ"],
+                                    ["", "02/QĐ"],
+                                    ["5", "03/QĐ"]
+                                ]
+                            }
+                        ]
+                    })
+                } else {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    payloads_srv.lock().unwrap().push(parsed);
+                    json!({ "spreadsheetId": "1SttBatchTestId_01234567", "replies": [] })
+                };
+
+                let body_bytes = serde_json::to_vec(&json_body).unwrap();
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = sock.write_all(resp_head.as_bytes());
+                let _ = sock.write_all(&body_bytes);
+                let _ = sock.flush();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let sa_path = dir.path().join("service-account.json");
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "type": "service_account",
+                "project_id": "test-project",
+                "client_email": "test-bot@example.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": expected_aud,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = RecentStore::new(dir.path().join("recent.json"));
+        let auth = GoogleAuthState::default();
+        let reg = GoogleRegistry::default();
+        set_service_account_file(&sa_path, &store, &auth).unwrap();
+
+        let api_base = format!("http://{addr}/v4/spreadsheets");
+        let wb = open_spreadsheet_with_base(
+            "1SttBatchTestId_01234567",
+            None,
+            false,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+        )
+        .unwrap();
+
+        let res = renumber_stt_many_with_base(
+            &wb.session_id,
+            vec!["gid:21".into(), "gid:22".into()],
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+            &[10],
+            Duration::from_millis(0),
+            Duration::from_millis(0),
+        )
+        .expect("renumber_stt_many_with_base should succeed");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+
+        assert_eq!(res.updated_sheet_count, 1);
+        assert_eq!(res.updated_cell_count, 2);
+        assert_eq!(res.updated_sheets[0].changes[0].r, 6);
+        assert_eq!(res.updated_sheets[0].changes[0].value, "2");
+        assert_eq!(res.updated_sheets[0].changes[1].r, 7);
+        assert_eq!(res.updated_sheets[0].changes[1].value, "3");
+        assert_eq!(res.warnings.len(), 1);
+        assert!(res.warnings[0].contains("bảo vệ"));
+
+        let payloads = batch_update_payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 1);
+        let reqs = payloads[0]["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 2);
     }
 }

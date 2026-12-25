@@ -61,6 +61,8 @@ export class LocalWorkbookProvider {
   rows(id, options) { return this.client.rows(id, options); }
   cols(id, options) { return this.client.cols(id, options); }
   merge(id, range, mode = 'merge') { return this.client.merge(id, range, mode); }
+  formatCatalog(id, rows) { return this.client.formatCatalog(id, rows); }
+  formatCatalogMany(items) { return this.client.formatCatalogMany(items); }
   layout(id, options) { return this.client.layout(id, options); }
   sheetAction(id, action, value) { return this.client.sheetAction(id, action, value); }
   listComments() { return this.client.listComments(); }

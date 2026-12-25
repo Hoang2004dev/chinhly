@@ -5,6 +5,8 @@ import {
   AUDIT_RED,
   auditCatalogSheet,
   buildAuditHighlightChanges,
+  buildSttRenumberChanges,
+  clearSttErrorsFromAuditResult,
   isSkippedCatalogSheet,
   normalizeCatalogCode,
   parseCatalogReference,
@@ -327,4 +329,34 @@ test('column H audit flags missing cell when D has Kèm theo, trailing comma, an
   assert.equal(resH.issues[1].category, 'Định dạng hồ sơ kèm theo');
   assert.equal(resH.issues[2].address, 'H4');
   assert.equal(resH.issues[2].category, 'Định dạng hồ sơ kèm theo');
+});
+
+test('buildSttRenumberChanges produces minimal sequential 1..N patches and clearSttErrorsFromAuditResult cleans Lỗi STT', () => {
+  const sh = makeSheet('39A-144_1', [
+    ['MỤC LỤC VĂN BẢN, TÀI LIỆU'],
+    ['Số hồ sơ: 39A-144_1'],
+    ['Năm: 2017'],
+    ['STT', 'Số, ký hiệu văn bản', 'Ngày tháng', 'Trích yếu', 'Tác giả', 'Tờ số'],
+    ['1', '01/QĐ', '01/01/2017', 'Quyết định A', 'UBND', '1'],
+    ['', '02/QĐ', '02/01/2017', 'Quyết định B', 'UBND', '2'],
+    ['4', '03/QĐ', '03/01/2017', 'Quyết định C', 'UBND', '3'],
+    ['', '', '', '', '', '']
+  ]);
+
+  const changes = buildSttRenumberChanges(sh);
+  assert.deepEqual(changes, [
+    { r: 6, c: 1, value: '2' },
+    { r: 7, c: 1, value: '3' }
+  ]);
+
+  // Applying changes clears all STT errors from auditCatalogSheet
+  const before = auditCatalogSheet(sh, null);
+  assert.ok(before.issues.some((i) => i.category === 'Lỗi STT'));
+  const cleared = clearSttErrorsFromAuditResult(before);
+  assert.equal(cleared.issues.some((i) => i.category === 'Lỗi STT'), false);
+  for (const ch of changes) {
+    sh.cells[addr(ch.r, ch.c)] = { text: ch.value, raw: ch.value };
+  }
+  const after = auditCatalogSheet(sh, null);
+  assert.equal(after.issues.some((i) => i.category === 'Lỗi STT'), false);
 });

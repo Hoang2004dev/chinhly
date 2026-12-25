@@ -2,11 +2,34 @@ import {clone,kids,local,one,parseXml,relFile,remove,resolvePart,text,xmlBytes} 
 
 const sheetToken=/"(?:[^"]|"")*"|'((?:[^']|'')+)'!|(?<![#\p{L}\p{M}\p{N}_.])(\[[^\]]*\])?([\p{L}\p{M}\p{N}_.\\]+)!/gu;
 const equal=(a,b)=>a.toLowerCase()===b.toLowerCase();
+const threeDimensional=/(?:'[^']*:[^']*'|[\p{L}\p{N}_.'\\]+\s*:\s*[\p{L}\p{N}_.'\\]+)!/u;
+
+function has3dReference(value){
+  return threeDimensional.test(String(value||'').replace(/"(?:[^"]|"")*"/g,'""'));
+}
+
+/** Reordering sheets changes the meaning of 3-D formulas, even if their text stays unchanged. */
+export async function assertSafeSheetSort(model){
+  const check=value=>{if(has3dReference(value))throw Error('Workbook có tham chiếu 3 chiều giữa các sheet. Hãy sắp xếp trong Excel sau khi kiểm tra công thức.');};
+  const visit=node=>{
+    if(!node||typeof node!=='object')return;
+    if(['f','formula','formula1','formula2','definedName'].includes(local(node)))check(text(node));
+    if(local(node)==='hyperlink'&&node.attrs.location)check(node.attrs.location);
+    for(const child of node.children||[])visit(child);
+  };
+  const wb=model.rowBookXml?parseXml(model.rowBookXml):await model.xml(model.bookPath);
+  visit(wb.root);
+  for(const sheet of model.sheets){
+    const doc=sheet.rowXml?parseXml(sheet.rowXml):await model.xml(sheet.source);
+    visit(doc.root);
+    for(const patch of sheet.edits.values())if(patch.value?.formula)check(patch.value.value);
+  }
+}
 
 function replaceName(value,oldName,newName){
   if(!value.includes('!'))return value;
   const plain=value.replace(/"(?:[^"]|"")*"/g,'""');
-  if(/(?:'[^']*:[^']*'|[\p{L}\p{N}_.'\\]+\s*:\s*[\p{L}\p{N}_.'\\]+)!/u.test(plain))
+  if(threeDimensional.test(plain))
     throw Error('Tham chiếu ba chiều giữa các sheet cần cập nhật trong Excel.');
   return value.replace(sheetToken,(token,quoted,external,unquoted)=>{
     const name=quoted?.replaceAll("''","'")??unquoted;

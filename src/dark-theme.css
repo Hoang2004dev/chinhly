@@ -32,6 +32,19 @@
   background: #2f3f54;
 }
 
+/* Color palettes must show their actual colors rather than a generic button fill. */
+:root[data-theme="dark"] body .color-menu button.swatch,
+:root[data-theme="dark"] body .color-menu button.swatch:hover:enabled,
+:root[data-theme="dark"] body .color-menu button.swatch:active:enabled {
+  background: var(--swatch);
+  border-color: #a4b3c2;
+}
+:root[data-theme="dark"] body .palette button,
+:root[data-theme="dark"] body .palette button:hover:enabled {
+  background: var(--swatch);
+  border-color: #a4b3c2;
+}
+
 :root[data-theme="dark"] body button.primary,
 :root[data-theme="dark"] body .find-actions .find-primary {
   background: #2563eb;
@@ -87,6 +100,7 @@
 
 /* Menus, Popovers, Context Menus & Dialogs */
 :root[data-theme="dark"] body .menulist,
+:root[data-theme="dark"] body .catalog-menu,
 :root[data-theme="dark"] body dialog,
 :root[data-theme="dark"] body .overlay-settings,
 :root[data-theme="dark"] body .excel-tab-menu,
@@ -127,6 +141,7 @@
 
 :root[data-theme="dark"] body .row-menu button,
 :root[data-theme="dark"] body .menu-items > button,
+:root[data-theme="dark"] body .catalog-menu button,
 :root[data-theme="dark"] body .excel-tab-menu button,
 :root[data-theme="dark"] body .pdf-tab-menu button,
 :root[data-theme="dark"] body .wrap-menu button,
@@ -138,6 +153,7 @@
 
 :root[data-theme="dark"] body .row-menu button:hover:not(:disabled),
 :root[data-theme="dark"] body .menu-items > button:hover:not(:disabled),
+:root[data-theme="dark"] body .catalog-menu button:hover:not(:disabled),
 :root[data-theme="dark"] body .excel-tab-menu button:hover,
 :root[data-theme="dark"] body .pdf-tab-menu button:hover,
 :root[data-theme="dark"] body .wrap-menu button:hover,
@@ -155,6 +171,21 @@
   background: #1b3a5c;
   color: #93c5fd;
   font-weight: 600;
+}
+
+:root[data-theme="dark"] body .col-picker-wrap .col-trigger b,
+:root[data-theme="dark"] body .col-menu .col-clear {
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] body .pdf-pane .col-menu label.col-check {
+  background: #202b39;
+  border-color: #3b4b5e;
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] body .pdf-pane .col-menu label.col-check.active {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
 }
 
 :root[data-theme="dark"] body .row-menu-head,
@@ -184,6 +215,17 @@
 :root[data-theme="dark"] body .gsheets-btn {
   color: #6ee7b7;
   border-color: #2b5b49;
+}
+
+:root[data-theme="dark"] body .global .open.gsheets-push-btn {
+  background: #172b3d;
+  border-color: #2e5375;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .global .open.gsheets-push-btn:hover:not(:disabled) {
+  background: #1f3a52;
+  border-color: #467eb0;
 }
 
 :root[data-theme="dark"] body .gsheets-active {
@@ -237,6 +279,14 @@
   color: #7dd3fc;
 }
 
+:root[data-theme="dark"] body .tab-item.current {
+  background: #1b324d;
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .tab-item:not(.current):hover {
+  background: #232e3d;
+}
+
 :root[data-theme="dark"] body .pdf-pane .bar-group {
   background: #1b232e;
   border-color: #2d3b4d;
@@ -265,7 +315,7 @@
 
 /* Keep spreadsheet paper & PDF scan pages crisp and legible */
 :root[data-theme="dark"] body .excel-pane .space {
-  background: #edf1f5;
+  background: #fff;
   color: #1e293b;
 }
 
@@ -284,7 +334,6 @@
 }
 
 :root[data-theme="dark"] body .pdf-pane .paper {
-  filter: brightness(0.93) contrast(1.03);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
 }
 
@@ -307,6 +356,17 @@
   background: #153b2b;
   border-color: #2e7d5b;
   color: #86efac;
+}
+
+:root[data-theme="dark"] body .live-pill.live-busy {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .live-pill.live-err {
+  background: #451a1d;
+  border-color: #a44949;
+  color: #fecaca;
 }
 
 :root[data-theme="dark"] body .sync-btn.sync-on,
@@ -392,6 +452,18 @@
   border-bottom-color: #3b82f6;
 }
 
+/* The light outline keeps even a black tab color visible against dark chrome. */
+:root[data-theme="dark"] body .tab-item .tab-color-marker {
+  display: inline-block;
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  border: 1px solid #d2dbe5;
+  border-radius: 3px;
+  background: var(--tab-color);
+}
+
 :root[data-theme="dark"] body .excel-tab.mark-done,
 :root[data-theme="dark"] body .pdf-tab.mark-done {
   background: #143627;
@@ -418,6 +490,11 @@
   background: #172b4d;
   color: #93c5fd;
   border-bottom-color: #3b82f6;
+}
+
+:root[data-theme="dark"] body .excel-tab[class*="mark-"] .tab-mark,
+:root[data-theme="dark"] body .pdf-tab[class*="mark-"] .tab-mark {
+  color: inherit !important;
 }
 
 /* Finder Modals, Google Sheets Dialog, Cell Annotations, Excel Dialogs */
@@ -531,4 +608,314 @@
 
 :root[data-theme="dark"] body .inline-editor .error {
   color: #fca5a5;
+}
+
+/* Shared selected, alert and secondary text states. */
+:root[data-theme="dark"] body .formatbar button.pressed,
+:root[data-theme="dark"] body .daily-report-dialog .chip-btn.active,
+:root[data-theme="dark"] body .daily-report-dialog .filter-pills button.active,
+:root[data-theme="dark"] body .daily-report-dialog .export-tabs button.active,
+:root[data-theme="dark"] body .gsheets-dialog .chip.selected {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .note-preview-head,
+:root[data-theme="dark"] body .note-preview-body,
+:root[data-theme="dark"] body .gsheets-dialog .field-label,
+:root[data-theme="dark"] body .gsheets-dialog .scope-group legend,
+:root[data-theme="dark"] body .gsheets-dialog .recent-title,
+:root[data-theme="dark"] body .gsheets-dialog .sub-field label,
+:root[data-theme="dark"] body .daily-report-dialog .vb-edit,
+:root[data-theme="dark"] body .daily-report-dialog .dr-empty,
+:root[data-theme="dark"] body .position-presets small,
+:root[data-theme="dark"] body .comment-card .reply-action {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .warn-text,
+:root[data-theme="dark"] body .position-presets .error,
+:root[data-theme="dark"] body .daily-report-dialog .ghost-danger,
+:root[data-theme="dark"] body .comment-card .link-btn.danger {
+  color: #fca5a5 !important;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .alert-err {
+  background: #451a1d;
+  border-color: #9f3434;
+  color: #fecaca;
+}
+:root[data-theme="dark"] body .gsheets-dialog .alert-ok,
+:root[data-theme="dark"] body .gsheets-dialog .push-done {
+  background: #153b2b;
+  border-color: #2e7d5b;
+  color: #bbf7d0;
+}
+:root[data-theme="dark"] body .gsheets-dialog .source-note,
+:root[data-theme="dark"] body .comment-card .composer {
+  background: #1a2736;
+  border-color: #3b4b5e;
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .comment-card .composer-target,
+:root[data-theme="dark"] body .comment-card .resolved-toggle,
+:root[data-theme="dark"] body .comment-card .hint,
+:root[data-theme="dark"] body .daily-report-dialog .only-issues,
+:root[data-theme="dark"] body .daily-report-dialog .copy-hint {
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] body .comment-card .err,
+:root[data-theme="dark"] body .note-card .err {
+  background: #451a1d;
+  border-color: #9f3434;
+  color: #fecaca;
+}
+:root[data-theme="dark"] body .comment-card .resolved-badge {
+  background: #153b2b;
+  color: #bbf7d0;
+}
+:root[data-theme="dark"] body .daily-report-dialog .cat-badge,
+:root[data-theme="dark"] body .daily-report-dialog .btn-rasoat {
+  background: #153b2b;
+  border-color: #2e7d5b;
+  color: #bbf7d0;
+}
+:root[data-theme="dark"] body .daily-report-dialog .cat-badge.is-day,
+:root[data-theme="dark"] body .daily-report-dialog .btn-day {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .daily-report-dialog .note-toggle.active {
+  background: #513a14;
+  border-color: #b9822e;
+  color: #fde68a;
+}
+:root[data-theme="dark"] body .position-presets .notice {
+  color: #86efac;
+}
+:root[data-theme="dark"] body .find-dialog .find-options,
+:root[data-theme="dark"] body .find-dialog .find-status {
+  background: #202b39;
+  border-color: #3b4b5e;
+  color: #cbd5e1;
+}
+:root[data-theme="dark"] body .find-dialog .find-field {
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .row-error,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-error,
+:root[data-theme="dark"] body .pdf-pin-dialog .danger-link,
+:root[data-theme="dark"] body .pdf-pin-dialog .pin-item-actions button.del {
+  color: #fca5a5;
+}
+
+/* Catalog review: retain clear distinctions between warnings and errors. */
+:root[data-theme="dark"] body .audit-dialog .audit-head,
+:root[data-theme="dark"] body .audit-dialog .audit-config,
+:root[data-theme="dark"] body .audit-dialog .audit-footer {
+  background: #161d26;
+  border-color: #324256;
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] body .audit-dialog .audit-head h3,
+:root[data-theme="dark"] body .audit-dialog .kpi-val,
+:root[data-theme="dark"] body .audit-dialog .empty-state strong,
+:root[data-theme="dark"] body .audit-dialog .sheet-title,
+:root[data-theme="dark"] body .audit-dialog .issue-msg,
+:root[data-theme="dark"] body .audit-dialog .chk {
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] body .audit-dialog .audit-sub,
+:root[data-theme="dark"] body .audit-dialog .scope-sub,
+:root[data-theme="dark"] body .audit-dialog .range-arrow,
+:root[data-theme="dark"] body .audit-dialog .range-picker label,
+:root[data-theme="dark"] body .audit-dialog .col-label,
+:root[data-theme="dark"] body .audit-dialog .kpi-label,
+:root[data-theme="dark"] body .audit-dialog .empty-state,
+:root[data-theme="dark"] body .audit-dialog .caret,
+:root[data-theme="dark"] body .audit-dialog .issue-cat,
+:root[data-theme="dark"] body .audit-dialog .issue-sample {
+  color: #aabbd0;
+}
+:root[data-theme="dark"] body .audit-dialog .scope-segmented,
+:root[data-theme="dark"] body .audit-dialog .range-picker,
+:root[data-theme="dark"] body .audit-dialog .kpi-card,
+:root[data-theme="dark"] body .audit-dialog .sheet-card,
+:root[data-theme="dark"] body .audit-dialog .sheet-card-head,
+:root[data-theme="dark"] body .audit-dialog .issue-item-wrap,
+:root[data-theme="dark"] body .audit-dialog .issue-item-wrap.ignored {
+  background: #202b39;
+  border-color: #3b4b5e;
+  color: #e2e8f0;
+}
+:root[data-theme="dark"] body .audit-dialog .scope-segmented button.active,
+:root[data-theme="dark"] body .audit-dialog .column-picker button.active,
+:root[data-theme="dark"] body .audit-dialog .audit-filters button.active {
+  background: #1b3a5c;
+  border-color: #5799df;
+  color: #e0efff;
+}
+:root[data-theme="dark"] body .audit-dialog .sheet-card-head:hover,
+:root[data-theme="dark"] body .audit-dialog .issue-row:hover:not(:disabled) {
+  background: #29394b;
+}
+:root[data-theme="dark"] body .audit-dialog .kpi-card.kpi-err,
+:root[data-theme="dark"] body .audit-dialog .kpi-card.kpi-crit,
+:root[data-theme="dark"] body .audit-dialog .issue-item-wrap.sev-critical,
+:root[data-theme="dark"] body .audit-dialog .audit-error,
+:root[data-theme="dark"] body .audit-dialog .confirm-banner {
+  background: #451a1d;
+  border-color: #a44949;
+  color: #fecaca;
+}
+:root[data-theme="dark"] body .audit-dialog .kpi-card.kpi-err .kpi-val,
+:root[data-theme="dark"] body .audit-dialog .kpi-card.kpi-crit .kpi-val,
+:root[data-theme="dark"] body .audit-dialog .range-err {
+  color: #fca5a5;
+}
+:root[data-theme="dark"] body .audit-dialog .audit-success,
+:root[data-theme="dark"] body .audit-dialog .empty-state.ok,
+:root[data-theme="dark"] body .audit-dialog .empty-state.ok strong {
+  background: #153b2b;
+  color: #bbf7d0;
+  border-color: #2e7d5b;
+}
+:root[data-theme="dark"] body .audit-dialog .env-badge,
+:root[data-theme="dark"] body .audit-dialog .saved-ignore-badge,
+:root[data-theme="dark"] body .audit-dialog .chip,
+:root[data-theme="dark"] body .audit-dialog .range-count,
+:root[data-theme="dark"] body .audit-dialog .kpi-scope-chip {
+  background: #26374b;
+  border-color: #49627c;
+  color: #dbeafe;
+}
+:root[data-theme="dark"] body .audit-dialog .addr-pill,
+:root[data-theme="dark"] body .audit-dialog .multi-year-chip,
+:root[data-theme="dark"] body .audit-dialog .count-chip {
+  background: #513026;
+  color: #fed7aa;
+}
+:root[data-theme="dark"] body .audit-dialog .addr-pill.crit-pill,
+:root[data-theme="dark"] body .audit-dialog .resubmit-chip {
+  background: #8d2429;
+  color: #fff;
+}
+
+:root[data-theme="dark"] body .audit-dialog .confirm-banner.confirm-info {
+  background: #162b44;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+
+/* Google Sheets Push Enhancements & Dialog Footers */
+:root[data-theme="dark"] body .gsheets-dialog .scope-group,
+:root[data-theme="dark"] body .gsheets-dialog .dlg-foot,
+:root[data-theme="dark"] body .sort-dialog .dlg-foot {
+  border-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .pin-link-bar,
+:root[data-theme="dark"] body .gsheets-dialog .picker-box {
+  background: #121820;
+  border-color: #2c3a4c;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .chips-label,
+:root[data-theme="dark"] body .gsheets-dialog .progress-text {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .picker-item span,
+:root[data-theme="dark"] body .gsheets-dialog .radio-row span,
+:root[data-theme="dark"] body .gsheets-dialog .check-row span {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .chip-del {
+  background: #202b39;
+  border-color: #324256;
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .gsheets-dialog .chip-del:hover:enabled {
+  background: #451a1d;
+  border-color: #9f3434;
+  color: #fecaca;
+}
+
+/* Advanced Sheet Sort Dialog */
+:root[data-theme="dark"] body .sort-dialog .sub-info,
+:root[data-theme="dark"] body .sort-dialog .diff-summary,
+:root[data-theme="dark"] body .sort-dialog .pos-num,
+:root[data-theme="dark"] body .sort-dialog .drag-grip,
+:root[data-theme="dark"] body .sort-dialog .foot-hint,
+:root[data-theme="dark"] body .sort-dialog .empty-note {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .sort-dialog .ctrl-box {
+  border-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .sort-dialog .ctrl-box legend,
+:root[data-theme="dark"] body .sort-dialog .text-sort-opt,
+:root[data-theme="dark"] body .sort-dialog .tab-title {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .sort-dialog .btn-group button.selected {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .sort-dialog .manual-badge {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] body .sort-dialog .diff-summary.has-changes {
+  color: #6ee7b7;
+}
+
+:root[data-theme="dark"] body .sort-dialog .preview-list {
+  background: #121820;
+  border-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .sort-dialog .preview-row {
+  border-bottom-color: #222e3d;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .sort-dialog .preview-row.moved {
+  background: #142a22;
+}
+
+:root[data-theme="dark"] body .sort-dialog .preview-row.drag-over {
+  background: #173b2d;
+  border-top-color: #34d399;
+}
+
+:root[data-theme="dark"] body .sort-dialog .kind-pill {
+  background: #1b3a5c;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .sort-dialog .kind-pill.is-text {
+  background: #3c2b10;
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] body .sort-dialog .move-delta {
+  background: #153b2b;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] body .sort-dialog .err-box {
+  background: #451a1d;
+  border-color: #9f3434;
+  color: #fecaca;
 }

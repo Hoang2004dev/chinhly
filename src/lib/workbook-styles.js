@@ -7,7 +7,9 @@ function validateFormat(f) {
   for (const [k,v] of Object.entries(f)) {
     let valid;
     if (['bold','italic','underline','wrap'].includes(k)) valid=typeof v==='boolean';
-    else if (['color','fill'].includes(k)) valid=/^#[\da-f]{6}$/i.test(v);
+    else if (k==='color') valid=/^#[\da-f]{6}$/i.test(v);
+    else if (k==='fill') valid=v===''||/^#[\da-f]{6}$/i.test(v);
+    else if (k==='border') valid=['thin','none'].includes(v);
     else if (k==='size') valid=Number.isFinite(v) && v>=1 && v<=409;
     else if (k==='font') valid=typeof v==='string' && v.trim().length>0 && v.length<=100 && !/[\x00-\x1f]/.test(v);
     else if (k==='align') valid=['left','center','right','general','justify'].includes(v);
@@ -21,6 +23,7 @@ export class Styles {
     this.root=root;
     this.fonts=kids(one(root,'fonts'),'font');
     this.fills=kids(one(root,'fills'),'fill');
+    this.borders=kids(one(root,'borders'),'border');
     this.xfs=kids(one(root,'cellXfs'),'xf');
     this.nums=new Map(kids(one(root,'numFmts'),'numFmt').map(n=>[+n.attrs.numFmtId,n.attrs.formatCode]));
     this.cache=new Map(); this.views=new Map();
@@ -58,9 +61,32 @@ export class Styles {
       xf.attrs.fontId=String(this.add('fonts',f,this.fonts)); xf.attrs.applyFont='1';
     }
     if ('fill' in format) {
-      const f=element(this.root,'fill'), p=element(f,'patternFill',{patternType:'solid'});
-      p.children.push(element(p,'fgColor',{rgb:'FF'+format.fill.slice(1)}),element(p,'bgColor',{indexed:'64'})); f.children.push(p);
-      xf.attrs.fillId=String(this.add('fills',f,this.fills));xf.attrs.applyFill='1';
+      if (format.fill) {
+        const f=element(this.root,'fill'), p=element(f,'patternFill',{patternType:'solid'});
+        p.children.push(element(p,'fgColor',{rgb:'FF'+format.fill.slice(1)}),element(p,'bgColor',{indexed:'64'})); f.children.push(p);
+        xf.attrs.fillId=String(this.add('fills',f,this.fills));xf.attrs.applyFill='1';
+      } else {
+        const noneIdx=this.fills.findIndex(n=>{const p=one(n,'patternFill');return p&&val(p,'patternType')==='none'&&!p.children.length;});
+        if (noneIdx>=0) xf.attrs.fillId=String(noneIdx);
+        else {
+          const f=element(this.root,'fill');
+          f.children.push(element(f,'patternFill',{patternType:'none'}));
+          xf.attrs.fillId=String(this.add('fills',f,this.fills));
+        }
+        xf.attrs.applyFill='1';
+      }
+    }
+    if ('border' in format) {
+      const original=this.borders[+val(xf,'borderId',0)];
+      if(!original)throw Error('Workbook thiếu bảng đường viền chuẩn.');
+      const border=clone(original);
+      for(const side of ['left','right','top','bottom']) {
+        const old=one(border,side);if(old)remove(border,old);
+        const node=element(border,side,format.border==='thin'?{style:'thin'}:{});
+        if(format.border==='thin')node.children.push(element(node,'color',{rgb:'FF000000'}));
+        insert(border,node,['diagonal','vertical','horizontal','extLst']);
+      }
+      xf.attrs.borderId=String(this.add('borders',border,this.borders));xf.attrs.applyBorder='1';
     }
     if (['align','valign','wrap'].some(k=>k in format)) {
       const a=ensure(xf,'alignment',['protection','extLst']);

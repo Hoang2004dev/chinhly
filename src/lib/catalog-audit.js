@@ -683,17 +683,7 @@ export function auditCatalogSheet(sheetModel, catalogRefMap = null, options = {}
   }
 
   // 3. Collect actual data rows (non-empty in A..F)
-  const dataRows = [];
-  for (let r = headerRow + 1; r <= maxRow; r++) {
-    let hasValue = false;
-    for (let c = 1; c <= 6; c++) {
-      if (cellDisplay(sheetModel, r, c).trim() !== '') {
-        hasValue = true;
-        break;
-      }
-    }
-    if (hasValue) dataRows.push(r);
-  }
+  const dataRows = collectCatalogDataRows(sheetModel, headerRow);
 
   const rowDisplay = (r, c) => cellDisplay(sheetModel, r, c).trim();
 
@@ -1121,10 +1111,39 @@ export function auditCatalogSheet(sheetModel, catalogRefMap = null, options = {}
     }
   }
 
-  // Sort issues by row then column
-  issues.sort((a, b) => a.r - b.r || a.c - b.c);
+  return buildAuditSummaryFields({
+    sheetId,
+    sheetName,
+    skipped: false,
+    skipReason: '',
+    headerRow,
+    totalDataRows: dataRows.length,
+    dataRows,
+    expectedYear,
+    foundYears,
+    selectedColumns,
+    issues
+  });
+}
 
-  // Deduplicate red cells (exclude warnings from default redCells)
+function collectCatalogDataRows(sheetModel, headerRow) {
+  const maxRow = sheetModel?.maxRow || 0;
+  const dataRows = [];
+  for (let r = headerRow + 1; r <= maxRow; r++) {
+    let hasValue = false;
+    for (let c = 1; c <= 6; c++) {
+      if (cellDisplay(sheetModel, r, c).trim() !== '') {
+        hasValue = true;
+        break;
+      }
+    }
+    if (hasValue) dataRows.push(r);
+  }
+  return dataRows;
+}
+
+function buildAuditSummaryFields(base) {
+  const issues = [...(base.issues || [])].sort((a, b) => a.r - b.r || a.c - b.c);
   const redCellMap = new Map();
   const errorRowSet = new Set();
   for (const it of issues) {
@@ -1133,10 +1152,8 @@ export function auditCatalogSheet(sheetModel, catalogRefMap = null, options = {}
       redCellMap.set(it.address, { r: it.r, c: it.c, address: it.address });
     }
   }
-
   const errorRows = [...errorRowSet].sort((a, b) => a - b);
-  const needsResubmit = computeResubmitFlag(dataRows, errorRowSet);
-
+  const needsResubmit = computeResubmitFlag(base.dataRows || [], errorRowSet);
   const summaryMap = new Map();
   for (const it of issues) {
     if (!summaryMap.has(it.category)) {
@@ -1147,24 +1164,50 @@ export function auditCatalogSheet(sheetModel, catalogRefMap = null, options = {}
     if (it.severity === 'critical') entry.severity = 'critical';
     else if (it.severity === 'error' && entry.severity === 'warning') entry.severity = 'error';
   }
-
   return {
-    sheetId,
-    sheetName,
-    skipped: false,
-    skipReason: '',
-    headerRow,
-    totalDataRows: dataRows.length,
-    dataRows,
+    ...base,
     errorRows,
     needsResubmit,
-    expectedYear,
-    foundYears,
-    selectedColumns,
     issues,
     redCells: [...redCellMap.values()],
     summaryByCategory: [...summaryMap.values()]
   };
+}
+
+/**
+ * Computes minimal sequential STT (column A: 1, 2, 3...) edits for a catalog sheet.
+ * Preserves existing formatting and skips non-anchor covered merge cells.
+ */
+export function buildSttRenumberChanges(sheetModel) {
+  if (!sheetModel || isSkippedCatalogSheet(sheetModel.name)) return [];
+  const headerRow = detectHeaderRow(sheetModel);
+  if (headerRow < 0) return [];
+  const dataRows = collectCatalogDataRows(sheetModel, headerRow);
+  if (!dataRows.length) return [];
+
+  const merges = Array.isArray(sheetModel.merges) ? sheetModel.merges : [];
+  const isCoveredNonAnchorColA = (r) =>
+    merges.some((m) => r >= m.r1 && r <= m.r2 && 1 >= m.c1 && 1 <= m.c2 && (r !== m.r1 || 1 !== m.c1));
+
+  const changes = [];
+  for (let idx = 0; idx < dataRows.length; idx++) {
+    const r = dataRows[idx];
+    if (isCoveredNonAnchorColA(r)) continue;
+    const expected = String(idx + 1);
+    const cell = sheetModel.cells?.[addr(r, 1)];
+    const curRaw = String(cell?.raw ?? cell?.text ?? '').trim();
+    if (cell?.formula || curRaw !== expected) {
+      changes.push({ r, c: 1, value: expected });
+    }
+  }
+  return changes;
+}
+
+/** Returns a cloned audit result with `Lỗi STT` issues removed and summary fields recalculated. */
+export function clearSttErrorsFromAuditResult(auditResult) {
+  if (!auditResult || auditResult.skipped) return auditResult;
+  const remaining = (auditResult.issues || []).filter((it) => it.category !== 'Lỗi STT');
+  return buildAuditSummaryFields({ ...auditResult, issues: remaining });
 }
 
 /**

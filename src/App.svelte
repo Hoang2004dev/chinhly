@@ -11,6 +11,8 @@
   import {choose,readExcel,saveExcel,saveExcelForce,closeFile,reopen,rememberDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfParentFolder,openPdfEntry,selectExcelFolder,refreshExcelFolder,openExcelParentFolder,openExcelEntry,readDailyReportLog,writeDailyReportLog,selectDailyReportLog,importDailyReportLog,gsheetOpen,gsheetReopen,gsheetClose,gsheetRememberTab,gsheetReadSheet,gsheetSave,gsheetPushSheets,gsheetSaveCopy} from './lib/files.js';
   import {findMatchingPdfEntry,stepPdfEntry} from './lib/pdf/pdf-folder.js';
   import {createGoogleSheetProvider} from './lib/services/google-sheet-provider.js';
+  import {WorkbookClient} from './lib/workbook-client.js';
+  import {suggestPushTabName} from './lib/sheet-push.js';
   import {loadRememberedDocuments} from './lib/restore-files.js';
   import {defaultOverlay,normalizeOverlay,overlayTarget,overlayRowTarget,assertOverlayEdit} from './lib/text-overlay.js';
   import PdfPinDialog from './lib/pdf/PdfPinDialog.svelte';
@@ -25,7 +27,7 @@
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', syncPdfWithSheet=false, pdfSwitchSerial=0, lastSyncedSheet='', excelFolder=null, activeExcelEntryId='', loadingExcelEntryId='', excelSwitchSerial=0, state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, gridNav={...defaultGridNav}, gsheetRealtime=true, editTools=true;
   let overlayOn=false, overlaySettings={...defaultOverlay}, overlaySnapshot=null, pageInfo={page:0,total:0}, lastFollowKey='', lastPinJumpSig='';
-  let pdfPinsMap={}, pdfPinDialog;
+  let pdfPinsMap={}, pdfPinDialog, pdfPinsEnabled=true;
   let overlayEditTarget=null, overlayDraft='', overlayError='', overlaySaving=false;
   let paneMode='both', excelSlot, pdfSlot;
   let restoreNotice='';
@@ -56,7 +58,8 @@
     }
   }
   function revealPane(kind){setPaneMode(showPaneMode(paneMode,kind));}
-  $: activePdfPins=(pdfPinsMap,pdfFile,getPdfPins(pdfPinsMap,pdfFile));
+  $: savedPdfPins=(pdfPinsMap,pdfFile,getPdfPins(pdfPinsMap,pdfFile));
+  $: activePdfPins=pdfPinsEnabled?savedPdfPins:[];
   $: currentPinSegment=activePdfPins.length&&pageInfo.page>0
     ?resolvePinSegment(activePdfPins,pageInfo.page,overlaySettings.firstRow)
     :null;
@@ -518,9 +521,68 @@
     if(old&&old.id!==meta.sessionId)await closeFile(old).catch(()=>{});
     if(focusExcel){await tick();excel.focusGrid();}
   }
-  async function pushToGoogleFromDialog({targetUrlOrId,scope,tabName,overwrite,catalogFormat}){
-    const sheets=await excel.exportSheetsForPush(scope,tabName);
-    const res=await gsheetPushSheets(targetUrlOrId,sheets,overwrite,catalogFormat);
+  async function pushChunkedToGoogle(targetUrlOrId,sheets,overwrite,catalogFormat,onProgress,totalLabelCount=sheets.length,pushedSoFar=0){
+    const CHUNK_SIZE=15;
+    let firstRes=null;
+    const allTabs=[];
+    for(let i=0;i<sheets.length;i+=CHUNK_SIZE){
+      const chunk=sheets.slice(i,i+CHUNK_SIZE);
+      onProgress?.({phase:'push',current:Math.min(pushedSoFar+i+chunk.length,totalLabelCount),total:totalLabelCount,name:chunk.map(s=>s.name).join(', ')});
+      const res=await gsheetPushSheets(targetUrlOrId,chunk,overwrite,catalogFormat);
+      if(!firstRes)firstRes=res;
+      allTabs.push(...(res?.pushedTabs||[]));
+    }
+    return firstRes?{...firstRes,pushedTabs:allTabs}:null;
+  }
+  async function pushToGoogleFromDialog({targetUrlOrId,scope,tabName,selectedIds=[],folderEntryIds=[],overwrite,catalogFormat,onProgress}){
+    if(scope==='folder'){
+      const pickedIds=new Set(folderEntryIds||[]);
+      const entries=(excelFolder?.entries||[]).filter(e=>pickedIds.has(e.id));
+      if(!entries.length)throw Error('Hãy chọn ít nhất 1 file Excel trong thư mục để đẩy.');
+      let firstRes=null;
+      const allTabs=[];
+      for(let i=0;i<entries.length;i++){
+        const entry=entries[i];
+        onProgress?.({phase:'read',current:i+1,total:entries.length,name:entry.name});
+        let doc=null;
+        const client=new WorkbookClient();
+        try{
+          doc=await openExcelEntry(entry.id);
+          const bytes=await readExcel(doc.id);
+          const wbInfo=await client.open(bytes);
+          const visibleSheets=(wbInfo?.sheets||[]).filter(s=>s.visible!==false);
+          const payloads=[];
+          for(const s of visibleSheets){
+            const sh=await client.sheet(s.id);
+            payloads.push({
+              name:suggestPushTabName(entry.name,sh.name,visibleSheets.length),
+              color:sh.color||s.color||'',
+              maxRow:Math.max(1,sh.maxRow||1),
+              maxCol:Math.max(1,sh.maxCol||1),
+              cells:sh.cells||{},
+              widths:sh.widths||{},
+              heights:sh.heights||{},
+              merges:sh.merges||[]
+            });
+          }
+          if(!payloads.length)continue;
+          const res=await pushChunkedToGoogle(targetUrlOrId,payloads,overwrite,catalogFormat,(p)=>{
+            onProgress?.({phase:'push',current:i+1,total:entries.length,name:`${entry.name} (${p.name})`});
+          },entries.length,i);
+          if(!firstRes)firstRes=res;
+          allTabs.push(...(res?.pushedTabs||[]));
+        }finally{
+          client.close();
+          if(doc)await closeFile(doc).catch(()=>{});
+        }
+      }
+      if(!firstRes)throw Error('Không đọc được sheet nào từ các file đã chọn.');
+      const finalRes={...firstRes,pushedTabs:allTabs};
+      tell('Đã đẩy '+finalRes.pushedTabs.length+' tab từ '+entries.length+' file Excel lên Google Sheets “'+finalRes.spreadsheetTitle+'”.');
+      return finalRes;
+    }
+    const sheets=await excel.exportSheetsForPush(scope,tabName,selectedIds);
+    const res=await pushChunkedToGoogle(targetUrlOrId,sheets,overwrite,catalogFormat,onProgress);
     tell('Đã đẩy '+res.pushedTabs.length+' tab lên Google Sheets “'+res.spreadsheetTitle+'”.');
     return res;
   }
@@ -1029,8 +1091,11 @@
       {@const file=kind==='excel'?(excelFile?.kind==='google'?null:excelFile):pdfFile}
       <button class="open" on:click={()=>open(kind)} disabled={busy} title={kind==='excel'?mod+'+O':mod+'+Shift+O'}>{file?'Đổi':'Mở'} {name}</button>
       {#if kind==='excel'}
-        <button class="open gsheets-btn" class:gsheets-active={excelFile?.kind==='google'} on:click={()=>showGoogleSheets('open')} disabled={busy} title={'Mở hoặc đẩy Google Sheets ('+mod+'+Alt+O)'}>
+        <button class="open gsheets-btn" class:gsheets-active={excelFile?.kind==='google'} on:click={()=>showGoogleSheets('open')} disabled={busy} title={'Mở hoặc quản lý Google Sheets ('+mod+'+Alt+O)'}>
           {excelFile?.kind==='google'?'Sheets: Đổi':'Google Sheets'}
+        </button>
+        <button class="open gsheets-push-btn" on:click={()=>showGoogleSheets('push')} disabled={busy||(!excelFile&&!excelFolder?.entries?.length)} title="Đẩy 1 hoặc nhiều sheet / file Excel lên link Google Sheets đích">
+          Đẩy link Sheet
         </button>
       {/if}
     {/each}
@@ -1073,7 +1138,7 @@
     <div class="options"><button aria-haspopup="menu" aria-expanded={menu} on:click={()=>{menu=!menu;viewMenu=false;settingsMenu=false;}}>Tùy chọn ▾</button>
       {#if menu}<div class="menulist" role="group" aria-label="Tùy chọn">
         <button disabled={busy} on:click={()=>showGoogleSheets('open')}>Mở Google Sheets… <kbd>{mod}+Alt+O</kbd></button>
-        <button disabled={!excelFile||busy} on:click={()=>showGoogleSheets('push')}>Đẩy bảng hiện tại lên Google Sheets…</button>
+        <button disabled={busy||(!excelFile&&!excelFolder?.entries?.length)} on:click={()=>showGoogleSheets('push')}>Đẩy lên link Google Sheets…</button>
         <hr/>
         <button disabled={busy} on:click={()=>menuAction(openDailyReport)}>Báo cáo đã check theo ngày… <kbd>{readable(keymap.dailyReportOpen)}</kbd></button>
         <button disabled={busy||(!excelFile&&!pdfFile)} on:click={()=>menuAction(()=>checkCurrentFile('ra_soat'))}>Check Rà soát file đang xem <kbd>{readable(keymap.dailyCheckRaSoat)}</kbd></button>
@@ -1166,7 +1231,7 @@
   </div>{/if}
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
-      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} focused={paneMode==='excel'} {quickTabColor} onfocuspane={()=>focusPane('excel')} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList} onmarkchange={info=>handleTabMarkChange('ra_soat',info)} onsheetmark={handleSheetTabMark}/></div>
+      style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} scrollStep={steps.excel} navKeys={gridNav} realtimeSync={gsheetRealtime} overlayEditing={!!overlayEditTarget} focused={paneMode==='excel'} {quickTabColor} onfocuspane={()=>focusPane('excel')} onrealtimetoggle={toggleGsheetRealtime} {enterDown} onstate={v=>{state=v;if(v.status)tell(v.status)}} onoverlay={v=>overlaySnapshot=v} folderName={excelFolder?.name||''} folderEntries={excelFolder?.entries||[]} activeFolderEntryId={activeExcelEntryId} loadingEntryId={loadingExcelEntryId} excelFileKeys={keymap} onopenfolder={openExcelFolder} onselectentry={selectExcelFolderEntry} onrefreshfolder={refreshExcelFolderList} onmarkchange={info=>handleTabMarkChange('ra_soat',info)} onsheetmark={handleSheetTabMark} onpushsheets={()=>showGoogleSheets('push')}/></div>
     {#if paneMode==='both'}<div class="splitter" inert={!!overlayEditTarget} role="separator" aria-label="Độ rộng hai khung" aria-orientation="vertical" aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(split)} tabindex="0"
       on:pointerdown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragging=true}}
       on:pointermove={moveSplitter} on:pointerup={endSplit} on:lostpointercapture={endSplit}
@@ -1288,7 +1353,9 @@
   currentPage={pageInfo.page||1}
   totalPages={pageInfo.total||0}
   currentFirstRow={effectiveOverlaySettings.firstRow}
-  pins={activePdfPins}
+  pins={savedPdfPins}
+  enabled={pdfPinsEnabled}
+  ontoggleenabled={value=>{pdfPinsEnabled=value;}}
   onsavepin={handleSavePdfPin}
   ondeletepin={handleDeletePdfPin}
   onclearpins={handleClearPdfPins}
@@ -1327,7 +1394,11 @@
   {currentGoogleUrl}
   currentGoogleTitle={excelFile?.kind==='google'?excelFile.name:''}
   activeSheetName={state.sheet||''}
+  activeSheetId={state.sheetId||''}
   sheetCount={state.sheetCount||0}
+  sheets={state.sheets||[]}
+  folderEntries={excelFolder?.entries||[]}
+  activeFolderEntryId={activeExcelEntryId}
   workbookName={excelFile?.name||''}
   onopen={openGoogleFromDialog}
   onpush={pushToGoogleFromDialog}
@@ -1352,6 +1423,8 @@
   .setting-row input{width:76px;height:26px;text-align:right}
   .view-active{color:#235d49;background:#e8f1ed;border-color:#adc8bb;font-weight:650}
   .gsheets-btn{color:#1f5c46;border-color:#acc8ba}
+  .gsheets-push-btn{color:#174f78;border-color:#adc5da;background:#f3f8fc}
+  .gsheets-push-btn:hover:not(:disabled){background:#e5f0f9;border-color:#84b0d4}
   .gsheets-active{background:#dff0e6;border-color:#7fb098;color:#184f3b;font-weight:650}
   .report-btn{height:27px;padding:0 9px;font-size:12px;color:#1f4f73;border-color:#b8cbda}
   .report-btn.has-items{background:#e2effa;border-color:#84b4d8;color:#165685;font-weight:650}

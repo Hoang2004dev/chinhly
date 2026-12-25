@@ -27,6 +27,8 @@ export class WorkbookClient {
   rows(id,options){return this.call('rows',id,options);}
   cols(id,options){return this.call('cols',id,options);}
   merge(id,range,mode='merge'){return this.call('merge',id,range,mode);}
+  formatCatalog(id,rows){return this.call('formatCatalog',id,rows);}
+  formatCatalogMany(items){return this.call('formatCatalogMany',items);}
   layout(id,options){return this.call('layout',id,options);}
   sheetAction(id,action,value){return this.call('sheetAction',id,action,value);}
   listComments(){return this.call('listComments');}

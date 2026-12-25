@@ -1,6 +1,7 @@
 use crate::google_sheets::{
-    self, GoogleAuthState, GooglePushResult, GoogleRegistry, GoogleSaveResult, GoogleSheetGrid,
-    GoogleSheetMeta, GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
+    self, GoogleAuthState, GoogleCatalogBatchResult, GooglePushResult, GoogleRegistry,
+    GoogleRenumberSttResult, GoogleSaveResult, GoogleSheetGrid, GoogleSheetMeta, GoogleSyncOp,
+    GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
 };
 use crate::pdf_folder::{scan_excel_folder, scan_pdf_folder};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
@@ -819,6 +820,40 @@ async fn gsheet_save(
 }
 
 #[tauri::command]
+async fn gsheet_format_catalog_many(
+    session_id: String,
+    sheet_ids: Vec<String>,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleCatalogBatchResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || {
+        google_sheets::format_catalog_many(&session_id, sheet_ids, &store, &auth_state, &reg)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_renumber_stt_many(
+    session_id: String,
+    sheet_ids: Vec<String>,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleRenumberSttResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || {
+        google_sheets::renumber_stt_many(&session_id, sheet_ids, &store, &auth_state, &reg)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn gsheet_push_sheets(
     target_url_or_id: String,
     sheets: Vec<PushSheetPayload>,
@@ -1172,6 +1207,8 @@ pub fn run() {
             gsheet_read_sheet,
             gsheet_refresh_meta,
             gsheet_save,
+            gsheet_format_catalog_many,
+            gsheet_renumber_stt_many,
             gsheet_push_sheets,
             gsheet_save_copy,
             gsheet_list_comments,

@@ -7,6 +7,8 @@
   export let totalPages = 0;
   export let currentFirstRow = 5;
   export let pins = [];
+  export let enabled = true;
+  export let ontoggleenabled = () => {};
   export let onsavepin = () => {};
   export let ondeletepin = () => {};
   export let onclearpins = () => {};
@@ -122,6 +124,7 @@
   <p class="pin-help">
     Khi scan hoặc đẩy trùng tờ, ghim trang mốc để ứng dụng tự nhảy <strong>Từ hàng</strong> khi xem trước hoặc từ/sau trang đó (và giữ nguyên cho file PDF này khi mở lại).
   </p>
+  <label class="pin-help"><input type="checkbox" checked={enabled} on:change={e=>ontoggleenabled(e.currentTarget.checked)} /> Bật áp dụng các trang đã ghim</label>
 
   <form class="pin-form" on:submit|preventDefault={submit}>
     <div class="pin-grid">

@@ -96,6 +96,48 @@ function createMockGoogleApi() {
   };
 }
 
+test('refresh ignores changes in native map key order when sheet contents are unchanged', async () => {
+  const api=createMockGoogleApi(), read=api.readSheet.bind(api);let reverse=false;
+  api.readSheet=async (...args)=>{
+    const grid=await read(...args);
+    if(reverse)for(const key of ['cells','widths','heights'])grid[key]=Object.fromEntries(Object.entries(grid[key]).reverse());
+    reverse=true;return grid;
+  };
+  const provider=new GoogleSheetProvider(api);await provider.open('test');await provider.sheet('gid:101');
+  const result=await provider.refreshSheetFromRemote('gid:101');
+  assert.equal(result.changed,false);
+});
+
+test('catalog formatting preserves Google values and queues a single format-only operation', async () => {
+  const api = createMockGoogleApi(), provider = new GoogleSheetProvider(api);
+  await provider.open('test');
+  const id = 'gid:101', before = await provider.sheet(id);
+  const result = await provider.formatCatalog(id, { 5: 80 });
+  const changed = await provider.sheet(id);
+  assert.equal(changed.cells.B5.raw, '0007');
+  assert.equal(changed.cells.F5.raw, '1-2');
+  assert.equal(changed.cells.D5.style.font, 'Times New Roman');
+  assert.deepEqual(changed.merges, before.merges);
+  assert.equal(changed.widths[3], 100);
+  assert.ok(result.warnings.length);
+  provider.undo();
+  assert.deepEqual(await provider.sheet(id), before);
+  provider.redo();
+  await provider.flushRemote();
+  assert.deepEqual(api.calls.save[0][1], [{ op: 'formatCatalog', sheetId: id, lastRow: 6 }]);
+  assert.equal(provider.status().canUndo, false);
+});
+
+test('catalog formatting refuses unsynced Google changes before checking the remote sheet', async () => {
+  const api = createMockGoogleApi(), provider = new GoogleSheetProvider(api);
+  await provider.open('test');
+  await provider.edit('gid:101', [{ r: 5, c: 2, value: '008' }]);
+  const reads = api.calls.readSheet.length;
+  await assert.rejects(provider.formatCatalog('gid:101'), /đồng bộ/);
+  assert.equal(api.calls.readSheet.length, reads);
+  assert.equal((await provider.sheet('gid:101')).cells.B5.raw, '008');
+});
+
 test('GoogleSheetProvider satisfies SheetProvider contract and lazy-loads tabs by gid', async () => {
   const api = createMockGoogleApi();
   const provider = assertSheetProvider(new GoogleSheetProvider(api));
@@ -248,4 +290,287 @@ test('refreshSheetFromRemote syncs tab colors across all sheets even when active
     res.info.sheets.map(s => [s.id, s.color]),
     [['gid:0', '#000000'], ['gid:2', '#FF0000']]
   );
+});
+
+test('formatCatalogMany formats all target Google tabs in batches and preserves existing data', async () => {
+  const savedOps = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [
+        { id: 'gid:0', gid: 0, name: 'DANH MỤC', visible: true },
+        { id: 'gid:1', gid: 1, name: '11', visible: true },
+        { id: 'gid:2', gid: 2, name: '12 (Hà)', visible: true }
+      ]
+    }),
+    readSheet: async (_sid, gid) => ({
+      gid,
+      name: gid === 1 ? '11' : '12 (Hà)',
+      maxRow: 6,
+      maxCol: 7,
+      cells: {
+        A1: { text: 'MỤC LỤC', raw: 'MỤC LỤC' },
+        A4: { text: 'STT', raw: 'STT' },
+        F6: { text: '1-2', raw: '1-2' }
+      },
+      widths: {},
+      heights: {},
+      merges: [],
+      protected: false
+    }),
+    refreshMeta: async () => null,
+    save: async (_sid, ops) => {
+      savedOps.push(ops);
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  const res = await provider.formatCatalogMany(['gid:1', 'gid:2']);
+  assert.equal(res.formattedCount, 2);
+  assert.equal(res.dirty, false);
+  assert.deepEqual(savedOps, [[
+    { op: 'formatCatalog', sheetId: 'gid:1', lastRow: 6 },
+    { op: 'formatCatalog', sheetId: 'gid:2', lastRow: 6 }
+  ]]);
+  const s1 = await provider.sheet('gid:1');
+  assert.equal(s1.cells.F6.raw, '1-2');
+  assert.equal(s1.cells.F6.style.font, 'Times New Roman');
+  assert.equal(s1.widths[4], 310);
+});
+
+test('GoogleSheetProvider allows clearing cell fill with empty string and queues clear patch', async () => {
+  const savedOps = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [{ id: 'gid:0', gid: 0, name: '1-1', visible: true }]
+    }),
+    readSheet: async () => ({
+      gid: 0,
+      name: '1-1',
+      maxRow: 5,
+      maxCol: 4,
+      cells: { B5: { text: '1', raw: '1', style: { fill: '#FFFF00' } } },
+      widths: {},
+      heights: {},
+      merges: [],
+      protected: false
+    }),
+    refreshMeta: async () => [],
+    save: async (_sid, ops) => {
+      savedOps.push(ops);
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  await provider.sheet('gid:0');
+  await provider.edit('gid:0', [{ r: 5, c: 2, format: { fill: '' } }]);
+  const sh = await provider.sheet('gid:0');
+  assert.equal(sh.cells.B5.style.fill, undefined);
+  await provider.flushRemote();
+  assert.equal(savedOps[0][0].cells[0].format.fill, '');
+});
+
+test('GoogleSheetProvider uses native batched formatCatalogMany when available and updates loaded tabs cleanly', async () => {
+  let readCalls = 0;
+  let batchCalls = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [
+        { id: 'gid:1', gid: 1, name: '11', visible: true },
+        { id: 'gid:2', gid: 2, name: '12', visible: true }
+      ]
+    }),
+    readSheet: async () => {
+      readCalls++;
+      return {
+        gid: 1,
+        name: '11',
+        maxRow: 6,
+        maxCol: 7,
+        cells: {
+          A1: { text: 'MỤC LỤC', raw: 'MỤC LỤC' },
+          F6: { text: '1-2', raw: '1-2' }
+        },
+        widths: {},
+        heights: {},
+        merges: [],
+        protected: false
+      };
+    },
+    formatCatalogMany: async (sid, ids) => {
+      batchCalls.push([sid, ids]);
+      return {
+        formattedCount: 2,
+        formattedSheets: [
+          { id: 'gid:1', lastRow: 6 },
+          { id: 'gid:2', lastRow: 5 }
+        ],
+        warnings: []
+      };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  await provider.sheet('gid:1'); // only gid:1 loaded locally; gid:2 remains unloaded
+  const res = await provider.formatCatalogMany(['gid:1', 'gid:2']);
+  assert.equal(readCalls, 1);
+  assert.deepEqual(batchCalls, [['s1', ['gid:1', 'gid:2']]]);
+  assert.equal(res.formattedCount, 2);
+  assert.equal(res.dirty, false);
+  const s1 = await provider.sheet('gid:1');
+  assert.equal(s1.cells.F6.style.font, 'Times New Roman');
+  assert.equal(s1.widths[4], 310);
+});
+
+test('GoogleSheetProvider fallback formatCatalogMany retries HTTP 429 rate-limit errors', async () => {
+  let readAttempts = 0;
+  let saveAttempts = 0;
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [{ id: 'gid:1', gid: 1, name: '11', visible: true }]
+    }),
+    readSheet: async () => {
+      readAttempts++;
+      if (readAttempts === 1) {
+        throw Error('Google Sheets vượt giới hạn tần suất gọi API (429). Hãy chờ vài giây rồi thử lại.');
+      }
+      return {
+        gid: 1,
+        name: '11',
+        maxRow: 5,
+        maxCol: 7,
+        cells: { A4: { text: 'STT', raw: 'STT' }, B5: { text: '001', raw: '001' } },
+        widths: {},
+        heights: {},
+        merges: [],
+        protected: false
+      };
+    },
+    save: async (_sid, ops) => {
+      saveAttempts++;
+      if (saveAttempts === 1) {
+        throw Error('Google Sheets vượt giới hạn tần suất gọi API (429). Hãy chờ vài giây rồi thử lại.');
+      }
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  const res = await provider.formatCatalogMany(['gid:1'], null, { retryDelays: [1, 1] });
+  assert.equal(res.formattedCount, 1);
+  assert.equal(readAttempts, 2);
+  assert.equal(saveAttempts, 2);
+});
+
+test('GoogleSheetProvider.renumberSttMany uses native batch API when present and retries 429 on fallback', async () => {
+  let readCalls = 0;
+  const nativeProvider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [
+        { id: 'gid:1', gid: 1, name: '39A-144_1', visible: true },
+        { id: 'gid:2', gid: 2, name: '39A-144_2', visible: true }
+      ]
+    }),
+    readSheet: async () => {
+      readCalls++;
+      return {
+        gid: 1,
+        name: '39A-144_1',
+        maxRow: 6,
+        maxCol: 6,
+        cells: {
+          A4: { text: 'STT', raw: 'STT' },
+          A5: { text: '1', raw: '1' },
+          B5: { text: '01/QĐ', raw: '01/QĐ' },
+          A6: { text: '9', raw: '9' },
+          B6: { text: '02/QĐ', raw: '02/QĐ' }
+        },
+        widths: {},
+        heights: {},
+        merges: [],
+        protected: false
+      };
+    },
+    renumberSttMany: async () => ({
+      updatedSheetCount: 1,
+      updatedCellCount: 1,
+      updatedSheets: [{ id: 'gid:1', changes: [{ r: 6, c: 1, value: '2' }] }],
+      warnings: []
+    }),
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await nativeProvider.open('sp1');
+  await nativeProvider.sheet('gid:1');
+  const nativeRes = await nativeProvider.renumberSttMany(['gid:1', 'gid:2']);
+  assert.equal(readCalls, 1);
+  assert.equal(nativeRes.updatedSheetCount, 1);
+  assert.equal(nativeRes.updatedCellCount, 1);
+  assert.equal((await nativeProvider.sheet('gid:1')).cells.A6.raw, '2');
+
+  let reads = 0;
+  let saves = 0;
+  const fallbackProvider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [{ id: 'gid:1', gid: 1, name: '11', visible: true }]
+    }),
+    readSheet: async () => {
+      reads++;
+      if (reads === 1) throw Error('Google Sheets vượt giới hạn tần suất gọi API (429).');
+      return {
+        gid: 1,
+        name: '11',
+        maxRow: 6,
+        maxCol: 6,
+        cells: {
+          A4: { text: 'STT', raw: 'STT' },
+          A5: { text: '1', raw: '1' },
+          B5: { text: '01/QĐ', raw: '01/QĐ' },
+          A6: { text: '4', raw: '4' },
+          B6: { text: '02/QĐ', raw: '02/QĐ' }
+        },
+        widths: {},
+        heights: {},
+        merges: [],
+        protected: false
+      };
+    },
+    save: async (_sid, ops) => {
+      saves++;
+      if (saves === 1) throw Error('Google Sheets vượt giới hạn tần suất gọi API (429).');
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await fallbackProvider.open('sp1');
+  const fbRes = await fallbackProvider.renumberSttMany(['gid:1'], null, { retryDelays: [1] });
+  assert.equal(fbRes.updatedSheetCount, 1);
+  assert.equal(fbRes.updatedCellCount, 1);
+  assert.equal(reads, 2);
+  assert.equal(saves, 2);
+  assert.equal((await fallbackProvider.sheet('gid:1')).cells.A6.raw, '2');
 });

@@ -5,10 +5,12 @@
     AUDIT_RED,
     auditCatalogSheet,
     buildAuditHighlightChanges,
+    clearSttErrorsFromAuditResult,
     isSkippedCatalogSheet,
     parseCatalogReference,
     selectCatalogSheetRange
   } from '../catalog-audit.js';
+  import { isCatalogCodeTab } from '../catalog-format-plan.js';
   import {
     applyIgnoredIssuesToResult,
     clearIgnoredAuditIssues,
@@ -28,6 +30,8 @@
   export let onreadsheet = async () => null;
   export let onjump = async () => {};
   export let onhighlight = async () => {};
+  export let oncommenterrors = async () => ({});
+  export let onrenumberstt = async () => ({ updatedSheetCount: 0, updatedCellCount: 0, processedIds: [], warnings: [] });
   export let onclose = () => {};
 
   let dialog;
@@ -39,6 +43,8 @@
   let query = '';
   let scanning = false;
   let applying = false;
+  let renumbering = false;
+  let commenting = false;
   let cancelRequested = false;
   let progressText = '';
   let scanProgress = { current: 0, total: 0, pct: 0, sheetName: '' };
@@ -47,6 +53,7 @@
   let markTabRed = false;
   let includeWarnings = false;
   let confirmMultiHighlight = false;
+  let confirmRenumberStt = false;
   let results = [];
   let hasScanned = false;
   let collapsedSheets = new Set();
@@ -156,7 +163,19 @@
 
   $: totalHighlightCells = highlightTargets.reduce((sum, t) => sum + t.changes.length, 0);
 
+  async function commentRedErrors() {
+    if(scanning || applying || renumbering || commenting || editDisabled)return;
+    commenting=true;errorText='';actionMessage='';
+    try {
+      const targets=errorSheets.map(s=>({sheetId:s.sheetId,sheetName:s.sheetName,issues:s.activeIssues.filter(i=>i.severity==='critical'||i.severity==='error')}));
+      const result=await oncommenterrors(targets, p=>{progressText=`Đang thêm nhận xét ${p.current}/${p.total}…`;});
+      actionMessage=`Đã thêm ${result.created} nhận xét; bỏ qua ${result.skipped} ô không đỏ hoặc đã có nhận xét giống nhau.`;
+    } catch(e){errorText=String(e?.message||e);}
+    finally{commenting=false;progressText='';}
+  }
+
   $: catalogSheets = (sheets || []).filter((s) => !isSkippedCatalogSheet(s.name));
+  $: codeCatalogSheets = (sheets || []).filter((s) => s && s.visible !== false && isCatalogCodeTab(s.name));
   $: if (catalogSheets.length) {
     if (!startSheetId || !catalogSheets.some((s) => s.id === startSheetId)) {
       startSheetId = catalogSheets.some((s) => s.id === activeSheetId)
@@ -335,9 +354,10 @@
   }
 
   async function applyHighlights() {
-    if (scanning || applying || editDisabled || !highlightTargets.length) return;
+    if (scanning || applying || renumbering || editDisabled || !highlightTargets.length) return;
     if (highlightTargets.length > 1 && !confirmMultiHighlight) {
       confirmMultiHighlight = true;
+      confirmRenumberStt = false;
       return;
     }
     confirmMultiHighlight = false;
@@ -345,8 +365,9 @@
     errorText = '';
     actionMessage = '';
     try {
-      await onhighlight(highlightTargets, markTabRed);
-      actionMessage = `Đã bôi đỏ ${totalHighlightCells} ô lỗi trên ${highlightTargets.length} sheet${markTabRed ? ' và đổi màu tab đỏ' : ''}.`;
+      const res = await onhighlight(highlightTargets, markTabRed);
+      const tabDone = markTabRed && res?.tabMarked !== false;
+      actionMessage = `Đã bôi đỏ ${totalHighlightCells} ô lỗi trên ${highlightTargets.length} sheet${tabDone ? ' và đổi màu tab đỏ' : ''}.`;
     } catch (err) {
       errorText = err?.message || String(err);
     } finally {
@@ -354,8 +375,42 @@
     }
   }
 
+  async function applyRenumberStt() {
+    if (scanning || applying || renumbering || editDisabled || !codeCatalogSheets.length) return;
+    if (!confirmRenumberStt) {
+      confirmRenumberStt = true;
+      confirmMultiHighlight = false;
+      return;
+    }
+    confirmRenumberStt = false;
+    renumbering = true;
+    errorText = '';
+    actionMessage = '';
+    progressText = `Đang đánh lại STT cột A cho ${codeCatalogSheets.length} tab có số…`;
+    try {
+      const targetIds = codeCatalogSheets.map((s) => s.id);
+      const res = await onrenumberstt(targetIds, (p) => {
+        if (!p) return;
+        progressText = p.phase === 'read'
+          ? `Đang đọc STT tab ${p.current}/${p.total} (${p.name})…`
+          : `Đang ghi STT ${p.current}/${p.total} tab…`;
+      });
+      const processedSet = new Set(res?.processedIds || targetIds);
+      if (results.length) {
+        results = results.map((r) => (processedSet.has(r.sheetId) ? clearSttErrorsFromAuditResult(r) : r));
+      }
+      const warnSuffix = res?.warnings?.length ? ` · Lưu ý: ${res.warnings.slice(0, 2).join(' ')}${res.warnings.length > 2 ? ` (+${res.warnings.length - 2})` : ''}` : '';
+      actionMessage = `Đã đánh lại STT (cột A: 1, 2, 3…) trên ${res?.updatedSheetCount ?? 0}/${targetIds.length} tab có số (${res?.updatedCellCount ?? 0} ô được sửa).${warnSuffix}`;
+    } catch (err) {
+      errorText = err?.message || String(err);
+    } finally {
+      progressText = '';
+      renumbering = false;
+    }
+  }
+
   function handleCancel(e) {
-    if (scanning || applying) {
+    if (scanning || applying || renumbering) {
       e.preventDefault();
       if (scanning) stopScan();
       return;
@@ -387,7 +442,6 @@
         Quét chỉ đọc theo từng sheet mục lục (tự đọc DANH MỤC làm mốc) · Quy tắc: 1 sheet = 1 năm.
       </p>
       <p class="audit-sub">Kết quả chỉ là cảnh báo để đối chiếu với hồ sơ gốc. Quy tắc một sheet một năm và các quy tắc kiểm tra có thể không phù hợp với mọi hồ sơ.</p>
-      <p class="audit-sub">Bản tích hợp này chỉ rà soát; chức năng tự tô màu chưa được bật.</p>
     </div>
     <button type="button" class="close-x" aria-label="Đóng" disabled={applying} on:click={() => (scanning ? stopScan() : onclose())}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -686,23 +740,46 @@
     </div>
   {/if}
 
+  {#if confirmRenumberStt}
+    <div class="confirm-banner confirm-info" role="alert">
+      <span>
+        Xác nhận đánh lại cột <b>A (STT: 1, 2, 3…)</b> cho hàng loạt <b>{codeCatalogSheets.length}</b> tab có số (bỏ qua tab chữ){isLiveSync ? ' — đồng bộ trực tiếp lên Google Sheet' : ''}?
+      </span>
+      <div class="confirm-btns">
+        <button type="button" on:click={() => (confirmRenumberStt = false)}>Hủy</button>
+        <button type="button" class="primary" on:click={applyRenumberStt}>Xác nhận đánh lại STT</button>
+      </div>
+    </div>
+  {/if}
+
   <footer class="audit-footer">
     <div class="foot-checks">
       <label class="chk">
-        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || editDisabled} />
+        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || renumbering || editDisabled} />
         <span>Đổi màu tab đỏ cho sheet lỗi</span>
       </label>
       <label class="chk">
-        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
+        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || renumbering || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
         <span>Gồm cả cảnh báo định dạng</span>
       </label>
     </div>
     <div class="spacer"></div>
-    <button type="button" disabled={applying} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
+    <button type="button" disabled={scanning || applying || renumbering || commenting || editDisabled || !errorSheets.length} on:click={commentRedErrors}>
+      {commenting?'Đang thêm nhận xét…':'Nhận xét hàng loạt ô đỏ'}
+    </button>
+    <button type="button" disabled={applying || renumbering} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
+    <button
+      type="button"
+      disabled={scanning || applying || renumbering || editDisabled || !codeCatalogSheets.length}
+      title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Đánh lại số thứ tự 1, 2, 3… cột A cho hàng loạt tất cả các tab có số'}
+      on:click={applyRenumberStt}
+    >
+      {renumbering ? 'Đang đánh STT…' : `Đánh lại STT (${codeCatalogSheets.length} tab)`}
+    </button>
     <button
       type="button"
       class="danger-solid"
-      disabled={scanning || applying || editDisabled || !highlightTargets.length}
+      disabled={scanning || applying || renumbering || editDisabled || !highlightTargets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Tô nền đỏ cho các ô lỗi cần xử lý'}
       on:click={applyHighlights}
     >
@@ -1412,6 +1489,12 @@
     color: #7f1d1d;
     font-size: 12px;
     flex: none;
+  }
+
+  .confirm-banner.confirm-info {
+    background: #eff6ff;
+    border-top-color: #93c5fd;
+    color: #1e3a8a;
   }
 
   .confirm-btns {

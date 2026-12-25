@@ -38,6 +38,7 @@
   let wrapMenu = false;
   let wrapMenuRight = false;
   let zoomOpen = false;
+  let formatMoreOpen = false;
   let colorWrapEl;
   let wrapPickerEl;
 
@@ -57,6 +58,7 @@
     colorMenu = '';
     wrapMenu = false;
     zoomOpen = false;
+    formatMoreOpen = false;
   }
 
   function toggleColorMenu(kind, e) {
@@ -98,11 +100,13 @@
   on:pointerdown={(e) => {
     if (colorMenu && colorWrapEl && !colorWrapEl.contains(e.target)) colorMenu = '';
     if (wrapMenu && wrapPickerEl && !wrapPickerEl.contains(e.target)) wrapMenu = false;
+    if (formatMoreOpen && !e.target.closest('.format-more')) formatMoreOpen = false;
   }}
   on:keydown={(e) => {
-    if (e.key === 'Escape' && (colorMenu || wrapMenu)) {
+    if (e.key === 'Escape' && (colorMenu || wrapMenu || formatMoreOpen)) {
       colorMenu = '';
       wrapMenu = false;
+      formatMoreOpen = false;
       e.stopPropagation();
     }
   }}
@@ -335,6 +339,9 @@
     </button>
   </div>
 
+  <div class="format-more">
+    <button type="button" class="more-trigger" aria-label="Thêm công cụ bảng tính" aria-expanded={formatMoreOpen} aria-controls="excel-more-tools" on:click={() => formatMoreOpen = !formatMoreOpen}>•••</button>
+    {#if formatMoreOpen}<div class="more-panel" id="excel-more-tools" role="group" aria-label="Thêm công cụ bảng tính">
   <div class="group icon-group">
     <button type="button" class="icon-btn" title="Chiều rộng cột" aria-label="Chiều rộng cột" on:click={() => onresizedim('cols')} {disabled}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -452,17 +459,21 @@
     onchange={onzoompercent}
     oncomplete={onfocusgrid}
   />
+    </div>{/if}
+  </div>
 </div>
 
 <style>
   .formatbar {
+    position: relative;
+    z-index: 5;
     display: flex;
     gap: 3px;
     align-items: center;
     min-width: 0;
-    padding: 4px 7px;
-    border-bottom: 1px solid #dce3ea;
-    background: #f8fafc;
+    padding: 2px 6px;
+    border-bottom: 1px solid #e0e3e6;
+    background: #f8f8f9;
     flex: none;
     flex-wrap: wrap;
   }
@@ -477,7 +488,7 @@
     border: 1px solid #cbd5de;
     border-radius: 4px;
     padding: 3px 7px;
-    height: 27px;
+    height: 25px;
   }
 
   button {
@@ -511,6 +522,11 @@
     display: flex;
     gap: 1px;
   }
+
+  .format-more { position: relative; flex: none; }
+  .more-trigger { min-width: 32px; font-weight: 700; letter-spacing: 1px; }
+  .more-panel { position: absolute; right: 0; top: calc(100% + 5px); z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; width: min(360px, 85vw); padding: 8px; background: #fff; border: 1px solid #d4d9de; border-radius: 8px; box-shadow: 0 8px 24px #1c283e26; }
+  :global(:root[data-theme="dark"]) .more-panel { background: #1e2733; border-color: #324256; }
 
   .fontname {
     width: 135px;
