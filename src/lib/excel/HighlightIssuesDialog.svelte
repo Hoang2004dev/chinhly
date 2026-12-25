@@ -1,17 +1,20 @@
 <script>
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import '../ui/tool-dialog.css';
   import SelectMenu from '../ui/SelectMenu.svelte';
   import { isCatalogTab, MAX_WRITE, tabsInRange } from '../catalog-batch.js';
+  import { QUICK_COLUMNS } from '../catalog-highlights.js';
   import { eligibleTabs, toggleTab } from '../catalog-format.js';
   import { tabColorKey, tabColorLabel } from '../tab-color-filter.js';
   import {
-    BLOCKED, KINDS, auditSignature, countSelected, fillable, filterIssues, issueText, kindCounts,
+    BLOCKED, DETAIL_HINTS, KINDS, reviewRows, auditSignature, countSelected, fillable, filterIssues, issueText, kindCounts,
     mergeSelection, problemRows, selectAll, setSelected, stepIssue
   } from '../audit-review.js';
 
+  export let quickStart = false;
   export let fileName = '';
   export let liveSync = false;
+  export let readOnly = false;
   export let activeSheetName = '';
   export let currentSheetId = '';
   export let sheets = [];
@@ -22,36 +25,49 @@
   export let onscan, onapply, onclear, onrefresh, onreport, onopenreport, onjump, onexpand, onclose;
 
   const STEPS = [['select', 'Chọn sheet'], ['review', 'Xem lỗi'], ['done', 'Kết quả']];
-  const FILTERS = [['all', 'Tất cả'], ...Object.entries(KINDS).map(([id, [name]]) => [id, name]), ['blank', 'Ô trống']];
+  const FILTERS = [['all', 'Tất cả'], ...Object.entries(KINDS).map(([id, [name]]) => [id, name]), ['blank', 'Ô trống'], ['review', 'Cần đối chiếu']];
   const PAGE = 40, STORE = 'doi-chieu.audit.v1';
   const fmt = new Intl.NumberFormat('vi-VN').format;
 
   let dialog, heading, panelList;
   let step = 'select', phase = '', stopping = false, progress = {}, message = '', error = '';
   // Bước 1
-  let scope = 'current', columns = Object.keys(KINDS), chosen = new Set(), anchor = '', query = '', color = 'all';
+  let detailed = false;
+  const scopeColumns = full => full ? Object.keys(KINDS) : [...QUICK_COLUMNS];
+  let scope = 'current', columns = scopeColumns(false), chosen = new Set(), anchor = '', query = '', color = 'all';
   let fromId, toId, selectedColors = null;
   let confirmClear = false;
   // Bước 2–3. mode: 'check' tìm lỗi · 'clear' tìm ô đang nền đỏ
   let mode = 'check', report = null, selection = new Map(), kind = 'all', find = '';
   let opened = new Set(), limits = {}, created = null, copied = false;
   // Bảng sửa lỗi
-  let followed = null, jumping = false, jumpError = '', refreshing = false, solved = 0;
+  let followed = null, jumping = false, jumpError = '', solved = 0;
+  let refreshing = false, refreshError = '';
   let painted = new Map(); // ô đã đổi màu ở lượt ghi vừa xong, theo sheet
   let watched = null, timer = 0, alive = true;
   const dirty = new Set();
 
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
+    const saved = quickStart ? {} : JSON.parse(localStorage.getItem(STORE) || '{}');
     if (saved.scope === 'all') scope = 'all';
-    const kept = Object.keys(KINDS).filter(k => saved.columns?.includes?.(k));
+    detailed = saved.detailed === true;
+    columns = scopeColumns(detailed);
+    const kept = columns.filter(k => saved.columns?.includes?.(k));
     if (kept.length) columns = kept;
   } catch { /* dùng mặc định */ }
   function remember() {
-    try { localStorage.setItem(STORE, JSON.stringify({ scope: scope === 'all' ? 'all' : 'current', columns })); } catch { /* không bắt buộc */ }
+    try { localStorage.setItem(STORE, JSON.stringify({ scope: scope === 'all' ? 'all' : 'current', detailed, columns })); } catch { /* không bắt buộc */ }
   }
 
-  $: busy = !!phase;
+  function chooseMode(full) {
+    if (detailed === full) return;
+    detailed = full;
+    columns = scopeColumns(full);
+  }
+
+  $: busy = !!phase || refreshing;
+  $: viewOnly = readOnly || report?.readOnly;
+  $: availableColumns = scopeColumns(detailed);
   $: numbered = sheets.filter(isCatalogTab);
   $: tabOptions = numbered.map(t => ({ value: t.id, label: t.name, dot: t.color }));
   $: colorTabs = scope === 'range' ? tabsInRange(numbered, fromId, toId) : numbered;
@@ -79,7 +95,6 @@
 
   $: rows = report?.rows || [];
   $: counts = kindCounts(rows);
-  $: if (kind !== 'all' && !counts[kind]) kind = 'all';
   $: groups = filterIssues(rows, { kind, query: find });
   $: filtering = kind !== 'all' || !!find.trim();
   $: shown = countSelected(selection, groups);
@@ -92,19 +107,21 @@
   $: noun = mode === 'clear' ? 'ô nền đỏ' : 'lỗi';
 
   // Bảng sửa lỗi đi theo sheet của lỗi đang chọn.
-  $: panelRow = rows.find(r => r.id === followed?.id);
+  $: panelRows = reviewRows(rows, groups);
+  $: remaining = groups.reduce((total, group) => total + group.issues.length, 0);
+  $: panelRow = panelRows.find(r => r.id === followed?.id);
   $: panelIssues = panelRow?.issues || [];
-  $: panelTabs = rows.filter(r => r.issues?.length || r.id === followed?.id)
-    .map(r => ({ value: r.id, label: `${r.name} · ${r.issues?.length ? fmt(r.issues.length) + ' ' + noun : 'đã hết lỗi'}` }));
+  $: panelTabs = panelRows.filter(r => r.issues?.length || r.id === followed?.id)
+    .map(r => ({ value: r.id, label: `${r.name} · ${r.issues?.length ? fmt(r.issues.length) + ' ' + noun : 'hết mục đang lọc'}` }));
   $: position = panelIssues.findIndex(i => i.address === followed?.address);
-  $: nextIssue = stepIssue(rows, followed, 1);
-  $: prevIssue = stepIssue(rows, followed, -1);
+  $: nextIssue = stepIssue(panelRows, followed, 1);
+  $: prevIssue = stepIssue(panelRows, followed, -1);
 
   $: if (dialog) {
     if (docked && dialog.open) dialog.close();
     else if (!docked && !dialog.open) dialog.showModal();
   }
-  $: watchEdits(docked, model, currentSheetId, syncing || refreshing || busy, report);
+  $: watchEdits(docked, model, currentSheetId, syncing || busy || !!refreshError, report);
 
   /** Chờ người dùng sửa xong và dữ liệu đã ghi, rồi mới đọc lại đúng các sheet đã sửa. */
   function watchEdits(active, data, id, wait) {
@@ -119,28 +136,35 @@
   }
 
   function recheck() {
+    if (!watched || !report || busy || syncing) return;
     const text = auditSignature(watched.data);
     if (text !== watched.text) { watched.text = text; dirty.add(watched.id); }
     const ids = [...dirty].filter(id => rows.some(r => r.id === id));
     dirty.clear();
-    if (ids.length) refresh(ids);
+    if (ids.length) return refresh(ids);
   }
 
   async function refresh(ids) {
     const base = report;
-    refreshing = true; jumpError = '';
+    refreshing = true;
+    refreshError = '';
+    created = null;
     try {
       const next = await onrefresh(base, ids);
       if (!alive || report !== base) return;
       for (const id of ids) {
         const before = base.rows.find(r => r.id === id), after = next.rows.find(r => r.id === id);
-        const left = new Set((after.issues || []).map(i => i.address));
-        solved += (before.issues || []).filter(i => !left.has(i.address)).length;
+        if (!problemRows([after]).length) {
+          const left = new Set((after.issues || []).map(i => i.address));
+          solved += (before.issues || []).filter(i => !left.has(i.address)).length;
+        }
         if (step === 'review') selection = mergeSelection(selection, before, after);
       }
       report = next;
     } catch (e) {
-      jumpError = 'Chưa kiểm tra lại được: ' + (e?.message || e);
+      if (!alive || report !== base) return;
+      for (const id of ids) dirty.add(id);
+      refreshError = 'Chưa kiểm tra lại được. ' + (e?.message || e);
     } finally { refreshing = false; }
   }
   onDestroy(() => { alive = false; clearTimeout(timer); });
@@ -187,23 +211,35 @@
     heading?.focus();
   }
   function clearResults() {
+    clearTimeout(timer);
     report = null; selection = new Map(); kind = 'all'; find = ''; opened = new Set(); limits = {};
     created = null; copied = false; followed = null; solved = 0; watched = null; dirty.clear(); painted = new Map();
-    message = error = jumpError = '';
+    message = error = jumpError = refreshError = '';
   }
   function back() { clearResults(); confirmClear = false; goTo('select'); }
 
   async function work(name, fn) {
-    if (phase) return;
+    if (busy || jumping) return;
+    if (report && watched) {
+      if (syncing) { error = 'Hãy chờ đồng bộ xong rồi thử lại.'; return; }
+      const before = report;
+      await recheck();
+      if (refreshError || !alive) return;
+      if (name === 'apply' && before !== report) {
+        message = 'Kết quả vừa cập nhật. Hãy xem lại các ô đã chọn trước khi tiếp tục.';
+        return;
+      }
+    }
     phase = name; stopping = false; progress = {}; message = error = jumpError = '';
     try { await fn({ onProgress: v => { progress = v; }, isCancelled: () => stopping }); }
     catch (e) { error = e?.message || String(e); }
     finally { phase = ''; stopping = false; }
   }
 
-  const scan = nextMode => work('scan', async options => {
-    clearResults(); confirmClear = false; mode = nextMode; remember();
-    const next = await onscan({ ...target(), columns: nextMode === 'clear' ? Object.keys(KINDS) : [...columns], mode: nextMode, ...options });
+  const scan = (nextMode, saveOptions = true) => work('scan', async options => {
+    clearResults(); confirmClear = false; mode = nextMode;
+    if (saveOptions) remember();
+    const next = await onscan({ ...target(), columns: nextMode === 'clear' ? [...QUICK_COLUMNS] : [...columns], detailed: nextMode === 'check' && detailed, mode: nextMode, ...options });
     if (stopping || next.cancelled) { message = 'Đã dừng quét. Chưa sửa gì.'; step = 'select'; return; }
     report = next;
     selection = selectAll(next.rows);
@@ -211,6 +247,10 @@
     // Ít lỗi thì mở hết; nhiều thì chỉ mở sheet đầu cho dễ nhìn.
     opened = new Set((kindCounts(next.rows).all <= 60 ? found : found.slice(0, 1)).map(r => r.id));
     await goTo('review');
+  });
+
+  onMount(() => {
+    if (quickStart && currentOk) scan('check', false);
   });
 
   const apply = () => work('apply', async options => {
@@ -239,21 +279,40 @@
     catch { error = 'Không sao chép được danh sách.'; }
   }
 
+  let copiedSuggestion = '', resetCopy;
+  async function copySuggestion(issue) {
+    try {
+      await navigator.clipboard.writeText(issue.suggestion);
+      copiedSuggestion = issue.suggestion;
+      clearTimeout(resetCopy);
+      resetCopy = setTimeout(() => copiedSuggestion = '', 1800);
+    } catch {
+      jumpError = 'Không chép được gợi ý. ' + issue.suggestion;
+    }
+  }
+  onDestroy(() => clearTimeout(resetCopy));
+
   async function jump(row, issue) {
     if (jumping || busy) return;
     jumping = true; jumpError = '';
+    // Hiện bảng lỗi trước khi Excel tính chiều cao còn lại để cuộn đến ô.
+    const previous = followed;
+    followed = { id: row.id, address: issue.address, r: issue.r, c: issue.c };
     try {
       const moved = await onjump({ sheetId: row.id, sheetName: row.name, r: issue.r, c: issue.c, address: issue.address, message: issue.reason });
-      if (moved === false) return;
-      followed = { id: row.id, address: issue.address, r: issue.r, c: issue.c };
+      if (moved === false) {
+        followed = previous;
+        return;
+      }
       await tick();
       panelList?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
     } catch (e) {
+      followed = previous;
       jumpError = e?.message || String(e);
     } finally { jumping = false; }
   }
   function openPanelTab(id) {
-    const row = rows.find(r => r.id === id);
+    const row = panelRows.find(r => r.id === id);
     if (row?.issues?.length) jump(row, row.issues[0]);
   }
   function toggleOpen(id) {
@@ -262,7 +321,7 @@
     opened = next;
   }
   function close() {
-    if (phase) return;
+    if (busy || jumping) return;
     dialog.close();
     onclose();
   }
@@ -271,24 +330,32 @@
 {#if docked && panelRow}
   <aside class="fix" aria-label="Sửa lỗi hồ sơ">
     <div class="fix-bar">
-      <SelectMenu value={panelRow.id} options={panelTabs} disabled={jumping} size="sm" width="100%" ariaLabel="Sheet có lỗi" onchange={openPanelTab} />
-      <button type="button" disabled={jumping || !prevIssue} title="Về lỗi trước" aria-label="Lỗi trước" on:click={() => jump(prevIssue.row, prevIssue.issue)}>‹</button>
+      <SelectMenu value={panelRow.id} options={panelTabs} disabled={jumping || busy} size="sm" width="100%" ariaLabel="Sheet có lỗi" onchange={openPanelTab} />
+      <button type="button" disabled={jumping || busy || !prevIssue} title="Về lỗi trước" aria-label="Lỗi trước" on:click={() => jump(prevIssue.row, prevIssue.issue)}>‹</button>
       <span class="count">{position >= 0 ? position + 1 : '–'}/{fmt(panelIssues.length)}</span>
-      <button type="button" class="next" disabled={jumping || !nextIssue} title="Tới lỗi tiếp theo, tự sang sheet khác" on:click={() => jump(nextIssue.row, nextIssue.issue)}>Lỗi tiếp ›</button>
-      <button type="button" disabled={jumping} title="Mở lại danh sách đầy đủ để lọc, tô đỏ" on:click={onexpand}>Danh sách</button>
-      <button type="button" class="x" aria-label="Đóng bảng sửa lỗi" title="Đóng" disabled={jumping} on:click={close}>×</button>
+      <button type="button" class="next" disabled={jumping || busy || !nextIssue} title="Tới lỗi tiếp theo, tự sang sheet khác" on:click={() => jump(nextIssue.row, nextIssue.issue)}>Lỗi tiếp ›</button>
+      <button type="button" disabled={jumping || busy} title="Mở lại danh sách đầy đủ để lọc, tô đỏ" on:click={onexpand}>Danh sách</button>
+      <button type="button" class="x" aria-label="Đóng bảng sửa lỗi" title="Đóng" disabled={jumping || busy} on:click={close}>×</button>
     </div>
-    <div class="fix-state" class:bad={!!jumpError} role="status">
-      {#if jumpError}{jumpError}
+    <div class="fix-state" class:bad={!!(refreshError || jumpError)} role="status">
+      {#if refreshError}
+        <button type="button" disabled={busy || syncing || jumping} on:click={recheck}>Thử lại</button>
+        {refreshError}
+      {:else if jumpError}{jumpError}
       {:else if refreshing}Đang kiểm tra lại {panelRow.name}…
-      {:else}{solved ? `Đã sửa ${fmt(solved)} · ` : ''}Còn {fmt(counts.all)} {noun} trên {fmt(issueTabs)} sheet. Sửa ngay trong bảng, danh sách tự cập nhật.{/if}
+      {:else}{solved ? `Đã sửa ${fmt(solved)} · ` : ''}Còn {fmt(remaining)} {noun}{filtering ? ' khớp bộ lọc' : ''} trên {fmt(groups.length)} sheet.{viewOnly ? ' Chỉ đọc.' : ' Danh sách tự cập nhật khi sửa.'}{/if}
     </div>
     <div class="fix-list" bind:this={panelList}>
       {#each panelIssues as issue (issue.address)}
-        <button type="button" aria-current={followed.address === issue.address ? 'true' : undefined} on:click={() => jump(panelRow, issue)}>
+        <div class="fix-item">
+        <button type="button" class="destination" disabled={busy || jumping} aria-current={followed.address === issue.address ? 'true' : undefined} on:click={() => jump(panelRow, issue)}>
           <b>{issue.address}</b><span class="val" title={issue.sample}>{issue.sample}</span><span>{issue.reason}</span>
         </button>
-      {:else}<p>Sheet này đã hết lỗi.{nextIssue ? ' Bấm “Lỗi tiếp” để sang sheet khác.' : ''}</p>{/each}
+        {#if issue.suggestion}
+          <button type="button" class="suggest" title={issue.suggestion} on:click={() => copySuggestion(issue)}>{copiedSuggestion === issue.suggestion ? 'Đã chép' : 'Chép gợi ý'}</button>
+        {/if}
+        </div>
+      {:else}<p>{filtering ? 'Sheet này đã hết mục khớp bộ lọc.' : 'Sheet này đã hết lỗi.'}{nextIssue ? ' Bấm “Lỗi tiếp” để sang sheet khác.' : ''}</p>{/each}
     </div>
   </aside>
 {/if}
@@ -310,17 +377,22 @@
   <div class="body">
     {#if busy}
       <div class="run" role="status">
-        <b>{stopping ? 'Đang dừng…' : phase === 'report' ? 'Đang tạo tab Report…' : phase === 'scan' ? 'Đang quét…' : mode === 'check' ? 'Đang tô đỏ…' : 'Đang bỏ màu nền…'}</b>
-        {#if progress.total}<span>{fmt(progress.current || 0)}/{fmt(progress.total)} sheet{progress.name ? ' · ' + progress.name : ''}</span>{/if}
+        <b>{refreshing ? 'Đang kiểm tra lại…' : stopping ? 'Đang dừng…' : phase === 'report' ? 'Đang tạo tab Report…' : phase === 'scan' ? 'Đang quét…' : mode === 'check' ? 'Đang tô đỏ…' : 'Đang bỏ màu nền…'}</b>
+        {#if !refreshing && progress.total}<span>{fmt(progress.current || 0)}/{fmt(progress.total)} sheet{progress.name ? ' · ' + progress.name : ''}</span>{/if}
         <progress value={progress.total ? progress.current || 0 : undefined} max={progress.total || 1} aria-label="Tiến độ"></progress>
       </div>
     {/if}
     {#if error}<div class="note error" role="alert">{error}</div>{/if}
+    {#if refreshError && !docked}
+      <div class="note error" role="alert">{refreshError}
+        <button type="button" disabled={busy || syncing || jumping} on:click={recheck}>Thử lại</button>
+      </div>
+    {/if}
     {#if jumpError && !docked}<div class="note error" role="alert">{jumpError}</div>{/if}
     {#if message}<div class="note" role="status">{message}</div>{/if}
 
     {#if step === 'select'}
-      <p class="lead">Chọn sheet và nội dung cần kiểm tra. Quét chỉ đọc dữ liệu từ dòng 5, chưa sửa gì.</p>
+      <p class="lead">{viewOnly ? 'Bảng đang ở chế độ chỉ đọc. Bạn có thể quét và chép danh sách.' : 'Chọn phạm vi và cột cần rà soát. Quét chỉ đọc dữ liệu.'}</p>
       <div class="scopes" role="group" aria-label="Phạm vi quét">
         {#each scopes as [id, label, hint]}
           <button type="button" class:on={scope === id} aria-pressed={scope === id}
@@ -389,13 +461,22 @@
         <div class="bar small"><span class="tip">Giữ Shift khi bấm để chọn cả dãy.</span></div>
       {/if}
 
+      <div class="modes" role="group" aria-label="Chế độ kiểm tra">
+        <button type="button" aria-pressed={!detailed} disabled={busy} on:click={() => chooseMode(false)}>Quét nhanh · A, B, C, F</button>
+        <button type="button" aria-pressed={detailed} disabled={busy} on:click={() => chooseMode(true)}>Kiểm tra chuyên sâu A–H</button>
+      </div>
       <fieldset class="opts checks">
         <legend>Nội dung kiểm tra</legend>
-        {#each Object.entries(KINDS) as [id, [name, hint]]}
-          <label><input type="checkbox" value={id} bind:group={columns} disabled={busy} /><span><b>{name}</b> · cột {id}<small>{hint}</small></span></label>
+        {#each availableColumns as id (id)}
+          {@const [name, hint] = KINDS[id]}
+          <label><input type="checkbox" value={id} bind:group={columns} disabled={busy} /><span><b>{id} · {name}</b><small>{detailed ? DETAIL_HINTS[id] || hint : hint}</small></span></label>
         {/each}
       </fieldset>
 
+      {#if detailed}
+        <small>Đọc năm ở A3, tiêu đề H4 và hồ sơ từ dòng 5. Đối chiếu gợi ý với PDF trước khi sửa. Chỉ tô được các lỗi ở A, B, C, F.</small>
+      {/if}
+      {#if !viewOnly}
       <details class="tools">
         <summary>Bỏ màu nền đã tô</summary>
         <p>Áp dụng cho {scope === 'current' ? 'sheet ' + activeSheetName : fmt(clearCount) + ' sheet đã chọn ở trên'}.</p>
@@ -411,12 +492,13 @@
           </div>
         {/if}
       </details>
+      {/if}
     {:else}
       <p class="lead" role="status">
         {#if step === 'done'}
           {mode === 'clear' ? 'Đã bỏ nền đỏ' : 'Đã tô đỏ'} <b>{fmt(appliedCells)}</b> ô trên <b>{fmt(painted.size)}</b> sheet.{!liveSync && appliedCells ? ' Nhấn Ctrl+S để lưu, Ctrl+Z để hoàn tác.' : ''}
         {:else if counts.all}
-          Tìm thấy <b>{fmt(counts.all)}</b> {noun} ở <b>{fmt(issueTabs)}/{fmt(rows.length)}</b> sheet.{solved ? ` Đã sửa ${fmt(solved)}.` : ''} Bấm vào một dòng để tới ô đó{mode === 'clear' ? '' : ' và sửa'}.
+          Tìm thấy <b>{fmt(counts.all)}</b> {noun} ở <b>{fmt(issueTabs)}/{fmt(rows.length)}</b> sheet.{solved ? ` Đã sửa ${fmt(solved)}.` : ''} Bấm vào một dòng để tới ô đó{mode === 'clear' || viewOnly ? '' : ' và sửa'}.
         {:else if problems.length}Không tìm thấy {noun} ở các sheet đã đọc được.
         {:else}Không tìm thấy {noun} nào trong {fmt(rows.length)} sheet.{/if}
       </p>
@@ -434,12 +516,12 @@
         <div class="bar">
           <div class="filters" role="group" aria-label="Lọc theo loại lỗi">
             {#each FILTERS as [id, label]}
-              {#if id === 'all' || counts[id]}<button type="button" class:on={kind === id} aria-pressed={kind === id} on:click={() => (kind = id)}>{label} {fmt(counts[id])}</button>{/if}
+              {#if id === 'all' || kind === id || counts[id]}<button type="button" data-kind={id} class:on={kind === id} aria-pressed={kind === id} on:click={() => (kind = id)}>{label} <span>{fmt(counts[id] || 0)}</span></button>{/if}
             {/each}
           </div>
           <input type="search" bind:value={find} placeholder="Tìm sheet, ô, nội dung…" aria-label="Tìm trong danh sách lỗi" />
         </div>
-        {#if step === 'review'}
+        {#if step === 'review' && whole.total}
           <div class="bar small">
             <label><input type="checkbox" checked={shown.total > 0 && shown.chosen === shown.total} indeterminate={shown.chosen > 0 && shown.chosen < shown.total}
               disabled={busy || !shown.total} on:change={e => (selection = setSelected(selection, groups, e.currentTarget.checked))} /> Chọn tất cả{filtering ? ' đang lọc' : ''} ({fmt(shown.chosen)}/{fmt(shown.total)})</label>
@@ -449,13 +531,14 @@
         {/if}
 
         <div class="list" aria-label="Danh sách lỗi">
+          <div class="columns" class:selecting={step === 'review' && whole.total}><span>Ô</span><span>Nội dung</span><span>Nhận xét</span></div>
           {#each groups as { row, issues } (row.id)}
             {@const isOpen = opened.has(row.id) || !!find.trim()}
             {@const allowed = new Set(fillable(row).map(i => i.address))}
             {@const tally = countSelected(selection, [{ row, issues }])}
             {@const limit = limits[row.id] || PAGE}
             <div class="sheet">
-              {#if step === 'review'}<input type="checkbox" aria-label={'Chọn mọi lỗi của sheet ' + row.name} checked={tally.total > 0 && tally.chosen === tally.total}
+              {#if step === 'review' && whole.total}<input type="checkbox" aria-label={'Chọn mọi lỗi của sheet ' + row.name} checked={tally.total > 0 && tally.chosen === tally.total}
                 indeterminate={tally.chosen > 0 && tally.chosen < tally.total} disabled={busy || !tally.total}
                 on:change={e => (selection = setSelected(selection, [{ row, issues }], e.currentTarget.checked))} />{/if}
               <button type="button" aria-expanded={isOpen} on:click={() => toggleOpen(row.id)}><span aria-hidden="true">{isOpen ? '▾' : '▸'}</span> <b>{row.name}</b> <small>{fmt(issues.length)} {noun}</small></button>
@@ -463,15 +546,18 @@
             {#if isOpen}
               {#each issues.slice(0, limit) as issue (issue.address)}
                 <div class="issue" class:off={step === 'review' && allowed.has(issue.address) && !selection.get(row.id)?.has(issue.address)}>
-                  {#if step === 'review'}<input type="checkbox" aria-label={'Chọn ô ' + issue.address} checked={!!selection.get(row.id)?.has(issue.address)} disabled={busy || !allowed.has(issue.address)}
+                  {#if step === 'review' && whole.total}<input type="checkbox" aria-label={'Chọn ô ' + issue.address} checked={!!selection.get(row.id)?.has(issue.address)} disabled={busy || !allowed.has(issue.address)}
                     on:change={e => (selection = setSelected(selection, [{ row, issues: [issue] }], e.currentTarget.checked))} />{/if}
-                  <button type="button" title={'Tới ô ' + issue.address + ' của sheet ' + row.name} disabled={busy} aria-current={followed?.id === row.id && followed.address === issue.address ? 'true' : undefined} on:click={() => jump(row, issue)}>
+                  <button type="button" class="destination" title={'Tới ô ' + issue.address + ' của sheet ' + row.name} disabled={busy} aria-current={followed?.id === row.id && followed.address === issue.address ? 'true' : undefined} on:click={() => jump(row, issue)}>
                     <b>{issue.address}</b>
-                    <span class="val" title={issue.sample}>{issue.sample}</span>
+                    <span class="val" title={issue.fullValue ?? issue.sample}>{issue.sample}</span>
                     <span class="why">{issue.reason}</span>
                     {#if painted.get(row.id)?.has(issue.address)}<span class="chip done">{mode === 'clear' ? 'Đã bỏ nền' : 'Đã tô đỏ'}</span>
                     {:else if issue.blocked}<span class="chip">{BLOCKED[issue.blocked]}</span>{/if}
                   </button>
+                  {#if issue.suggestion}
+                    <button type="button" class="suggest" title={issue.suggestion} on:click={() => copySuggestion(issue)}>{copiedSuggestion === issue.suggestion ? 'Đã chép' : 'Chép gợi ý'}</button>
+                  {/if}
                 </div>
               {/each}
               {#if issues.length > limit}<button type="button" class="more" on:click={() => (limits = { ...limits, [row.id]: limit + 200 })}>Xem thêm {fmt(Math.min(200, issues.length - limit))} trong {fmt(issues.length - limit)} mục còn lại</button>{/if}
@@ -487,7 +573,7 @@
   <div class="foot">
     {#if busy}
       <span class="grow">{phase === 'apply' ? 'Dừng sẽ giữ các thay đổi đã ghi.' : ''}</span>
-      {#if phase !== 'report'}<button type="button" class="stop" disabled={stopping} on:click={() => (stopping = true)}>{stopping ? 'Đang dừng…' : 'Dừng'}</button>{/if}
+      {#if !refreshing && phase !== 'report'}<button type="button" class="stop" disabled={stopping} on:click={() => (stopping = true)}>{stopping ? 'Đang dừng…' : 'Dừng'}</button>{/if}
     {:else if step === 'select'}
       <span class="grow" role="status">{!columns.length ? 'Chọn ít nhất một nội dung kiểm tra' : !targetCount ? 'Chưa chọn sheet nào' : ''}</span>
       <button type="button" on:click={close}>Đóng</button>
@@ -496,71 +582,113 @@
       <button type="button" on:click={back}>{step === 'done' ? 'Quét lại' : 'Quay lại'}</button>
       {#if counts.all && mode === 'check'}
         <button type="button" title="Chép các lỗi đang hiện để dán vào Excel hoặc tin nhắn" disabled={!groups.length} on:click={copy}>{copied ? 'Đã chép' : 'Chép danh sách'}</button>
-        {#if liveSync}<button type="button" title="Ghi mọi lỗi của lần quét vào một tab mới trên Google Sheets" on:click={makeReport}>Tạo tab Report</button>{/if}
+        {#if liveSync && !viewOnly}<button type="button" title="Ghi mọi lỗi của lần quét vào một tab mới trên Google Sheets" disabled={!!refreshError} on:click={makeReport}>Tạo tab Report</button>{/if}
       {/if}
       <span class="grow"></span>
-      {#if groups.length && mode === 'check'}<button type="button" title="Mở lỗi đầu tiên và sửa lần lượt ngay trong bảng" on:click={() => jump(groups[0].row, groups[0].issues[0])}>Sửa lần lượt</button>{/if}
+      {#if groups.length && mode === 'check'}<button type="button" title="Mở lỗi đầu tiên và sửa lần lượt ngay trong bảng" on:click={() => jump(groups[0].row, groups[0].issues[0])}>{viewOnly ? 'Xem lần lượt' : 'Sửa lần lượt'}</button>{/if}
       {#if step === 'review' && whole.total}
-        <button type="button" class="main red" disabled={!whole.chosen || overLimit} on:click={apply}>{mode === 'clear' ? 'Bỏ nền đỏ' : 'Tô đỏ'} {fmt(whole.chosen)} ô{selectedTabs > 1 ? ` trên ${fmt(selectedTabs)} sheet` : ''}</button>
+        <button type="button" class="main red" disabled={!!refreshError || !whole.chosen || overLimit} on:click={apply}>{mode === 'clear' ? 'Bỏ nền đỏ' : 'Tô đỏ'} {fmt(whole.chosen)} ô{selectedTabs > 1 ? ` trên ${fmt(selectedTabs)} sheet` : ''}</button>
       {:else}<button type="button" class="main" on:click={close}>Xong</button>{/if}
     {/if}
   </div>
 </dialog>
 
 <style>
+  .tool-dialog.audit {
+    width: min(960px, 96vw);
+  }
+  .audit .body { padding: 15px 17px; gap: 14px; }
+  .audit .lead, .audit .small { color: var(--ui-muted); }
+  .audit .lead b { color: var(--ui-text); }
+  .audit .checks { gap: 0; border: 1px solid var(--ui-border); border-radius: 7px; }
+  .audit .checks legend { padding: 0 6px; margin-left: 8px; }
+  .audit .checks label { padding: 8px 12px; }
+  .audit .checks label:hover { background: var(--ui-ribbon); }
+  .audit .checks b { font-weight: 550; }
+  .modes { display: flex; gap: 8px; flex-wrap: wrap; }
+  .modes button, .audit .filters button { border-radius: 20px; padding: 4px 12px; border-color: var(--ui-border); }
+  .modes button[aria-pressed="true"], .audit .filters button.on, .audit .filters button.on:hover {
+    background: var(--ui-accent-soft); border-color: var(--ui-accent-line); color: var(--ui-accent-hover);
+  }
+  .filters button::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--ui-accent); }
+  .filters button[data-kind="blank"]::before { background: var(--ui-danger); }
+  .filters button[data-kind="review"]::before { background: var(--ui-warm); }
+  .filters button span { color: var(--ui-muted); margin-left: 3px; }
+  .audit .columns { display: grid; grid-template-columns: 48px min(20vw, 190px) 1fr; gap: 10px; padding: 8px 0 8px 34px; font-size: var(--fs-small); text-transform: uppercase; letter-spacing: .07em; font-weight: 600; color: var(--ui-muted); }
+  .audit .chip { color: var(--ui-warm); font-size: var(--fs-small); font-weight: 500; background: var(--ui-warm-soft); }
+  .audit .chip.done { color: var(--ui-success); background: var(--ui-success-soft); }
   .audit .file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .scopes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .scopes button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; height: auto; padding: 9px 12px; border-radius: 8px; text-align: left; white-space: normal; }
-  .scopes button.on { border-color: #188038; background: #e6f4ea; box-shadow: inset 0 0 0 1px #188038; }
+  .scopes button.on { border-color: var(--ui-accent-line); background: var(--ui-accent-soft); box-shadow: inset 0 0 0 1px var(--ui-accent-line); }
   .scopes small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: 8px 16px; }
   .tab-range label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 6px; }
   .colors .bar { margin: 8px 0; gap: 8px; }
   .color-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 8px; }
-  .color-choice { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid #d5dce2; border-radius: 6px; }
+  .color-choice { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--ui-border); border-radius: 6px; }
   .color-choice label { flex: 1; cursor: pointer; }
   .color-choice .dot { width: 14px; height: 14px; border-radius: 3px; }
-  .color-choice button { padding: 4px 8px; font-size: 12px; }
+  .color-choice button { padding: 4px 8px; font-size: var(--fs); }
   .audit .checks { grid-template-columns: 1fr 1fr; }
   .tools p { margin: 8px 0; }
   .tools .note { margin-top: 8px; }
   .tools .note .bar { margin-top: 8px; }
   .tools small { display: block; margin-top: 6px; }
-  .danger { border-color: #b3261e; background: #b3261e; color: #fff; }
-  .danger:hover:enabled { background: #8c1d18; }
-  .audit .run span { margin-left: 8px; color: #4a5b6b; }
+  .danger { border-color: var(--ui-danger-action); background: var(--ui-danger-action); color: #fff; }
+  .danger:hover:enabled { background: var(--ui-danger-action-hover); }
+  .audit .run span { margin-left: 8px; color: var(--ui-muted); }
   .created { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .audit .bar .filters { flex: 1 1 auto; }
-  .audit .foot .main.red { border-color: #b3261e; background: #b3261e; }
-  .audit .foot .main.red:hover:enabled { background: #8c1d18; }
-  .sheet { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid #dde4ea; background: #f1f5f9; }
+  .audit .foot .main.red { border-color: var(--ui-danger-action); background: var(--ui-danger-action); }
+  .audit .foot .main.red:hover:enabled { background: var(--ui-danger-action-hover); }
+  .sheet { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
   .sheet button { flex: 1; height: 32px; padding: 0; border: 0; background: transparent; text-align: left; }
-  .sheet input, .issue input { flex: none; margin: 0; accent-color: #b3261e; }
-  .issue { display: flex; align-items: center; gap: 8px; padding-left: 10px; border-bottom: 1px solid #eef1f4; }
-  .issue button { display: grid; flex: 1; grid-template-columns: 48px minmax(60px, 24%) 1fr auto; align-items: center; gap: 10px; min-width: 0; height: auto; padding: 6px 10px 6px 0; border: 0; border-radius: 0; background: transparent; color: #1e293b; text-align: left; white-space: normal; }
-  .issue button:hover:enabled { background: #f1f7fb; }
-  .issue button[aria-current], .fix-list button[aria-current] { background: #dcedfb; }
-  .issue b, .fix-list b { color: #165e88; }
-  .issue.off .val, .issue.off .why { color: #8391a0; }
+  .sheet input, .issue input { flex: none; margin: 0; accent-color: var(--ui-accent); }
+  .columns.selecting { padding-left: 55px; }
+  .issue { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 34px; border-bottom: 1px solid var(--ui-border); }
+  .issue .destination { display: grid; flex: 1; grid-template-columns: 48px min(20vw, 190px) minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; height: auto; padding: 6px 10px 6px 0; border: 0; border-radius: 0; background: transparent; color: var(--ui-text); text-align: left; white-space: normal; }
+  .issue button:hover:enabled { background: var(--ui-hover); }
+  .issue button[aria-current], .fix-list button[aria-current] { background: var(--ui-accent-soft); }
+  .issue b, .fix-list b { color: var(--ui-accent); font-family: var(--mono-font); font-size: var(--fs-mono); }
+  .issue.off .val, .issue.off .why { color: var(--ui-muted); }
   .val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .why { overflow-wrap: anywhere; }
-  .more { width: 100%; height: 32px; border: 0; background: transparent; color: #225e85; }
+  .more { width: 100%; height: 32px; border: 0; background: transparent; color: var(--ui-accent); }
 
-  .fix { display: flex; flex: none; flex-direction: column; max-height: min(36%, 260px); border-top: 2px solid #76a6c6; background: #fff; font-size: 12px; }
-  .fix-bar { display: flex; align-items: center; gap: 5px; padding: 5px 7px; background: #edf5fb; }
-  .fix-bar button { flex: none; height: 26px; padding: 0 9px; font-size: 12px; }
-  .fix-bar .next { border-color: #225e85; background: #225e85; color: #fff; font-weight: 600; }
-  .fix-bar .next:disabled { opacity: .5; }
-  .fix-bar .x { padding: 0 7px; font-size: 15px; }
-  .count { flex: none; min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
-  .fix-state { padding: 3px 9px; background: #edf5fb; color: #3c5568; }
-  .fix-state.bad { background: #fce8e6; color: #8c1d18; }
+  .fix { display: flex; flex: none; flex-direction: column; max-height: min(36%, 260px); border-top: 2px solid var(--ui-accent-line); background: var(--ui-surface); font-size: var(--fs); }
+  .fix-bar { display: flex; align-items: center; gap: 5px; padding: 5px 7px; background: var(--ui-ribbon); }
+  .fix-bar button { flex: none; height: 26px; padding: 0 9px; font-size: var(--fs); }
+  .fix-bar .next { border-color: var(--ui-action); background: var(--ui-action); color: #fff; font-weight: 600; }
+  .fix-bar .next:hover:enabled { background: var(--ui-action-hover); border-color: var(--ui-action-hover); }
+  .fix-bar .x { padding: 0 7px; font-size: var(--fs-head); }
+  .count { font-family: var(--mono-font); font-size: var(--fs-mono); flex: none; min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+  .fix-state { padding: 3px 9px; background: var(--ui-ribbon); color: var(--ui-muted); }
+  .fix-state.bad { background: var(--ui-danger-soft); color: var(--ui-danger); }
   .fix-list { overflow: auto; overscroll-behavior: contain; }
-  .fix-list button { display: grid; grid-template-columns: 48px minmax(60px, 24%) 1fr; gap: 8px; width: 100%; height: auto; padding: 6px 9px; border: 0; border-top: 1px solid #e6edf2; border-radius: 0; background: transparent; color: #1e293b; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-  .fix-list button:hover { background: #f1f7fb; }
+  .fix-item { display: flex; align-items: center; gap: 4px; padding-right: 5px; border-top: 1px solid var(--ui-border); }
+  .suggest { padding: 3px 7px; color: var(--ui-accent); font-size: var(--fs-small); }
+  .fix-list .destination { display: grid; flex: 1; min-width: 0; grid-template-columns: 48px minmax(60px, 24%) 1fr; gap: 8px; width: 100%; height: auto; padding: 6px 9px; border: 0; border-radius: 0; background: transparent; color: var(--ui-text); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .fix-list button:hover { background: var(--ui-hover); }
   .fix-list button:focus-visible { outline-offset: -2px; }
-  .fix-list p { margin: 0; padding: 14px; color: #137333; font-weight: 600; }
+  .fix-list p { margin: 0; padding: 14px; color: var(--ui-success); font-weight: 600; }
+  @container (width < 460px) {
+    .fix-bar { flex-wrap: wrap; }
+    .fix-list .destination { grid-template-columns: 42px 1fr; }
+    .fix-list .destination span:last-child { grid-column: 1/-1; }
+    @media (max-height: 600px) {
+      .fix-bar { padding-block: 3px; gap: 3px; }
+      .fix-list .destination { gap: 3px; padding-block: 4px; }
+      .fix-list .val { display: none; }
+      .fix-list .destination span:last-child { grid-column: 2; }
+    }
+  }
   @media (max-width: 720px) {
+    .audit .columns { display: none; }
+    .issue { padding-left: 12px; }
+    .issue .destination { grid-template-columns: 44px minmax(0,1fr); gap: 3px; }
+    .issue .why, .issue .chip { grid-column: 1/-1; justify-self: start; }
+    .audit .head { gap: 8px; }
     .scopes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .audit .file { display: none; }
   }

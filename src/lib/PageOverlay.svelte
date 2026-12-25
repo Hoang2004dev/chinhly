@@ -74,13 +74,13 @@
   {/each}
 </div>
 <style>
-.layer{position:absolute;inset:0;pointer-events:none;z-index:2;font-family:"Segoe UI",Arial,sans-serif;font-weight:600;line-height:1.25}
+.layer{position:absolute;inset:0;pointer-events:none;z-index:2;font-family:var(--ui-font);font-weight:600;line-height:1.25}
 .floating-cell{position:absolute;min-width:0;overflow:hidden;overflow-wrap:anywhere;pointer-events:none}
 .floating-cell.editing{z-index:5;overflow:auto;pointer-events:auto;width:min(430px,95%);min-width:0;overscroll-behavior:contain}
-.cell-tools{display:flex;align-items:center;gap:4px;height:auto;margin-bottom:2px;line-height:1.1}.cell-tools{pointer-events:auto;width:fit-content;max-width:100%}.caption{min-width:0;font-size:11px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.caption b{font-weight:700}.caption.backed{padding:1px 4px;border-radius:3px;background:#ffffffd9}
-.act,.act:hover:enabled{flex:none;height:19px;padding:0 6px;border:1px solid #9fb3c1;border-radius:3px;background:#fff;color:#28465b;font:500 11px/1 "Segoe UI",sans-serif;opacity:0;pointer-events:auto;cursor:pointer}
-.act:hover:enabled{background:#e8f1f7}.floating-cell:hover .act,.floating-cell:focus-within .act,.act.mark[aria-pressed="true"]{opacity:1}
-.act.mark[aria-pressed="true"]{background:#fbdcd8;border-color:#e0938b;color:#8f231a}.floating-cell.marked .value{outline:2px solid #d9362b;outline-offset:-2px;border-radius:3px}
-.grip,.grip:hover:enabled,.grip:active:enabled{font:14px/1 sans-serif;padding:2px 4px;border:1px solid currentColor;border-radius:3px;background:transparent;color:inherit;cursor:grab;touch-action:none;pointer-events:auto;user-select:none}.grip:active{cursor:grabbing}.grip.grip-hidden{visibility:hidden;pointer-events:none}
+.cell-tools{display:flex;align-items:center;gap:4px;height:auto;margin-bottom:2px;line-height:1.1}.cell-tools{pointer-events:auto;width:fit-content;max-width:100%}.caption{min-width:0;font-size:var(--fs-small);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.caption b{font-weight:700}.caption.backed{padding:1px 4px;border-radius:3px;background:#ffffffd9}
+.act,.act:hover:enabled{flex:none;height:19px;padding:0 6px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius);background:var(--ui-surface);color:var(--ui-text);font-weight:500;font-size:var(--fs-small);line-height:1;opacity:0;pointer-events:auto;cursor:pointer}
+.act:hover:enabled{background:var(--ui-hover)}.floating-cell:hover .act,.floating-cell:focus-within .act,.act.mark[aria-pressed="true"]{opacity:1}
+.act.mark[aria-pressed="true"]{background:var(--ui-danger-soft);border-color:var(--ui-danger);color:var(--ui-danger)}.floating-cell.marked .value{outline:2px solid #d9362b;outline-offset:-2px;border-radius:3px}
+.grip,.grip:hover:enabled,.grip:active:enabled{font-size:var(--fs-head);line-height:1;padding:2px 4px;border:1px solid currentColor;border-radius:3px;background:transparent;color:inherit;cursor:grab;touch-action:none;pointer-events:auto;user-select:none}.grip:active{cursor:grabbing}.grip.grip-hidden{visibility:hidden;pointer-events:none}
 .value,.value:hover:enabled,.value:active:enabled{display:block;width:fit-content;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;border:0;border-radius:0;padding:0;font:inherit;line-height:inherit;pointer-events:auto;cursor:text}.value.backed,.value.backed:hover:enabled,.value.backed:active:enabled{padding:2px 4px;border-radius:3px}.value.readonly{pointer-events:none}
 </style>

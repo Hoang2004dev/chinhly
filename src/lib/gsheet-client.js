@@ -1754,7 +1754,7 @@ export class GoogleSheetClient {
   // Chỉ đọc, không khóa thao tác sửa đang diễn ra.
   readHighlights(tabs) { return this.api.gsheetReadHighlights(this.meta.spreadsheetId, tabs); }
 
-  async withCatalogBatch(run) {
+  async withCatalogBatch(run, allowReadOnly = false) {
     this._assertCatalogReady();
     const id = this.meta.spreadsheetId, touched = new Set();
     this.structureBusy = true;
@@ -1764,8 +1764,10 @@ export class GoogleSheetClient {
       live = await this.api.gsheetOpen(this.url);
       if (this.closed || live.spreadsheetId !== id || !live.sheets.some(t => t.id === this.activeSheetId))
         throw Error('Danh sách tab đã thay đổi. Hãy tải lại Google Sheet.');
-      if (live.readOnly || this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+      const readOnly = !!(live.readOnly || this.meta.readOnly);
+      if (readOnly && !allowReadOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
       const submit = (batches, send) => {
+        if (readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
         if (this.closed) throw Error('Đã đóng bảng tính.');
         for (const batch of batches) touched.add(batch.id);
         this._emitSync({status:'syncing', pending:1, error:''});
@@ -1773,6 +1775,7 @@ export class GoogleSheetClient {
       };
       result = await run({
         liveSync: true,
+        readOnly,
         tabs: live.sheets,
         readSerials: tabs => this.api.gsheetReadSerials(id, tabs),
         writeSerials: (batches, restore) => submit(batches, () => this.api.gsheetWriteSerials(id, batches, restore)),

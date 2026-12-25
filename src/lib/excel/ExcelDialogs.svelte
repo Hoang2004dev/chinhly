@@ -5,6 +5,14 @@
   import { isSheetDone } from '../sheet-done.js';
   import { tabColorKey, tabColorName } from '../tab-color-filter.js';
 
+  import { indexFolios, matchingFolios, parseFolioRange } from '../folio-lookup.js';
+  export let model = null;
+  export let onfolio = () => {};
+  let folioText = '', folioLimit = 40;
+  $: folioIndex = modal === 'folio' ? indexFolios(model?.cells || {}) : [];
+  $: folioQuery = modal === 'folio' ? parseFolioRange(folioText) : null;
+  $: folioMatches = matchingFolios(folioIndex, folioQuery);
+
   const FIND_SCOPES = [
     { value: 'sheet', label: 'Sheet hiện tại' },
     { value: 'selection', label: 'Vùng đã chọn' },
@@ -60,6 +68,8 @@
   }
 
   export async function showLookup(focusSearch = false) {
+    folioText = '';
+    folioLimit = 40;
     if (lookup && !lookup.open) lookup.showModal();
     if (focusSearch) {
       await tick();
@@ -98,7 +108,7 @@
 <dialog
   bind:this={lookup}
   class:sheets-dialog={modal === 'sheets'}
-  class:find-dialog={modal === 'find' || modal === 'replace'}
+  class:find-dialog={modal === 'find' || modal === 'replace' || modal === 'folio'}
   class:tab-color-dialog={modal === 'tab' && tabForm === 'color'}
   on:cancel={(e) => {
     e.preventDefault();
@@ -244,7 +254,7 @@
         {/if}
         <div class="tab-actions" class:tab-color-actions={tabForm === 'color'}>
           <button type="button" disabled={working} on:click={onbacktab}>Quay lại</button>
-          <button type="submit" disabled={working || !!tabReason}>{tabForm === 'delete' ? 'Xóa sheet' : 'Áp dụng'}</button>
+          <button type="submit" class:delete={tabForm === 'delete'} disabled={working || !!tabReason}>{tabForm === 'delete' ? 'Xóa sheet' : 'Áp dụng'}</button>
         </div>
       </form>
     {/if}
@@ -252,6 +262,32 @@
       <p class="row-error" role="alert">{tabError || tabReason}</p>
     {:else if working}
       <p role="status">Đang cập nhật sheet…</p>
+    {/if}
+  {:else if modal === 'folio'}
+    <div class="find-heading">
+      <h3>Dò số tờ</h3>
+      <p>Sheet {model?.name} · Tìm các dòng có tờ hoặc khoảng tờ giao với số bạn nhập.</p>
+    </div>
+    <form class="find-form" on:submit|preventDefault={() => { if (folioMatches.length) onfolio(folioMatches[0].row); }}>
+      <label class="find-field">
+        <span>Số tờ hoặc khoảng tờ</span>
+        <input class="find-input" placeholder="Ví dụ 12, 12a hoặc 10–14" bind:this={lookupInput} bind:value={folioText} on:input={() => folioLimit = 40} />
+      </label>
+    </form>
+    {#if folioText.trim()}
+      <p class="find-status" role="status">{!folioQuery ? 'Nhập số tờ dương hoặc khoảng tờ theo thứ tự tăng.' : folioMatches.length ? folioMatches.length + ' dòng khớp. Enter để đến dòng đầu tiên.' : 'Không tìm thấy tờ trong sheet này.'}</p>
+      {#if folioMatches.length}
+        <div class="sheetlist">
+          {#each folioMatches.slice(0, folioLimit) as item (item.row)}
+            <button class="folio-result" title={item.title} on:click={() => onfolio(item.row)}>
+              <b>F{item.row}</b><span>Tờ {item.label}</span><span>{item.title}</span>
+            </button>
+          {/each}
+          {#if folioMatches.length > folioLimit}
+            <button on:click={() => folioLimit += 40}>Hiện thêm dòng</button>
+          {/if}
+        </div>
+      {/if}
     {/if}
   {:else if modal === 'find' || modal === 'replace'}
     <div class="find-heading">
@@ -279,7 +315,7 @@
       </div>
       <div class="find-actions">
         <button type="button" disabled={working || !query} on:click={() => onsearch('prev')}>← Trước</button>
-        <button class="find-primary" type="submit" disabled={working || !query}>Tìm tiếp →</button>
+        <button type="submit" disabled={working || !query}>Tìm tiếp →</button>
         {#if modal === 'replace'}
           <button type="button" disabled={working || !query || info.readOnly} on:click={() => onsearch('one')}>Thay ô này</button>
           <button type="button" disabled={working || !query || info.readOnly} on:click={() => onsearch('all')}>Thay tất cả</button>
@@ -332,11 +368,11 @@
   button,
   .search {
     min-width: 0;
-    background: #fff;
-    border: 1px solid #cbd5de;
-    border-radius: 4px;
-    padding: 3px 7px;
-    height: 27px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius);
+    padding: 3px 8px;
+    height: 28px;
   }
 
   button {
@@ -346,8 +382,8 @@
 
   button:hover:not(:disabled),
   .picked {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--ui-hover);
+    border-color: var(--ui-accent-line);
   }
 
   button:disabled {
@@ -356,7 +392,7 @@
   }
 
   .row-error {
-    color: #91291a;
+    color: var(--ui-danger);
     max-width: 42ch;
     white-space: normal;
   }
@@ -396,16 +432,16 @@
     width: min(430px, 90vw);
     box-sizing: border-box;
     padding: 18px;
-    border: 1px solid #bbcbd8;
-    border-radius: 9px;
-    color: #23364a;
-    background: #fff;
-    box-shadow: 0 12px 55px #23364a33;
-    font: 13px system-ui, sans-serif;
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius-popup);
+    color: var(--ui-text);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow);
+    font: inherit;
   }
 
   dialog::backdrop {
-    background: #1c283e33;
+    background: var(--ui-backdrop);
   }
 
   dialog.tab-color-dialog {
@@ -432,7 +468,7 @@
 
   dialog h3 {
     margin: 0 0 13px;
-    font-size: 16px;
+    font-size: var(--fs-head);
   }
 
   .ask-detail {
@@ -442,9 +478,9 @@
     overflow: auto;
     white-space: pre-line;
     overflow-wrap: anywhere;
-    font-size: 12.5px;
+    font-size: var(--fs);
     line-height: 1.5;
-    color: #34495e;
+    color: var(--ui-text);
   }
 
   .search {
@@ -472,8 +508,8 @@
   }
 
   .sheet-progress {
-    font-size: 12px;
-    color: #5e7282;
+    font-size: var(--fs);
+    color: var(--ui-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -488,7 +524,7 @@
     height: 7px;
     border-radius: 999px;
     overflow: hidden;
-    background: #edf0f3;
+    background: var(--ui-ribbon);
     border: 1px solid var(--ui-border, #e1e5eb);
     margin-bottom: 10px;
   }
@@ -499,7 +535,7 @@
   }
 
   .color-seg.uncolored {
-    background: #e5e9ef;
+    background: var(--ui-hover);
   }
 
   .sheet-filters {
@@ -516,8 +552,8 @@
     height: auto;
     padding: 3px 10px;
     border-radius: 999px;
-    font-size: 11.5px;
-    color: #465b6c;
+    font-size: var(--fs-small);
+    color: var(--ui-muted);
   }
 
   .sheet-filters button.active {
@@ -541,14 +577,14 @@
     height: 24px;
     padding: 0 8px;
     border-radius: 999px;
-    font-size: 11.5px;
-    color: #3a4c5c;
-    background: #f8fafc;
-    border-color: #d7dee6;
+    font-size: var(--fs-small);
+    color: var(--ui-text);
+    background: var(--ui-ribbon);
+    border-color: var(--ui-border);
   }
 
   .color-chip small {
-    color: #64748b;
+    color: var(--ui-muted);
     font-variant-numeric: tabular-nums;
   }
 
@@ -579,9 +615,9 @@
     right: 8px;
     top: 50%;
     transform: translateY(-50%);
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-variant-numeric: tabular-nums;
-    color: #64748b;
+    color: var(--ui-muted);
     pointer-events: none;
   }
 
@@ -600,6 +636,8 @@
     border: 1px solid transparent;
   }
 
+  .sheetlist .folio-result { justify-content: flex-start; flex-shrink: 0; }
+  .folio-result span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-muted); }
   .sheetlist button.picked {
     background: var(--ui-accent-soft, #e6f4ec);
     border-color: var(--ui-accent-line, #a7d4ba);
@@ -607,14 +645,14 @@
   }
 
   .sheetlist button.uncolored {
-    color: #213444;
+    color: var(--ui-text);
   }
 
   .sheet-empty {
     margin: 12px;
     text-align: center;
-    color: #64748b;
-    font-size: 12.5px;
+    color: var(--ui-muted);
+    font-size: var(--fs);
   }
 
   .sheet-row-name {
@@ -646,7 +684,7 @@
     align-items: center;
     gap: 5px;
     font-style: normal;
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 1px 7px;
     border-radius: 999px;
@@ -654,15 +692,15 @@
   }
 
   .sheet-status-pill.pending {
-    background: #fff4e5;
-    color: #a35200;
-    border: 1px solid #f5d0a1;
+    background: var(--ui-warm-soft);
+    color: var(--ui-warm);
+    border: 1px solid var(--ui-border-strong);
   }
 
   .sheet-status-pill.colored {
-    background: #f3f5f8;
-    color: #334155;
-    border: 1px solid #dce2ea;
+    background: var(--ui-ribbon);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-border);
   }
 
   .mini-dot {
@@ -675,12 +713,12 @@
   .sheet-done-pill {
     flex: none;
     font-style: normal;
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 10px;
-    background: #e5e7eb;
-    color: #111827;
+    background: var(--ui-hover);
+    color: var(--ui-text);
   }
 
   footer.sheet-foot {
@@ -689,8 +727,8 @@
   }
 
   .sheet-legend {
-    color: #64748b;
-    font-size: 11.5px;
+    color: var(--ui-muted);
+    font-size: var(--fs-small);
   }
 
   .menu-items {
@@ -717,20 +755,19 @@
     max-width: 92vw;
     max-height: 90vh;
     overflow: auto;
-    padding: 22px 24px;
-    border-radius: 12px;
+    padding: 18px;
   }
 
   .find-heading h3 {
-    font-size: 19px;
+    font-size: var(--fs-head);
     margin: 0 0 4px;
-    color: #233e52;
+    color: var(--ui-text);
   }
 
   .find-heading p {
     margin: 0;
-    color: #647585;
-    font-size: 12px;
+    color: var(--ui-muted);
+    font-size: var(--fs);
   }
 
   .find-form {
@@ -746,17 +783,17 @@
     gap: 5px;
     min-width: 0;
     font-weight: 600;
-    color: #344c5e;
+    color: var(--ui-text);
   }
 
   .find-field input {
     width: 100%;
     min-width: 0;
-    min-height: 36px;
+    min-height: 32px;
     padding: 7px 10px;
     border-radius: 6px;
     font-weight: 400;
-    background: #fff;
+    background: var(--ui-surface);
   }
 
   .find-options {
@@ -764,8 +801,8 @@
     flex-wrap: wrap;
     gap: 8px 20px;
     padding: 10px 12px;
-    background: #f5f8fa;
-    border: 1px solid #e1e8ed;
+    background: var(--ui-ribbon);
+    border: 1px solid var(--ui-border);
     border-radius: 7px;
   }
 
@@ -779,7 +816,7 @@
 
   .find-options input {
     margin: 0;
-    accent-color: #286d57;
+    accent-color: var(--ui-accent);
   }
 
   .find-actions {
@@ -789,38 +826,48 @@
   }
 
   .find-actions button {
-    min-height: 35px;
+    min-height: 32px;
     border-radius: 6px;
     padding: 6px 10px;
     white-space: normal;
   }
 
-  .find-actions .find-primary {
-    background: #286d57;
+  dialog button[type="submit"] {
+    background: var(--ui-action);
     color: #fff;
-    border-color: #286d57;
+    border-color: var(--ui-action);
     font-weight: 600;
   }
 
-  .find-actions .find-primary:hover:enabled {
-    background: #215a49;
-    border-color: #215a49;
+  dialog button[type="submit"]:hover:enabled {
+    background: var(--ui-action-hover);
+    border-color: var(--ui-action-hover);
+  }
+
+  dialog button.delete[type="submit"] {
+    background: var(--ui-danger-action);
+    border-color: var(--ui-danger-action);
+  }
+
+  dialog button.delete[type="submit"]:hover:enabled {
+    background: var(--ui-danger-action-hover);
+    border-color: var(--ui-danger-action-hover);
   }
 
   .find-status {
     min-height: 38px;
     margin: 14px 0 0;
     padding: 10px 12px;
-    background: #f0f5f6;
+    background: var(--ui-ribbon);
     border-radius: 6px;
-    color: #455f70;
+    color: var(--ui-muted);
     overflow-wrap: anywhere;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .find-dialog footer {
     padding: 12px 0 0;
-    border-top: 1px solid #e2e8ed;
+    border-top: 1px solid var(--ui-border);
     margin-top: 15px;
   }
 

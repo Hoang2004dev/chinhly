@@ -1,5 +1,6 @@
-const columns = {A: 'STT', B: 'Số, ký hiệu', C: 'Ngày tháng', F: 'Tờ số / Trang số'};
-const notes = {red: 'Đã có nền đỏ', locked: 'Bị khóa', merged: 'Ô gộp', missing: 'Ngoài bảng'};
+import { BLOCKED, KINDS } from './audit-review.js';
+
+const notes = {...BLOCKED, locked: 'Bị khóa'};
 const localTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Ho_Chi_Minh', hourCycle: 'h23',
   year: 'numeric', month: '2-digit', day: '2-digit',
@@ -39,8 +40,8 @@ export function buildIssueReport(scan, now = new Date()) {
     for (const issue of tab.issues || []) {
       const sample = String(issue.fullValue ?? issue.sample ?? '');
       rows.push({
-        tab: tab.name, address: issue.address, column: columns[issue.kind],
-        value: sample.trim() ? sample : '(trống)', reason: issue.reason, note: notes[issue.blocked] || ''
+        tab: tab.name, address: issue.address, column: issue.kind === 'F' ? 'Tờ số / Trang số' : KINDS[issue.kind][0],
+        value: sample.trim() ? sample : '(trống)', reason: issue.reason, note: [notes[issue.blocked], issue.suggestion && 'Gợi ý: ' + issue.suggestion].filter(Boolean).join(' · ')
       });
     }
   }
@@ -51,7 +52,7 @@ export function buildIssueReport(scan, now = new Date()) {
   const summary = [
     `Quét lúc ${time.hour}:${time.minute}:${time.second} ngày ${time.day}/${time.month}/${time.year} (giờ Việt Nam)`,
     scopeLabel,
-    'Cột ' + scan.columns.join(', '),
+    (scan.detailed ? 'Chuyên sâu · Cột ' : 'Cột ') + scan.columns.join(', '),
     `Đã kiểm tra ${checked} tab` + (empty ? ` (${empty} tab không có hồ sơ)` : ''),
     `${rows.length - unavailable} lỗi`,
     `${unavailable} tab chưa kiểm tra được`

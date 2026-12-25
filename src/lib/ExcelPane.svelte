@@ -1,4 +1,6 @@
 <script>
+  import {ExcelIcon} from './ui/icons.js';
+  export let onopenexcel, onopengoogle;
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import { assertOverlayEdit, overlayHighlightFormat, overlayHighlightBoxes } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
@@ -6,7 +8,7 @@
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CommentDialogs from './excel/CommentDialogs.svelte';
-  let ToolDialog=null, catalogTask=null, catalogDocked=false;
+  let ToolDialog=null, catalogTask=null, catalogDocked=false, quickStart=false;
   let SortTabsDialog=null;
   let MissingVolumesDialog=null;
   let overlayEditing=false;
@@ -612,14 +614,14 @@
     cell=p;
   }
   function revealColumn(c){
-    const l=xs[c-1],r=xs[c];
-    if(l<port.scrollLeft)port.scrollLeft=l;else if(r>port.scrollLeft+width-LEFT)port.scrollLeft=Math.max(l-width+LEFT+1,r-width+LEFT);
+    const start=xs[c-1],end=xs[c],available=port.clientWidth-LEFT;
+    if(start<port.scrollLeft || end-start>available)port.scrollLeft=start;
+    else if(end>port.scrollLeft+available)port.scrollLeft=end-available;
   }
   function reveal(p){
     if(!port)return;
     revealColumn(p.c);
-    const t=ys[p.r-1],b=ys[p.r];
-    if(t<port.scrollTop)port.scrollTop=t;else if(b>port.scrollTop+height-TOP)port.scrollTop=Math.max(t-height+TOP+1,b-height+TOP);
+    port.scrollTop=scrollTopForRow(ys,p.r,port.scrollTop,port.clientHeight-TOP);
   }
   function move(dr,dc,extend=false){
     const m=intersectMerges(mergeTable,cell.r,cell.r,cell.c,cell.c)[0];
@@ -901,6 +903,16 @@
     return new Promise(resolve=>settle=resolve);
   }
   function resolveAsk(ok){const f=settle;settle=null;askDetail='';dialogs?.closeAsker();f?.(ok?askValue:null);}
+  export async function findFolio(){
+    if(!model||frozen)return;
+    await syncDraft();
+    modal='folio';
+    await dialogs?.showLookup(true);
+  }
+  function jumpToFolio(row){
+    const target=canonical(row,6);
+    select(target);reveal(target);closeLookup();
+  }
   export async function findSheet(){if(!book||frozen)return;await syncDraft();modal='sheets';query='';sheetStatusFilter='all';matchSheet=0;await dialogs?.showLookup(true);}
   export async function find(replace=false){if(!book||frozen)return;await syncDraft();searchRegion={...region};searchId=sheetId;
     modal=replace?'replace':'find';query='';replacement='';hits=[];hitIndex=-1;findInfo='';await dialogs?.showLookup(true);}
@@ -1256,7 +1268,7 @@
     await tick();reveal(cell);focusGrid();
     status='Ô '+item.address+(item.preview?' · '+item.preview:'');
   }
-  export async function openCatalogTool(kind,fileKey){
+  export async function openCatalogTool(kind,fileKey,quick=false){
     if(!book||working||frozen)return;
     if(!['serials','highlights','sortTabs','missingVolumes','duplexPrint','catalogFormat'].includes(kind))
       throw Error('Không nhận diện được công cụ hồ sơ. Hãy tải lại ứng dụng.');
@@ -1278,7 +1290,7 @@
     }
     if(kind==='sortTabs'&&tabReason)throw Error(tabReason);
     working=true;frozen=true;axisMenu=null;hoverNote=null;
-    if(kind==='highlights'&&catalogDocked){
+    if(kind==='highlights'&&catalogDocked&&!quick){
       catalogDocked=false;
       return;
     }
@@ -1303,6 +1315,7 @@
         ? await Promise.all([import('./excel/HighlightIssuesDialog.svelte'),import('./catalog-highlights.js')])
         : await Promise.all([import('./excel/SerialNumberDialog.svelte'),import('./serial-numbers.js')]);
       if(source!==book)throw Error('Bảng đang mở đã thay đổi.');
+      quickStart=quick;
       catalogTask=kind==='highlights'
         ? tool.createHighlightTask(source,docKey,()=>sheetId)
         : tool.createSerialTask(source,docKey);
@@ -1387,15 +1400,24 @@
     if(!book||!target||catalogDocked&&(working||frozen||overlayEditing))return false;
     if(!info.sheets.some(t=>t.id===target.sheetId&&t.name===target.sheetName))
       throw Error('Tab đã đổi tên hoặc không còn trong danh sách. Hãy tải lại bảng.');
-    if(!catalogDocked){
+    const fromDialog = !catalogDocked;
+    if(fromDialog){
       catalogDocked=true;working=false;frozen=false;
       onshowexcel();
       await tick();
     }
-    if(!await goToLocation({sheetId:target.sheetId,cell:target.address}))return false;
-    status=target.sheetName+' · '+target.address+' · '+target.message;
-    await tick();onauditjump(target);
-    return true;
+    let moved = false;
+    try {
+      moved = await goToLocation({sheetId:target.sheetId,cell:target.address});
+      if(!moved) return false;
+      status=target.sheetName+' · '+target.address+' · '+target.message;
+      await tick();onauditjump(target);
+      return true;
+    } finally {
+      if(!moved && fromDialog && catalogTask) {
+        catalogDocked=false;working=true;frozen=true;
+      }
+    }
   }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
@@ -1432,7 +1454,7 @@
     if(modal==='sheets'){
       if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();matchSheet=clamp(matchSheet+(e.key==='ArrowDown'?1:-1),0,Math.max(0,sheetOptions.length-1));}
       if(e.key==='Enter'){e.preventDefault();const s=sheetOptions[matchSheet];if(s){closeLookup();changeSheet(s.id);}}
-    }else if(e.key==='Enter'&&isSearchInput){e.preventDefault();fire(searchRun(e.shiftKey?'prev':'next'));}
+    }else if(modal!=='folio'&&e.key==='Enter'&&isSearchInput){e.preventDefault();fire(searchRun(e.shiftKey?'prev':'next'));}
   }
 </script>
 
@@ -1473,7 +1495,7 @@
       oncommentlist={()=>fire(openNoteList())}
     />
   </div>{/if}
-  {#if tools}
+  {#if tools && model}
     <div class="formula">
       <output class="name-box">{model?addr(cell.r,cell.c):'—'}</output>
       <div class="formula-box">
@@ -1487,7 +1509,15 @@
   {/if}
   <div class="body">
     {#if !model}
-      <div class="empty"><span class="sheet-icon" aria-hidden="true">▦</span><b>Mở bảng Excel để đối chiếu</b><span>Chọn “Mở Excel” trên thanh công cụ.</span><small>.xlsx · .xlsm</small></div>
+      <div class="doc-start">
+        <ExcelIcon aria-hidden="true" />
+        <b>Mục lục hồ sơ</b>
+        <p>Chọn tệp .xlsx, .xlsm hoặc mở liên kết Google Sheets.</p>
+        <div class="actions">
+          <button on:click={onopenexcel}>Mở Excel</button>
+          <button on:click={onopengoogle}>Mở Google Sheet</button>
+        </div>
+      </div>
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="port" role="grid" aria-label="Bảng ô Excel" aria-rowcount={nr} aria-colcount={nc}
@@ -1550,14 +1580,16 @@
       onclose={closeMissingVolumes}/>
   {/if}
   {#if ToolDialog && catalogTask}
+    {#key catalogTask}
     <svelte:component this={ToolDialog}
       {fileName} liveSync={!!info.liveSync}
       {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
-        : {activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
+        : {quickStart,readOnly:!!info.readOnly,activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
           currentSheetId:sheetId,model,syncing:pending>0||!!editMode||(!!info.liveSync&&(syncState.pending>0||syncState.status!=='synced')),
           onrefresh:catalogTask.refresh,onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
       onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
     />
+    {/key}
   {/if}
   <div class="tabline">
     <button title={sheetColorStats.total>0?'Tìm tab · '+sheetColorStats.coloredCount+'/'+sheetColorStats.total+' có màu · '+sheetColorStats.uncoloredCount+' chưa xong':'Tìm tab'} class="counter" on:click={()=>fire(findSheet())} disabled={!info.sheets.length}>{sheetColorStats.coloredCount>0?sheetColorStats.uncoloredCount+' chưa xong':info.sheets.length+' sheet'}</button>
@@ -1658,6 +1690,8 @@
   {working}
   {info}
   {sheetOptions}
+  {model}
+  onfolio={jumpToFolio}
   {doneSheetCount}
   {sheetColorStats}
   bind:sheetStatusFilter
@@ -1691,39 +1725,39 @@
 />
 
 <style>
-  .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:#203246;background:#fbfcfd;font:13px system-ui,sans-serif}
+  .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:var(--ui-text);background:var(--ui-ribbon);font: inherit}
   .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:4px 8px;border-bottom:1px solid var(--ui-border,#e1e5eb);background:var(--ui-ribbon,#f3f4f6);flex:none}
-  .pane-head{padding:3px 8px}
-  .pane-head strong{font:700 11.5px system-ui,sans-serif;letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-muted,#52667a)}
+  .pane-head{padding:3px 12px;min-height:38px}
+  .pane-head strong{font-weight:600;font-size:var(--fs);letter-spacing:.03em;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-muted,#52667a)}
   button,input,textarea{font:inherit;color:inherit;box-sizing:border-box}
-  button,.formula input{min-width:0;background:white;border:1px solid #cbd5de;border-radius:4px;padding:3px 7px;height:27px}
+  button,.formula input{min-width:0;background:var(--ui-surface);border:1px solid var(--ui-border-strong);border-radius:4px;padding:3px 7px;height:27px}
   button{cursor:pointer;white-space:nowrap}
-  button:hover:not(:disabled){background:#e6f0f7;border-color:#8aa8bf}
+  button:hover:not(:disabled){background:var(--ui-hover);border-color:var(--ui-accent-line)}
   button:disabled{opacity:.5;cursor:default}
   .formula{gap:6px}
-  .formula .name-box{display:grid;place-items:center;min-width:68px;height:26px;padding:0 6px;border:1px solid var(--ui-border,#e1e5eb);border-radius:5px;background:#fff;font-size:12px;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ui-text,#213444)}
-  .formula-box{flex:1;min-width:0;display:flex;align-items:center;height:26px;background:#fff;border:1px solid var(--ui-border,#e1e5eb);border-radius:5px;overflow:hidden}
+  .formula .name-box{font-family:var(--mono-font);display:grid;place-items:center;min-width:68px;height:26px;padding:0 6px;border:1px solid var(--ui-border,#e1e5eb);border-radius:5px;background:var(--ui-surface);font-size:var(--fs-mono);font-variant-numeric:tabular-nums;font-weight:600;color:var(--ui-text,#213444)}
+  .formula-box{flex:1;min-width:0;display:flex;align-items:center;height:26px;background:var(--ui-surface);border:1px solid var(--ui-border,#e1e5eb);border-radius:5px;overflow:hidden}
   .formula-box:focus-within{border-color:var(--ui-accent,#107c41)}
-  .formula-box .fx{flex:none;display:grid;place-items:center;height:100%;padding:0 8px;font:italic 600 13px Georgia,serif;color:var(--ui-muted,#52667a);border-right:1px solid #eef0f3;user-select:none}
+  .formula-box .fx{flex:none;display:grid;place-items:center;height:100%;padding:0 8px;font-style:italic;font-weight:600;font-size:var(--fs-head);color:var(--ui-muted,#52667a);border-right:1px solid var(--ui-border);user-select:none}
   .formula .formula-box input{flex:1;height:100%;border:0;border-radius:0;background:transparent;padding:0 8px;outline:0}
-  .body{position:relative;flex:1;min-height:0;background:#eef2f5}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
-  .space{position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
+  .body{position:relative;flex:1;min-height:0;background:var(--ui-canvas)}.port{position:absolute;inset:0;overflow:auto;overflow-anchor:none;outline:none;overscroll-behavior:contain}
+  .space{font-size-adjust:none;color-scheme:light;color:#000;position:relative;user-select:none;touch-action:none;background:white}.data,.rowhead,.colhead,.corner,.knob,.space textarea{position:absolute;box-sizing:border-box}
   .data{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;border-right:1px solid #e2e3e3;border-bottom:1px solid #e2e3e3;padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);line-height:1.15}
   .data.has-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #d97706;border-left:8px solid transparent;pointer-events:none}
   .data.has-resolved-note::after{content:"";position:absolute;top:0;right:0;width:0;height:0;border-top:8px solid #16a34a;border-left:8px solid transparent;pointer-events:none}
-  .note-preview{position:fixed;z-index:45;max-width:280px;padding:7px 9px;border:1px solid #e6b875;border-radius:7px;background:#fffbeb;color:#2c2416;box-shadow:0 8px 22px #1c283e26;pointer-events:none;font:12px/1.4 system-ui,sans-serif}
-  .note-preview-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;font-size:11px;color:#92400e}
-  .note-preview-status{padding:0 5px;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:600}
-  .note-preview-status.resolved{background:#dcfce7;color:#166534}
-  .note-preview-red{padding:0 5px;border-radius:999px;background:#fde8e8;color:#a61b1b;font-weight:600}
-  .note-preview-meta,.note-preview-foot{font-size:11px;color:#78532a;margin-bottom:2px}
+  .note-preview{position:fixed;z-index:45;max-width:280px;padding:7px 9px;border:1px solid var(--ui-border-strong);border-radius:7px;background:var(--ui-warm-soft);color:var(--ui-text);box-shadow:var(--ui-shadow);pointer-events:none;font: inherit}
+  .note-preview-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;font-size:var(--fs-small);color:var(--ui-warm)}
+  .note-preview-status{padding:0 5px;border-radius:999px;background:var(--ui-warm-soft);color:var(--ui-warm);font-weight:600}
+  .note-preview-status.resolved{background:var(--ui-success-soft);color:var(--ui-success)}
+  .note-preview-red{padding:0 5px;border-radius:999px;background:var(--ui-danger-soft);color:var(--ui-danger);font-weight:600}
+  .note-preview-meta,.note-preview-foot{font-size:var(--fs-small);color:var(--ui-warm);margin-bottom:2px}
   .note-preview-foot{margin-top:3px;margin-bottom:0}
   .note-preview p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
   .hide-gridlines .data{border-color:transparent}
   /* Google Sheets web look: light gridlines, 3px side padding, grey headers, blue selection. */
   .space.gsheet .data{border-color:#e2e3e3;padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);line-height:1.15}
   .space.gsheet.hide-gridlines .data{border-color:transparent}
-  .space.gsheet .rowhead,.space.gsheet .colhead,.space.gsheet .corner{background:#f8f9fa;color:#444746;border-color:#c4c7c5;font:11px Roboto,Arial,sans-serif}
+  .space.gsheet .rowhead,.space.gsheet .colhead,.space.gsheet .corner{background:#f8f9fa;color:#444746;border-color:#c4c7c5}
   .space.gsheet .rowhead.hilite,.space.gsheet .colhead.hilite{background:#d3e3fd;color:#041e49;font-weight:600}
   .space.gsheet .selection-outline{border-color:#1a73e8;background:#1a73e81a;box-shadow:none}
   .space.gsheet .knob{background:#1a73e8}
@@ -1733,14 +1767,14 @@
   @keyframes overlay-glow-in{0%{box-shadow:0 0 0 2px #fb923c99,0 0 16px #f97316aa}100%{box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666}}
   .overlay-cell-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #ea580c;background:#ff7a2614;box-shadow:0 0 0 1px #fb923c66,0 0 10px #f9731666;animation:overlay-glow-in .28s ease-out}
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #107c41;background:#107c4110;box-shadow:none}
-  .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #dde2e8;border-bottom:1px solid #dde2e8;background:#f7f8fa;color:#5f6b7a;font:11px system-ui;z-index:2}
-  .colhead.hilite{background:#e6f4ec;color:#107c41;font-weight:600;box-shadow:inset 0 -2px 0 #107c41}.rowhead.hilite{background:#e6f4ec;color:#107c41;font-weight:600;box-shadow:inset -2px 0 0 #107c41}.rowhead.overlay-row{background:#ffe5d0;color:#b83b0a;font-weight:bold;box-shadow:inset 3px 0 0 #ea580c}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
+  .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #dde2e8;border-bottom:1px solid #dde2e8;background:#f7f8fa;color:#5f6b7a;font-size:var(--fs-small);font-family:var(--ui-font);z-index:2}
+  .colhead.hilite{background:var(--ui-success-soft);color:var(--ui-success);font-weight:600;box-shadow:inset 0 -2px 0 #107c41}.rowhead.hilite{background:var(--ui-success-soft);color:var(--ui-success);font-weight:600;box-shadow:inset -2px 0 0 #107c41}.rowhead.overlay-row{background:#ffe5d0;color:#b83b0a;font-weight:bold;box-shadow:inset 3px 0 0 #ea580c}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
   .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#107c4155}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#107c41}.resize-guide.horizontal{height:2px}
   .knob{width:7px;height:7px;background:#107c41;border:1.5px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #107c41;outline-offset:-1px}
   .space textarea{padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.15;border:2px solid #107c41;outline:none;user-select:text}
-  .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
+  .doc-start{position:absolute;inset:0;z-index:1}
   .tabline{border-top:1px solid var(--ui-border,#e1e5eb);border-bottom:0;padding:2px 6px;gap:4px;background:var(--ui-ribbon,#f3f4f6)}
   .tabline>button{background:transparent;border-color:transparent;height:24px;padding:0 6px}
   .tabline>button:hover:not(:disabled){background:var(--ui-hover,#e8ecf1);border-color:transparent}
-  .counter{flex:none;font-size:11px;color:var(--ui-muted,#52667a)}
+  .counter{flex:none;font-size:var(--fs-small);color:var(--ui-muted,#52667a)}
 </style>

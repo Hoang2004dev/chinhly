@@ -480,6 +480,15 @@ test('preview and apply recheck tab, content and prior fill, send coordinates on
   assert.equal((await task.scan({scope:'current'})).rows[0].status,'review');
 });
 
+test('quick scan reads just the active Google Sheets grid once and never writes during preview', async () => {
+  const {book,reads,writes} = mock(24);
+  const task = createHighlightTask(book,'google:test',()=>'17');
+  const preview = await task.scan({scope:'current',columns:['A','B','C','F'],detailed:false,mode:'check'});
+  assert.deepEqual(reads.map(group=>group.map(tab=>tab.id)), [['17']]);
+  assert.deepEqual(preview.rows.map(row=>row.id), ['17']);
+  assert.deepEqual(writes, []);
+});
+
 test('current-tab scope and individual rules only apply to the reviewed selection', async () => {
   const {task,reads,writes} = mock();
   const preview = await task.scan({scope:'current',columns:['C']});
@@ -549,4 +558,51 @@ test('whole-tab background clearing sends a final partial batch and honours canc
   const stopped = await task.clearAll({isCancelled:() => writes.length > 0});
   assert.deepEqual(writes.map(batch => batch.length), [20]);
   assert.equal(stopped.rows.length, 20);
+});
+
+test('read-only Google Sheets can be reviewed and refreshed without offering writes', async () => {
+  const {task,book,writes} = mock(1);
+  book.meta.readOnly = true;
+  const report = await task.scan({detailed:true});
+  assert.equal(report.readOnly, true);
+  const next = await task.refresh(report, ['0']);
+  assert.ok(next.rows[0].issues.some(i => i.blocked === 'locked'));
+  assert.ok(next.rows[0].issues.every(i => ['locked','review'].includes(i.blocked)));
+  assert.deepEqual(next.rows[0].changes, []);
+  await assert.rejects(task.apply(next), /chỉ đọc/);
+  await assert.rejects(task.createReport(), /chỉ đọc/);
+  assert.deepEqual(writes, []);
+});
+
+test('detailed Google checks keep the same columns when rereading and verifying a selective fill', async () => {
+  const {task,reads,writes,sheets} = mock(1);
+  sheets[0].cells.A3 = cell('Năm: 2024');
+  const report = await task.scan({detailed:true,columns:['B','C','G']});
+  const next = await task.refresh(report, ['0']);
+  assert.ok(next.rows[0].issues.some(i => i.address === 'G5' && i.suggestion));
+  const result = await task.apply(next, {selection:new Map([['0',new Set(['B5'])]])});
+  assert.equal(result.rows[0].status, 'applied');
+  assert.deepEqual(writes, [[{id:'0',changes:[{r:5,c:2}]}]]);
+  assert.ok(reads.length >= 4);
+  assert.ok(reads.flat().every(tab => tab.detailed));
+});
+
+test('a failed refresh blocks a stale Report until each affected sheet has been reread', async () => {
+  const {task,api,tabs,sheets} = mock(2);
+  const read = api.gsheetReadHighlights;
+  const preview = await task.scan();
+  api.gsheetReadHighlights = async () => { throw Error('Mất kết nối'); };
+  await assert.rejects(task.refresh(preview, ['0']), /Mất kết nối/);
+  await assert.rejects(task.createReport(), /kiểm tra lại/);
+  api.gsheetReadHighlights = read;
+  const other = await task.refresh(preview, ['1']);
+  await assert.rejects(task.createReport(), /kiểm tra lại/);
+  sheets[0].cells.B5 = cell('1/QĐ');
+  await task.refresh(other, ['0']);
+  api.gsheetCreateIssueReport = async (spreadsheetId, report) => {
+    assert.equal(report.rows.length, 5);
+    const tab = {id:'100',name:report.title};
+    return {...tab,info:{spreadsheetId,active:tab.id,sheets:[...tabs,tab]}};
+  };
+  assert.equal((await task.createReport()).id, '100');
 });

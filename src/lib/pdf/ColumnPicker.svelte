@@ -92,13 +92,13 @@
     flex: 1 1 auto;
     height: 26px;
     padding: 0 7px;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .col-quick button[aria-pressed='true'] {
-    background: #e2f0e8;
-    border-color: #9dbdad;
-    color: #235d49;
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent-line);
+    color: var(--ui-accent-hover);
     font-weight: 600;
   }
 
@@ -131,29 +131,29 @@
     padding: 0 6px;
     border: 1px solid transparent;
     border-radius: 4px;
-    background: #fff;
+    background: var(--ui-surface);
     cursor: pointer;
-    font-size: 12px;
-    color: #213444;
+    font-size: var(--fs);
+    color: var(--ui-text);
     user-select: none;
   }
 
   .col-menu label.col-check:hover {
-    background: #edf5fa;
-    border-color: #8facbf;
+    background: var(--ui-hover);
+    border-color: var(--ui-accent-line);
   }
 
   .col-menu label.col-check.active {
-    background: #e2f0e8;
-    border-color: #9dbdad;
-    color: #235d49;
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent-line);
+    color: var(--ui-accent-hover);
     font-weight: 600;
   }
 
   .col-menu label.col-check input {
     width: auto;
     margin: 0;
-    accent-color: #235d49;
+    accent-color: var(--ui-accent-hover);
     cursor: pointer;
   }
 </style>

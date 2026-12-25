@@ -421,7 +421,7 @@
     margin: 2px 0;
   }
   .cf-label {
-    font-size: 12px;
+    font-size: var(--fs);
     font-weight: 600;
     color: var(--ui-muted, #52667a);
     margin-right: 2px;
@@ -436,7 +436,7 @@
     border-radius: 999px;
     background: var(--ui-surface, #fff);
     color: var(--ui-text, #213444);
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     cursor: pointer;
     white-space: nowrap;
   }

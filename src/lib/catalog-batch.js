@@ -385,26 +385,27 @@ async function applyPlans(source, report, prior, key, storage, options) {
 export function createCatalogTask(book, key, tool) {
   const {storage, label} = tool;
   let last = null, prior = null, busy = false, settings;
-  async function run(fn) {
+  async function run(fn, allowReadOnly = false) {
     if (busy) throw Error('Đang xử lý ' + label + '.');
     if (!key) throw Error('Không xác định được bảng. Hãy mở lại tệp.');
     busy = true;
-    const execute = (provider, tabs) => fn({
+    const execute = (provider, tabs, readOnly) => fn({
+      readOnly: !!readOnly,
       tabs, liveSync:!!book.liveSync, activeSheetId:tool.activeSheetId,
       get settings() { return settings; },
-      read:group => tool.read(provider, group),
+      read:group => tool.read(provider, group, settings),
       write:(batch, restore) => tool.write(provider, batch, restore),
-      plan:(sheet, original) => tool.plan(sheet, settings, original),
+      plan:(sheet, original) => tool.plan(readOnly ? {...sheet, protected:true} : sheet, settings, original),
       acceptTab:tool.acceptTab,
       verify:tool.verify,
       select:tool.select,
       serialize:tool.serialize
     });
     try {
-      if (book.liveSync) return await book.withCatalogBatch(source => execute(source, source.tabs));
+      if (book.liveSync) return await book.withCatalogBatch(source => execute(source, source.tabs, source.readOnly), allowReadOnly);
       const info = await book.info();
-      if (info.readOnly) throw Error('Tệp Excel đang ở chế độ chỉ đọc.');
-      return await execute(book, info.sheets);
+      if (info.readOnly && !allowReadOnly) throw Error('Tệp Excel đang ở chế độ chỉ đọc.');
+      return await execute(book, info.sheets, info.readOnly);
     } finally { busy = false; }
   }
   function scan(options = {}, restore = false) {
@@ -415,9 +416,10 @@ export function createCatalogTask(book, key, tool) {
         throw Error('Chưa có bản sao lưu STT cho bảng này trên máy.');
       settings = tool.settings(options, prior);
       const report = await preview(source, options, prior);
+      if (source.readOnly) report.readOnly = true;
       if (!report.cancelled) last = report;
       return report;
-    });
+    }, tool.allowReadOnlyScan);
   }
   // Kiểm tra lại vài tab sau khi người dùng sửa. Chỉ đọc và không khóa bảng;
   // khi ghi, apply vẫn đọc lại và so dấu vân tay như bình thường.
@@ -425,16 +427,21 @@ export function createCatalogTask(book, key, tool) {
     if (busy || !settings) throw Error('Đang xử lý ' + label + '.');
     const tabs = report.rows.filter(row => ids.includes(row.id)).map(tabRef);
     const using = settings;
-    const sheets = tabs.length ? await tool.read(book, tabs) : [];
-    const plans = new Map();
-    for (const tab of tabs) {
-      const sheet = sheets.find(s => s.id === tab.id);
-      if (sheet?.name !== tab.name) throw Error('Tab đã đổi tên hoặc bị xóa.');
-      plans.set(tab.id, await tool.plan(sheet, using));
-    }
-    const next = {...report, rows:report.rows.map(row => plans.get(row.id) || row)};
-    if (last === report) last = next;
-    return next;
+    busy = true;
+    try {
+      const plans = new Map();
+      for (const group of groups(tabs)) {
+        const sheets = await tool.read(book, group, using);
+        for (const tab of group) {
+          const sheet = sheets.find(s => s.id === tab.id);
+          if (sheet?.name !== tab.name) throw Error('Tab đã đổi tên hoặc bị xóa.');
+          plans.set(tab.id, await tool.plan(report.readOnly ? {...sheet, protected:true} : sheet, using));
+        }
+      }
+      const next = {...report, rows:report.rows.map(row => plans.get(row.id) || row)};
+      if (last === report) last = next;
+      return next;
+    } finally { busy = false; }
   }
   return {
     refresh,
@@ -442,6 +449,7 @@ export function createCatalogTask(book, key, tool) {
     ...(storage ? {restorePreview: options => scan(options, true)} : {}),
     apply(report, options = {}) {
       return run(async source => {
+        if (report?.readOnly) throw Error('Kết quả quét chỉ đọc. Hãy quét lại trước khi ghi.');
         if (!last || report !== last || report.cancelled || report.restore !== !!prior)
           throw Error('Hãy quét lại trước khi ghi.');
         last = null;

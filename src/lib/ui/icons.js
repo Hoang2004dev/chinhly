@@ -1,4 +1,6 @@
 // Fluent UI System Icons (MIT). Vite chỉ đóng gói những icon được liệt kê ở đây.
+export { default as SidebarIcon } from '~icons/fluent/panel-left-20-regular';
+export { default as HomeIcon } from '~icons/fluent/home-20-regular';
 export { default as ExcelIcon } from '~icons/fluent/document-table-20-regular';
 export { default as CloudIcon } from '~icons/fluent/cloud-sync-20-regular';
 export { default as UploadIcon } from '~icons/fluent/cloud-arrow-up-20-regular';

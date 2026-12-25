@@ -134,7 +134,7 @@ mod tests {
         ]}]})
     }
     fn tab(id: &str, name: &str) -> CatalogTab {
-        CatalogTab { id: id.into(), name: name.into() }
+        CatalogTab { id: id.into(), name: name.into(), detailed: false }
     }
 
     #[test]

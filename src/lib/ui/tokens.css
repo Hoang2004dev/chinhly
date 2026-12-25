@@ -1,25 +1,79 @@
-/* Token giao diện desktop kiểu WPS Office: đổi màu, cỡ, bo góc tại đây. */
+/* Dùng phông hệ thống và thang chữ của Kiri cho toàn bộ giao diện, kể cả menu dựng ở body. */
 :root {
-  --ui-ribbon: #f3f4f6;
-  --ui-surface: #ffffff;
-  --ui-border: #e1e5eb;
-  --ui-border-strong: #cdd4de;
-  --ui-text: #213444;
-  --ui-muted: #52667a;
-  --ui-hover: #e8ecf1;
-  --ui-press: #dce2ea;
-  --ui-accent: #107c41;
-  --ui-accent-hover: #0d6635;
-  --ui-accent-soft: #e6f4ec;
-  --ui-accent-line: #a7d4ba;
-  --ui-warm: #d9730d;
-  --ui-danger: #a1281d;
-  --ui-focus: #2177a6;
-  --ui-radius: 4px;
-  --ui-radius-popup: 6px;
+  --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --mono-font: ui-monospace, "SF Mono", Menlo, monospace;
+  --fs-small: 11px;
+  --fs: 12px;
+  --fs-mono: 11.5px;
+  --fs-head: 14px;
+  --fs-title: 18px;
+  --ui-radius: 6px;
+  --ui-radius-popup: 8px;
   --ui-control: 26px;
-  --ui-icon: 18px;
-  --ui-font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --ui-icon: 16px;
+
+  color-scheme: light;
+  --ui-bg: #f5f7fa;
+  --ui-side: #edf0f5;
+  --ui-ribbon: #f3f5f9;
+  --ui-surface: #ffffff;
+  --ui-canvas: #e9eef3;
+  --ui-border: #dde3eb;
+  --ui-border-strong: #c5cfd9;
+  --ui-text: #0f1419;
+  --ui-muted: #5e6773;
+  --ui-hover: #e4eaf2;
+  --ui-press: #dce5ee;
+  --ui-accent: #0b5ed7;
+  --ui-accent-hover: #0a58ca;
+  --ui-accent-soft: #e6f1fe;
+  --ui-accent-line: #94bce8;
+  --ui-action: #0d6efd;
+  --ui-action-hover: #0b5ed7;
+  --ui-success: #1e7a57;
+  --ui-success-soft: #e4f5ee;
+  --ui-warm: #8a6100;
+  --ui-warm-soft: #fff3db;
+  --ui-danger: #b42318;
+  --ui-danger-soft: #fceae9;
+  --ui-danger-action: #b42318;
+  --ui-danger-action-hover: #8c1d18;
+  --ui-focus: var(--ui-accent);
   --ui-shadow: 0 8px 24px #1c283e29;
-  --ui-card-shadow: 0 1px 3px #0f172a12;
+  --ui-backdrop: #1c283e47;
+  accent-color: var(--ui-accent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ui-bg: #0f1419;
+  --ui-side: #121920;
+  --ui-ribbon: #1e252d;
+  --ui-surface: #171d24;
+  --ui-canvas: #10171c;
+  --ui-border: #2a313a;
+  --ui-border-strong: #414c59;
+  --ui-text: #f2f0eb;
+  --ui-muted: #98a1ac;
+  --ui-hover: #26303a;
+  --ui-press: #303c48;
+  --ui-accent: #6ea8fe;
+  --ui-accent-hover: #92c6ff;
+  --ui-accent-soft: #152c43;
+  --ui-accent-line: #315e8e;
+  --ui-success: #3fb68b;
+  --ui-success-soft: #12362d;
+  --ui-danger: #f87171;
+  --ui-danger-soft: #412126;
+  --ui-warm: #ffc23d;
+  --ui-warm-soft: #332b1e;
+  --ui-shadow: 0 8px 24px #0005;
+  --ui-backdrop: #050a10a6;
+  scrollbar-color: var(--ui-border-strong) transparent;
+}
+
+:where(.ribbon, .ui-popup, .ui-tip, .pane-head, .formula, .tabline, .sheet-switch,
+       .pdf-pane > header, .overlay-bar, .pdf-foot, .statusbar, .doc-start, .tool-dialog, .fix) {
+  color: var(--ui-text);
+  font-variant-numeric: tabular-nums;
 }

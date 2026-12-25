@@ -351,7 +351,7 @@
     min-width: 0;
   }
   button {
-    font: 12px "Segoe UI", system-ui, sans-serif;
+    font: inherit;
     color: inherit;
     box-sizing: border-box;
     cursor: pointer;
@@ -369,51 +369,51 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    background: #fff;
-    border: 1px solid #cbd5de;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border-strong);
     border-radius: 4px;
     padding: 0 7px;
   }
   .done-btn,
   .match-btn {
-    font-size: 11px;
-    color: #42596b;
+    font-size: var(--fs-small);
+    color: var(--ui-muted);
   }
   .done-btn.is-done {
-    background: #e6f4ec;
-    border-color: #88bfa1;
-    color: #1c6b43;
+    background: var(--ui-success-soft);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-success);
     font-weight: 600;
   }
   .done-btn.is-sheet-done {
-    background: #e5e7eb;
-    border-color: #6b7280;
-    color: #111827;
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-text);
   }
   .match-btn.is-on {
-    background: #e2effa;
-    border-color: #93bedf;
-    color: #165685;
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent-line);
+    color: var(--ui-accent);
     font-weight: 600;
   }
   .icon-btn {
     width: 26px;
     padding: 0;
-    color: #36566f;
+    color: var(--ui-muted);
   }
   .nav-btn {
     width: 22px;
     padding: 0;
-    font-size: 13px;
+    font-size: var(--fs);
   }
   .counter-btn {
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
-    color: #24577c;
+    color: var(--ui-accent);
     font-variant-numeric: tabular-nums;
   }
   .folder-btn.pick-empty {
-    color: #24577c;
+    color: var(--ui-accent);
     padding: 0 9px;
   }
   .folder-btn:hover:enabled,
@@ -422,8 +422,8 @@
   .nav-btn:hover:enabled,
   .done-btn:hover:enabled,
   .match-btn:hover:enabled {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--ui-hover);
+    border-color: var(--ui-accent-line);
   }
   button:disabled {
     opacity: 0.45;
@@ -438,7 +438,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    scrollbar-color: #c5ccd2 transparent;
+    scrollbar-color: var(--ui-border-strong) transparent;
     overscroll-behavior-x: contain;
     padding: 1px 2px;
   }
@@ -446,7 +446,7 @@
     height: 4px;
   }
   .pdf-tabs::-webkit-scrollbar-thumb {
-    background: #c5ccd2;
+    background: var(--ui-border-strong);
   }
   .pdf-tabs::-webkit-scrollbar-track {
     background: transparent;
@@ -464,38 +464,38 @@
     border-bottom: 2px solid transparent;
     border-radius: 4px 4px 0 0;
     background: transparent;
-    color: #3c4043;
+    color: var(--ui-muted);
     user-select: none;
   }
   .pdf-tab:not(.current):hover:enabled {
-    background: #e8edf1;
+    background: var(--ui-hover);
   }
   .pdf-tab.current {
-    background: #e2effa;
-    color: #165685;
-    border-bottom-color: #1f74b0;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent);
+    border-bottom-color: var(--ui-accent);
     font-weight: 600;
   }
   .pdf-tab.done:not(.current) {
-    color: #216e47;
+    color: var(--ui-success);
     border-bottom-color: #7cc09b;
   }
   .pdf-tab.sheet-done:not(.current) {
-    background: #eef1f4;
-    color: #111827;
-    border-bottom-color: #111827;
+    background: var(--ui-hover);
+    color: var(--ui-text);
+    border-bottom-color: var(--ui-text);
   }
   .pdf-tab.current.sheet-done {
-    border-bottom-color: #111827;
+    border-bottom-color: var(--ui-text);
   }
   .done-mark {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 700;
-    color: #1f7b4c;
+    color: var(--ui-success);
   }
   .pdf-tab.sheet-done .done-mark {
-    color: #111827;
+    color: var(--ui-text);
   }
   .seen-dot {
     flex: none;
@@ -505,12 +505,12 @@
     background: #3583c1;
   }
   .pdf-tab.loading {
-    background: #fff6dc;
-    color: #85561c;
+    background: var(--ui-warm-soft);
+    color: var(--ui-warm);
     border-bottom-color: #c88d25;
   }
   .pdf-tab:focus-visible {
-    outline: 2px solid #2177a6;
+    outline: 2px solid var(--ui-focus);
     outline-offset: -2px;
   }
   .tab-name {
@@ -528,15 +528,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
-    color: #6b7d8c;
+    font-size: var(--fs);
+    color: var(--ui-muted);
     padding: 0 4px;
   }
   .pdf-finder {
     width: min(460px, 92vw);
     max-height: 78dvh;
     padding: 14px;
-    border: 1px solid #c3d0db;
+    border: 1px solid var(--ui-border-strong);
     border-radius: 8px;
     box-shadow: 0 12px 32px #1c283e2b;
   }
@@ -549,16 +549,16 @@
   }
   .finder-head h3 {
     margin: 0;
-    font-size: 15px;
-    color: #1f4766;
+    font-size: var(--fs-head);
+    color: var(--ui-text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .finder-head span {
     flex: none;
-    font-size: 12px;
-    color: #5e7282;
+    font-size: var(--fs);
+    color: var(--ui-muted);
     font-variant-numeric: tabular-nums;
   }
   .finder-search {
@@ -574,10 +574,10 @@
     gap: 2px;
     max-height: 48dvh;
     overflow: auto;
-    border: 1px solid #dfe6ec;
+    border: 1px solid var(--ui-border);
     border-radius: 5px;
     padding: 4px;
-    background: #fbfcfd;
+    background: var(--ui-ribbon);
   }
   .finder-filters {
     display: flex;
@@ -586,16 +586,16 @@
   }
   .finder-filters button {
     padding: 3px 9px;
-    border: 1px solid #cbd5de;
+    border: 1px solid var(--ui-border-strong);
     border-radius: 999px;
-    background: #fff;
-    font-size: 11.5px;
-    color: #465b6c;
+    background: var(--ui-surface);
+    font-size: var(--fs-small);
+    color: var(--ui-muted);
   }
   .finder-filters button.active {
-    background: #e2effa;
-    border-color: #8fbbe0;
-    color: #165685;
+    background: var(--ui-accent-soft);
+    border-color: var(--ui-accent-line);
+    color: var(--ui-accent-hover);
     font-weight: 600;
   }
   .finder-row {
@@ -605,17 +605,17 @@
     border-radius: 4px;
   }
   .finder-row.picked {
-    background: #e2effa;
-    color: #165685;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent-hover);
   }
   .finder-row.active .finder-name {
     font-weight: 650;
   }
   .finder-row.done .finder-name {
-    color: #1f6944;
+    color: var(--ui-success);
   }
   .finder-row.sheet-done .finder-name {
-    color: #111827;
+    color: var(--ui-text);
   }
   .finder-pick {
     flex: 1 1 0;
@@ -634,32 +634,32 @@
     flex: none;
     width: 24px;
     height: 24px;
-    border: 1px solid #cbd5de;
+    border: 1px solid var(--ui-border-strong);
     border-radius: 4px;
-    background: #fff;
-    color: #6b7d8c;
-    font-size: 12px;
+    background: var(--ui-surface);
+    color: var(--ui-muted);
+    font-size: var(--fs);
     line-height: 1;
     padding: 0;
   }
   .finder-done-btn.is-done {
-    background: #e6f4ec;
-    border-color: #88bfa1;
-    color: #1c6b43;
+    background: var(--ui-success-soft);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-success);
     font-weight: 700;
   }
   .finder-done-btn.is-sheet-done {
-    background: #e5e7eb;
-    border-color: #6b7280;
-    color: #111827;
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
+    color: var(--ui-text);
   }
   .finder-meta em.done-pill {
-    background: #e3f4ea;
-    color: #1c6b43;
+    background: var(--ui-success-soft);
+    color: var(--ui-success);
   }
   .finder-meta em.sheet-done-pill {
-    background: #e5e7eb;
-    color: #111827;
+    background: var(--ui-hover);
+    color: var(--ui-text);
   }
   .finder-name {
     min-width: 0;
@@ -671,23 +671,23 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
-    color: #5d7080;
+    font-size: var(--fs-small);
+    color: var(--ui-muted);
     font-variant-numeric: tabular-nums;
   }
   .finder-meta em {
     font-style: normal;
     padding: 1px 6px;
     border-radius: 10px;
-    background: #d7ebf9;
-    color: #165685;
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent-hover);
     font-weight: 600;
   }
   .finder-empty {
     margin: 12px;
     text-align: center;
-    color: #6b7d8c;
-    font-size: 12.5px;
+    color: var(--ui-muted);
+    font-size: var(--fs);
   }
   .finder-actions {
     display: flex;

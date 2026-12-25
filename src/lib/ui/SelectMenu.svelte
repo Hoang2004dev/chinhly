@@ -239,26 +239,26 @@
 </span>
 
 <style>
-  .ui-select{position:relative;display:inline-flex;min-width:0;max-width:100%;height:32px;vertical-align:middle;font-size:13px;font-weight:400;color:#213444}
-  .ui-select.sm{height:var(--ui-control);font-size:12px}
-  .ui-select .field{flex:1;display:flex;align-items:center;gap:7px;width:100%;min-width:0;height:100%;min-height:0;margin:0;padding:0 9px;border:1px solid var(--ui-border-strong);border-radius:6px;background:#fff;color:inherit;font:inherit;text-align:left;transition:border-color .12s,box-shadow .12s}
+  .ui-select{position:relative;display:inline-flex;min-width:0;max-width:100%;height:32px;vertical-align:middle;font-size:var(--fs);font-weight:400;color:var(--ui-text)}
+  .ui-select.sm{height:var(--ui-control);font-size:var(--fs)}
+  .ui-select .field{flex:1;display:flex;align-items:center;gap:7px;width:100%;min-width:0;height:100%;min-height:0;margin:0;padding:0 9px;border:1px solid var(--ui-border-strong);border-radius:6px;background:var(--ui-surface);color:inherit;font:inherit;text-align:left;transition:border-color .12s,box-shadow .12s}
   .ui-select.sm .field{padding:0 7px;border-radius:4px}
-  .ui-select .field:hover:enabled{background:#fff;border-color:#8facbf}
-  .ui-select.open .field,.ui-select .field:focus-visible{outline:0;border-color:var(--ui-focus);box-shadow:0 0 0 2px #2177a633}
+  .ui-select .field:hover:enabled{background:var(--ui-surface);border-color:var(--ui-muted)}
+  .ui-select.open .field,.ui-select .field:focus-visible{outline:0;border-color:var(--ui-focus);box-shadow:0 0 0 2px var(--ui-accent-soft)}
   .ui-select.disabled{opacity:.55}
   .ui-select .field:disabled{opacity:1}
-  .ui-select .placeholder{color:#5b6b7b}
+  .ui-select .placeholder{color:var(--ui-muted)}
   .ui-select .field .text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font-size:inherit}
-  .chevron{flex:none;color:#5b6b7b;transition:transform .12s}
+  .chevron{flex:none;color:var(--ui-muted);transition:transform .12s}
   .open .chevron,.open .arrow svg{transform:rotate(180deg)}
   .ui-select input.field,.ui-select.sm input.field{padding-right:22px}
   .ui-select .field.right{text-align:right;font-variant-numeric:tabular-nums}
-  .ui-select .arrow{position:absolute;right:1px;top:1px;bottom:1px;display:grid;place-items:center;width:20px;height:auto;min-width:0;min-height:0;padding:0;border:0;border-radius:3px;background:transparent;color:#5b6b7b}
+  .ui-select .arrow{position:absolute;right:1px;top:1px;bottom:1px;display:grid;place-items:center;width:20px;height:auto;min-width:0;min-height:0;padding:0;border:0;border-radius:3px;background:transparent;color:var(--ui-muted)}
   .ui-select .arrow:hover:enabled{background:var(--ui-hover)}
 
-  .ui-select .menu{position:fixed;inset:auto;z-index:100;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 16px));margin:0;padding:4px;flex-direction:column;overflow:hidden;border:1px solid #bbcbd8;border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:#213444;font-size:inherit;font-weight:400;text-align:left;white-space:normal;display:flex}
-  .ui-select .search{flex:none;width:100%;height:30px;margin:0 0 4px;padding:0 8px;border:1px solid #d5dfe6;border-radius:5px;background:#f8fafc;font:inherit}
-  .ui-select .search:focus{outline:0;border-color:#2177a6}
+  .ui-select .menu{position:fixed;inset:auto;z-index:100;box-sizing:border-box;width:max-content;max-width:min(420px,calc(100vw - 16px));margin:0;padding:4px;flex-direction:column;overflow:hidden;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-popup);background:var(--ui-surface);box-shadow:var(--ui-shadow);color:var(--ui-text);font-size:inherit;font-weight:400;text-align:left;white-space:normal;display:flex}
+  .ui-select .search{flex:none;width:100%;height:30px;margin:0 0 4px;padding:0 8px;border:1px solid var(--ui-border);border-radius:5px;background:var(--ui-ribbon);font:inherit}
+  .ui-select .search:focus{outline:0;border-color:var(--ui-focus)}
   /* WebKit collapses this list to zero height with flex: 1 when measuring the popover. */
   .ui-select .choices{display:block;flex:0 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
   .ui-select .option{display:flex;align-items:center;gap:8px;min-height:29px;padding:5px 8px;border-radius:5px;color:inherit;font-size:inherit;cursor:pointer;user-select:none}
@@ -268,11 +268,11 @@
   .ui-select .option.active{background:var(--ui-hover)}
   .ui-select .option[aria-selected='true']{color:var(--ui-accent-hover);font-weight:600}
   .ui-select .option[aria-disabled='true']{opacity:.45;cursor:default}
-  .ui-select small{display:block;font-size:11.5px;font-weight:400;color:#5b6b7b}
+  .ui-select small{display:block;font-size:var(--fs-small);font-weight:400;color:var(--ui-muted)}
   .check{flex:none;visibility:hidden;color:var(--ui-accent)}
   .option[aria-selected='true'] .check{visibility:visible}
   .dot{flex:none;width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1px #0f172a33}
   .dot.blank{visibility:hidden}
-  .ui-select .empty{display:block;padding:12px;text-align:center;color:#5b6b7b;font-size:inherit}
+  .ui-select .empty{display:block;padding:12px;text-align:center;color:var(--ui-muted);font-size:inherit}
   @media (prefers-reduced-motion:reduce){.ui-select .field,.chevron{transition:none}}
 </style>
