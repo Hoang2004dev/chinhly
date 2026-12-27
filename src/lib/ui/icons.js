@@ -22,6 +22,7 @@ export { default as SerialIcon } from '~icons/fluent/text-number-list-ltr-20-reg
 export { default as MissingIcon } from '~icons/fluent/document-error-20-regular';
 export { default as FormatCatalogIcon } from '~icons/fluent/table-settings-20-regular';
 export { default as SortIcon } from '~icons/fluent/arrow-sort-20-regular';
+export { default as TabColorIcon } from '~icons/fluent/color-20-regular';
 export { default as PrintIcon } from '~icons/fluent/document-print-20-regular';
 export { default as SwapPanesIcon } from '~icons/fluent/arrow-swap-20-regular';
 export { default as SplitIcon } from '~icons/fluent/layout-column-two-20-regular';
@@ -60,6 +61,9 @@ export { default as FillDownIcon } from '~icons/fluent/arrow-down-20-regular';
 export { default as ColumnWidthIcon } from '~icons/fluent/table-resize-column-20-regular';
 export { default as RowHeightIcon } from '~icons/fluent/table-resize-row-20-regular';
 export { default as FitRowsIcon } from '~icons/fluent/arrow-autofit-height-20-regular';
+export { default as FitColsIcon } from '~icons/fluent/arrow-autofit-width-20-regular';
+export { default as EyeIcon } from '~icons/fluent/eye-20-regular';
+export { default as EyeOffIcon } from '~icons/fluent/eye-off-20-regular';
 export { default as RowIcon } from '~icons/fluent/table-insert-row-20-regular';
 export { default as ColumnIcon } from '~icons/fluent/table-insert-column-20-regular';
 export { default as InsertAboveIcon } from '~icons/fluent/table-stack-above-20-regular';

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 
-const COLUMNS: [u32; 4] = [1, 2, 3, 6];
+const COLUMNS: [u32; 5] = [1, 2, 3, 6, 8];
 const READ_FIELDS: &str = "spreadsheetId,sheets(properties(sheetId,title,hidden,sheetType,gridProperties(rowCount,columnCount)),merges,\
     protectedRanges(range,warningOnly,unprotectedRanges),\
     data(startRow,startColumn,rowData(values(userEnteredValue,formattedValue,effectiveValue,userEnteredFormat(backgroundColor,backgroundColorStyle,numberFormat(type,pattern))))))";
@@ -189,7 +189,7 @@ fn compact_sheet(tab: &CatalogTab, grid: CatalogGrid) -> Result<HighlightSheet, 
                 last = r;
             }
             // Preserve the exact displayed values for the checked columns.
-            // Quick scans only need presence for D:E and G:H.
+            // Quick scans only need presence for D:E and G.
             let (display, fill) = if tab.detailed || COLUMNS.contains(&c) {
                 (text, fill_color(&cell["userEnteredFormat"]))
             } else if present {
@@ -254,7 +254,7 @@ fn write_requests(batches: &mut [HighlightBatch]) -> Result<Vec<Value>, String> 
         let mut regions: Vec<GSheetMerge> = Vec::new();
         for ch in &batch.changes {
             if !(FIRST_ROW..=MAX_ROWS).contains(&ch.r) || !COLUMNS.contains(&ch.c) {
-                return Err("Chỉ được tô nền cột A, B, C và F từ dòng 5 đến 100.000.".into());
+                return Err("Chỉ được tô nền cột A, B, C, F và H từ dòng 5 đến 100.000.".into());
             }
             if let Some(run) = regions.last_mut().filter(|run| run.c1 == ch.c) {
                 if run.r2 == ch.r {
@@ -374,9 +374,11 @@ mod tests {
         assert_eq!(data["protected"], false);
         assert_eq!(data["merges"][0], json!({"r1":5,"r2":6,"c1":4,"c2":5}));
         let cells = &data["cells"];
-        for key in ["E5", "G5", "H5", "H7"] {
+        for key in ["E5", "G5"] {
             assert_eq!(cells[key], json!({"text":"1","fill":""}));
         }
+        assert_eq!(cells["H5"], json!({"text":"0","fill":""}));
+        assert_eq!(cells["H7"], json!({"text":"record","fill":""}));
         assert_eq!(cells["A5"]["text"], " 004 ");
         assert_eq!(cells["A6"]["text"], "heading");
         assert_eq!(cells["B5"]["text"], " 03/UBND ");
@@ -538,11 +540,11 @@ mod tests {
         assert!(tab.cells["F5"].locked);
         assert!(tab.cells["F7"].locked);
         assert!(!tab.cells["G5"].locked);
-        assert!(!tab.cells["H7"].locked);
+        assert!(tab.cells["H7"].locked);
         assert!(!tab.cells.contains_key("B6"));
         data["sheets"][0]["protectedRanges"] = json!([
             {"range":{"startColumnIndex":3,"endColumnIndex":5}},
-            {"range":{"startColumnIndex":6}}
+            {"range":{"startColumnIndex":6,"endColumnIndex":7}}
         ]);
         let outside = read(data.clone()).unwrap();
         assert!(!outside.protected);
@@ -601,7 +603,8 @@ mod tests {
     }
     #[test]
     fn reject_wrong_columns_duplicate_targets_extra_fields_and_oversized_batches() {
-        for c in [0, 4, 5, 7, 8, 9, u32::MAX] {
+        assert!(requests(json!([{"r":5,"c":8}])).is_ok());
+        for c in [0, 4, 5, 7, 9, u32::MAX] {
             assert!(requests(json!([{"r":5,"c":1},{"r":5,"c":c}])).is_err());
         }
         for bad in [

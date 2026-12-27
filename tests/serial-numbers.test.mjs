@@ -281,3 +281,86 @@ test('a failed active tab refresh blocks subsequent edits instead of reusing sta
   assert.equal(client.structureBusy,false);
   await assert.rejects(task.scan(),/tải lại/);
 });
+
+test('large live scans pack 40 eligible tabs per request, run remaining batches in parallel and preserve order', async () => {
+  const {task, source, sheets, tabs, reads} = fixture(130);
+  // Insert 10 non-digit tabs scattered through the list; they must not fragment 40-tab read batches.
+  for (let i = 0; i < 10; i++) {
+    tabs.splice(i * 10, 0, {id:`skip-${i}`, name:`Ghi chú ${i}`});
+  }
+  let inFlight = 0, maxInFlight = 0;
+  source.readSerials = async input => {
+    reads.push(input.map(t => t.id));
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    // Delay earlier parallel batches longer than later ones to verify output ordering.
+    const delay = reads.length === 2 ? 30 : reads.length === 3 ? 15 : 5;
+    await new Promise(r => setTimeout(r, delay));
+    inFlight--;
+    return input.map(({id}) => structuredClone(sheets[Number(id)]));
+  };
+  const report = await task.scan();
+  // 130 eligible tabs -> 40 + 40 + 40 + 10 = 4 batches total (batch 1 probes alone, batches 2..4 run concurrently).
+  assert.deepEqual(reads.map(batch => batch.length), [40, 40, 40, 10]);
+  assert.ok(maxInFlight >= 2, `expected concurrent reads after warm-up, saw maxInFlight=${maxInFlight}`);
+  assert.equal(report.rows.length, 140);
+  assert.deepEqual(report.rows.map(r => r.id), tabs.map(t => t.id));
+  assert.equal(report.rows.filter(r => r.status === 'skipped').length, 10);
+  assert.equal(report.rows.filter(r => r.status === 'ready').length, 130);
+});
+
+test('replan recalculates skipBlanks from cached snapshots with zero extra reads and still applies safely', async () => {
+  const {task, sheets:[sheet], reads, writes} = fixture(1);
+  delete sheet.cells.B7;
+  sheet.cells.A7 = cell(91);
+  delete sheet.cells.A6;
+  const first = await task.scan({skipBlanks:false});
+  assert.equal(reads.length, 1);
+  assert.equal(first.rows[0].changes.find(c => c.r === 7).value, 3);
+
+  const replanned = await task.replan({skipBlanks:true});
+  assert.equal(reads.length, 1, 'replan must not perform any network read');
+  assert.equal(replanned.skipBlanks, true);
+  assert.deepEqual(replanned.rows[0].changes.map(c => [c.r, c.value]), [[6, 2], [8, 3], [9, 4]]);
+
+  const applied = await task.apply(replanned);
+  assert.deepEqual(statuses(applied), ['applied']);
+  assert.equal(writes.length, 1);
+  assert.equal(sheet.cells.A7.raw, '91');
+  const inverse = await task.restorePreview();
+  assert.equal(inverse.skipBlanks, true);
+});
+
+test('serial scan supports current, range, tabs and tabColors scopes', async () => {
+  const {sheets, tabs, reads, storage, source} = fixture(6);
+  tabs[0].color = '#000000';
+  tabs[1].color = '#000000';
+  tabs[2].color = '#FFFF00';
+  tabs[3].color = '';
+  tabs[4].color = '#FFFF00';
+  tabs[5].color = '#FF0000';
+  const book = {liveSync:true, withCatalogBatch:fn => fn(source)};
+  let active = '3';
+  const task = createSerialTask(book, key, storage, () => active);
+
+  const current = await task.scan({scope:'current'});
+  assert.deepEqual(current.rows.map(r => r.id), ['3']);
+  assert.deepEqual(reads.at(-1).map(t => t.id), ['3']);
+
+  const rangeYellow = await task.scan({scope:'range', fromId:'1', toId:'4', tabColors:['#FFFF00']});
+  assert.deepEqual(rangeYellow.rows.map(r => r.id), ['2', '4']);
+  assert.deepEqual(reads.at(-1).map(t => t.id), ['2', '4']);
+  assert.equal(rangeYellow.fromName, '1-2');
+  assert.equal(rangeYellow.toName, '1-5');
+
+  const uncolored = await task.scan({scope:'all', tabColors:['']});
+  assert.deepEqual(uncolored.rows.map(r => r.id), ['3']);
+
+  const picked = await task.scan({scope:'tabs', tabIds:['0', '5']});
+  assert.deepEqual(picked.rows.map(r => r.id), ['0', '5']);
+  const applied = await task.apply(picked);
+  assert.deepEqual(statuses(applied), ['applied', 'applied']);
+  assert.equal(sheets[0].cells.A7.raw, '3');
+  assert.equal(sheets[5].cells.A7.raw, '3');
+  assert.equal(sheets[1].cells.A7.raw, '5');
+});

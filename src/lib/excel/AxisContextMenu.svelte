@@ -5,7 +5,8 @@
   import MenuItems from '../ui/MenuItems.svelte';
   import { returnFocus } from '../ui/popups.js';
   import {
-    CommentIcon, DeleteColumnIcon, DeleteIcon, DeleteRowIcon, InsertAboveIcon, InsertBelowIcon, InsertLeftIcon, InsertRightIcon, ResolveIcon
+    CommentIcon, DeleteColumnIcon, DeleteIcon, DeleteRowIcon, EyeIcon, EyeOffIcon,
+    InsertAboveIcon, InsertBelowIcon, InsertLeftIcon, InsertRightIcon, ResolveIcon
   } from '../ui/icons.js';
 
   /** { kind: 'row' | 'col', anchor, cellTarget } hoặc null khi đóng. */
@@ -13,10 +14,16 @@
   export let region = { r1: 1, c1: 1, r2: 1, c2: 1 };
   export let colReason = '';
   export let rowReason = '';
+  export let editReason = '';
   export let rowError = '';
   export let status = '';
   export let working = false;
+  export let canHideCols = false;
+  export let adjacentHidden = [];
+  export let allHidden = [];
   export let onaction = () => {};
+  export let onhidecols = () => {};
+  export let onshowcols = () => {};
   export let oncomment = () => {};
   export let onresolvecomment = () => {};
   export let ondeletecomment = () => {};
@@ -24,9 +31,23 @@
   /** Phần tử nhận lại focus khi menu đóng (lưới ô). */
   export let restore = null;
 
+  function formatCols(cols) {
+    if (!cols?.length) return '';
+    const parts = [];
+    let start = cols[0], prev = cols[0];
+    for (let i = 1; i <= cols.length; i++) {
+      const cur = cols[i];
+      if (cur === prev + 1) { prev = cur; continue; }
+      parts.push(start === prev ? letters(start) : letters(start) + '–' + letters(prev));
+      start = prev = cur;
+    }
+    return parts.join(', ');
+  }
+
   $: isCol = axisMenu?.kind === 'col';
   $: cellTarget = axisMenu?.cellTarget || null;
   $: axisReason = isCol ? colReason : rowReason;
+  $: colCount = region.c2 - region.c1 + 1;
   $: heading = cellTarget ? 'Ô ' + cellTarget.address
     : isCol ? (colReason ? 'Thao tác cột' : region.c1 === region.c2 ? 'Cột ' + letters(region.c1) : 'Các cột ' + letters(region.c1) + '–' + letters(region.c2))
     : rowReason ? 'Thao tác hàng' : region.r1 === region.r2 ? 'Hàng ' + region.r1 : 'Các hàng ' + region.r1 + '–' + region.r2;
@@ -40,9 +61,34 @@
     { separator: true }
   ];
   $: blocked = !!axisReason || working;
+  $: visibilityBlocked = !!editReason || working;
+  $: colVisibilityItems = !isCol ? [] : [
+    { separator: true },
+    {
+      label: colCount > 1 ? `Ẩn ${colCount} cột đã chọn` : 'Ẩn cột ' + letters(region.c1),
+      icon: EyeOffIcon,
+      disabled: blocked || !canHideCols,
+      onselect: () => onhidecols()
+    },
+    ...(adjacentHidden.length ? [{
+      label: adjacentHidden.length === 1
+        ? 'Hiện cột ' + letters(adjacentHidden[0])
+        : 'Hiện cột ' + formatCols(adjacentHidden),
+      icon: EyeIcon,
+      disabled: visibilityBlocked,
+      onselect: () => onshowcols(adjacentHidden)
+    }] : []),
+    ...(allHidden.length && allHidden.length > adjacentHidden.length ? [{
+      label: `Hiện tất cả cột đang ẩn (${allHidden.length})`,
+      icon: EyeIcon,
+      disabled: visibilityBlocked,
+      onselect: () => onshowcols(allHidden)
+    }] : [])
+  ];
   $: axisItems = [
     { label: isCol ? 'Chèn cột bên trái' : 'Chèn hàng phía trên', icon: isCol ? InsertLeftIcon : InsertAboveIcon, disabled: blocked, onselect: () => onaction(axisMenu.kind, 'before') },
     { label: isCol ? 'Chèn cột bên phải' : 'Chèn hàng phía dưới', icon: isCol ? InsertRightIcon : InsertBelowIcon, disabled: blocked, onselect: () => onaction(axisMenu.kind, 'after') },
+    ...colVisibilityItems,
     { separator: true },
     { label: isCol ? 'Xóa cột đã chọn' : 'Xóa hàng đã chọn', icon: isCol ? DeleteColumnIcon : DeleteRowIcon, danger: true, disabled: blocked, onselect: () => onaction(axisMenu.kind, 'delete') }
   ];

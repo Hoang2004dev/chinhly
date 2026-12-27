@@ -5,7 +5,7 @@ use crate::google_sheets::{
 };
 use crate::gsheet_catalog::{CatalogFormatOptions, CatalogFormatReport};
 use crate::gsheet_grid::GridOperation;
-use crate::gsheet_model::{CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
+use crate::gsheet_model::{BatchTabColorResult, CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
 use crate::local_excel_pdf::{export_workbook_sheets_pdf, pack_pdf_parts, LocalExportControl};
 use crate::pdf_folder::{natural_cmp, scan_folder, scan_pdf_folder};
 use crate::pdf_progress::{PdfProgress, PdfProgressStore};
@@ -938,6 +938,16 @@ async fn gsheet_clear_tab_colors(
     api.clear_tab_colors(&spreadsheet_id, &items).await
 }
 
+#[tauri::command]
+async fn gsheet_batch_tab_colors(
+    spreadsheet_id: String,
+    items: Vec<TabColorExpectation>,
+    target_color: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<BatchTabColorResult> {
+    api.batch_tab_colors(&spreadsheet_id, &items, &target_color).await
+}
+
 const MAX_PDF: usize = 1 << 30;
 
 fn safe_pdf_name(raw: &str) -> String {
@@ -1195,6 +1205,7 @@ pub fn run() {
             read_excel_batch_file,
             gsheet_export_pdf,
             gsheet_clear_tab_colors,
+            gsheet_batch_tab_colors,
             export_local_excel_pdfs,
             cancel_local_excel_pdf,
             save_pdf_file,

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const FIRST_ROW: u32 = 5;
 pub(super) const MAX_TABS: usize = 20;
+pub(super) const MAX_READ_TABS: usize = 40;
 pub(super) const MAX_CHANGES: usize = 50_000;
 
 #[derive(Deserialize)]
@@ -32,8 +33,8 @@ pub(super) fn sheet_number(id: &str) -> Result<i32, String> {
 }
 
 pub(super) fn read_filters(tabs: &[CatalogTab]) -> Result<Value, String> {
-    if !(1..=MAX_TABS).contains(&tabs.len()) {
-        return Err("Mỗi lượt đọc cần từ 1 đến 20 tab.".into());
+    if !(1..=MAX_READ_TABS).contains(&tabs.len()) {
+        return Err("Mỗi lượt đọc cần từ 1 đến 40 tab.".into());
     }
     let mut seen = HashSet::new();
     let mut filters = Vec::with_capacity(tabs.len());
@@ -113,7 +114,7 @@ pub(super) struct CatalogGrid<'a> {
 }
 
 fn catalog_grid<'a>(tab: &CatalogTab, sheet: &'a mut Value) -> Result<CatalogGrid<'a>, String> {
-    sheet.sort_all_objects();
+    // serde_json uses BTreeMap (no preserve_order), so object keys are already canonically sorted.
     let props = &sheet["properties"];
     if props["title"].as_str() != Some(tab.name.as_str())
         || props["hidden"] == true

@@ -3,7 +3,7 @@
   import '../ui/tool-dialog.css';
   import SelectMenu from '../ui/SelectMenu.svelte';
   import { isCatalogTab, MAX_WRITE, tabsInRange } from '../catalog-batch.js';
-  import { QUICK_COLUMNS } from '../catalog-highlights.js';
+  import { allowedColumns, DOC_TYPES } from '../catalog-highlights.js';
   import { eligibleTabs, toggleTab } from '../catalog-format.js';
   import { tabColorKey, tabColorLabel } from '../tab-color-filter.js';
   import {
@@ -32,9 +32,10 @@
   let dialog, heading, panelList;
   let step = 'select', phase = '', stopping = false, progress = {}, message = '', error = '';
   // Bước 1
+  let docType = 'van_ban_di';
   let detailed = false;
-  const scopeColumns = full => full ? Object.keys(KINDS) : [...QUICK_COLUMNS];
-  let scope = 'current', columns = scopeColumns(false), chosen = new Set(), anchor = '', query = '', color = 'all';
+  const scopeColumns = (type, full) => [...allowedColumns(type, full)];
+  let scope = 'current', columns = scopeColumns(docType, false), chosen = new Set(), anchor = '', query = '', color = 'all';
   let fromId, toId, selectedColors = null;
   let confirmClear = false;
   // Bước 2–3. mode: 'check' tìm lỗi · 'clear' tìm ô đang nền đỏ
@@ -48,26 +49,48 @@
   const dirty = new Set();
 
   try {
-    const saved = quickStart ? {} : JSON.parse(localStorage.getItem(STORE) || '{}');
-    if (saved.scope === 'all') scope = 'all';
-    detailed = saved.detailed === true;
-    columns = scopeColumns(detailed);
-    const kept = columns.filter(k => saved.columns?.includes?.(k));
-    if (kept.length) columns = kept;
+    const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
+    if (saved.docType === 'van_ban_di' || saved.docType === 'tu_phap_ho_tich') docType = saved.docType;
+    if (!quickStart) {
+      if (saved.scope === 'all') scope = 'all';
+      detailed = saved.detailed === true;
+    }
+    columns = scopeColumns(docType, detailed);
+    if (!quickStart) {
+      const kept = columns.filter(k => saved.columns?.includes?.(k));
+      if (kept.length) columns = kept;
+    }
   } catch { /* dùng mặc định */ }
   function remember() {
-    try { localStorage.setItem(STORE, JSON.stringify({ scope: scope === 'all' ? 'all' : 'current', detailed, columns })); } catch { /* không bắt buộc */ }
+    try { localStorage.setItem(STORE, JSON.stringify({ scope: scope === 'all' ? 'all' : 'current', docType, detailed, columns })); } catch { /* không bắt buộc */ }
+  }
+
+  function chooseDocType(nextType) {
+    if (docType === nextType) return;
+    const prevAllowed = scopeColumns(docType, detailed);
+    const nextAllowed = scopeColumns(nextType, detailed);
+    const hadAll = prevAllowed.every(k => columns.includes(k));
+    docType = nextType;
+    confirmClear = false;
+    if (hadAll) {
+      columns = nextAllowed;
+    } else {
+      const kept = nextAllowed.filter(k => columns.includes(k) || (nextType === 'tu_phap_ho_tich' && k === 'H'));
+      columns = kept.length ? kept : nextAllowed;
+    }
   }
 
   function chooseMode(full) {
     if (detailed === full) return;
     detailed = full;
-    columns = scopeColumns(full);
+    columns = scopeColumns(docType, full);
   }
 
   $: busy = !!phase || refreshing;
   $: viewOnly = readOnly || report?.readOnly;
-  $: availableColumns = scopeColumns(detailed);
+  $: isCivil = docType === 'tu_phap_ho_tich';
+  $: activeDocLabel = DOC_TYPES[report?.docType || docType] || DOC_TYPES.van_ban_di;
+  $: availableColumns = scopeColumns(docType, detailed);
   $: numbered = sheets.filter(isCatalogTab);
   $: tabOptions = numbered.map(t => ({ value: t.id, label: t.name, dot: t.color }));
   $: colorTabs = scope === 'range' ? tabsInRange(numbered, fromId, toId) : numbered;
@@ -239,7 +262,7 @@
   const scan = (nextMode, saveOptions = true) => work('scan', async options => {
     clearResults(); confirmClear = false; mode = nextMode;
     if (saveOptions) remember();
-    const next = await onscan({ ...target(), columns: nextMode === 'clear' ? [...QUICK_COLUMNS] : [...columns], detailed: nextMode === 'check' && detailed, mode: nextMode, ...options });
+    const next = await onscan({ ...target(), docType, columns: nextMode === 'clear' ? scopeColumns(docType, false) : [...columns], detailed: nextMode === 'check' && detailed, mode: nextMode, ...options });
     if (stopping || next.cancelled) { message = 'Đã dừng quét. Chưa sửa gì.'; step = 'select'; return; }
     report = next;
     selection = selectAll(next.rows);
@@ -461,20 +484,42 @@
         <div class="bar small"><span class="tip">Giữ Shift khi bấm để chọn cả dãy.</span></div>
       {/if}
 
+      <div class="doc-types" role="group" aria-label="Loại hồ sơ kiểm tra">
+        <button type="button" class:on={!isCivil} aria-pressed={!isCivil} disabled={busy} on:click={() => chooseDocType('van_ban_di')}>
+          <b>Văn bản đi</b>
+          <small>Không có cột H · Quét A, B, C, F hoặc chuyên sâu A–G</small>
+        </button>
+        <button type="button" class:on={isCivil} aria-pressed={isCivil} disabled={busy} on:click={() => chooseDocType('tu_phap_ho_tich')}>
+          <b>Tư pháp hộ tịch</b>
+          <small>Có thêm cột H · Hồ sơ kèm theo (1, 2, 3, GSK, Tờ khai…)</small>
+        </button>
+      </div>
+
       <div class="modes" role="group" aria-label="Chế độ kiểm tra">
-        <button type="button" aria-pressed={!detailed} disabled={busy} on:click={() => chooseMode(false)}>Quét nhanh · A, B, C, F</button>
-        <button type="button" aria-pressed={detailed} disabled={busy} on:click={() => chooseMode(true)}>Kiểm tra chuyên sâu A–H</button>
+        <button type="button" aria-pressed={!detailed} disabled={busy} on:click={() => chooseMode(false)}>
+          {isCivil ? 'Quét nhanh · A, B, C, F, H' : 'Quét nhanh · A, B, C, F'}
+        </button>
+        <button type="button" aria-pressed={detailed} disabled={busy} on:click={() => chooseMode(true)}>
+          {isCivil ? 'Kiểm tra chuyên sâu A–H' : 'Kiểm tra chuyên sâu A–G'}
+        </button>
       </div>
       <fieldset class="opts checks">
-        <legend>Nội dung kiểm tra</legend>
+        <legend>Nội dung kiểm tra · {DOC_TYPES[docType]}</legend>
         {#each availableColumns as id (id)}
           {@const [name, hint] = KINDS[id]}
-          <label><input type="checkbox" value={id} bind:group={columns} disabled={busy} /><span><b>{id} · {name}</b><small>{detailed ? DETAIL_HINTS[id] || hint : hint}</small></span></label>
+          {@const desc = id === 'D' && !isCivil ? 'Loại văn bản, chính tả, họ tên và trích yếu trùng.' : (detailed ? DETAIL_HINTS[id] || hint : hint)}
+          <label><input type="checkbox" value={id} bind:group={columns} disabled={busy} /><span><b>{id} · {name}</b><small>{desc}</small></span></label>
         {/each}
       </fieldset>
 
       {#if detailed}
-        <small>Đọc năm ở A3, tiêu đề H4 và hồ sơ từ dòng 5. Đối chiếu gợi ý với PDF trước khi sửa. Chỉ tô được các lỗi ở A, B, C, F.</small>
+        <small>
+          {#if isCivil}
+            Đọc năm ở A3, tiêu đề H4 và hồ sơ từ dòng 5. Đối chiếu gợi ý với PDF trước khi sửa. Có thể tô đỏ các lỗi ở A, B, C, F, H.
+          {:else}
+            Đọc năm ở A3 và hồ sơ từ dòng 5. Đối chiếu gợi ý với PDF trước khi sửa. Chỉ tô được các lỗi ở A, B, C, F.
+          {/if}
+        </small>
       {/if}
       {#if !viewOnly}
       <details class="tools">
@@ -484,7 +529,7 @@
           <button type="button" disabled={busy || !targetCount} on:click={() => scan('clear')}>Tìm ô nền đỏ để bỏ màu…</button>
           {#if liveSync}<button type="button" disabled={busy || !clearCount} on:click={() => (confirmClear = true)}>Bỏ mọi màu nền…</button>{/if}
         </div>
-        <small>Nền đỏ là màu do bước “Tô đỏ” ở đây tạo ra, thuộc các cột A, B, C, F.</small>
+        <small>Nền đỏ là màu do bước “Tô đỏ” ở đây tạo ra, thuộc các cột {isCivil ? 'A, B, C, F, H' : 'A, B, C, F'}.</small>
         {#if confirmClear}
           <div class="note warn" role="alert">
             Xóa mọi màu nền trên {fmt(clearCount)} sheet, kể cả màu tô thủ công và màu tiêu đề. Không hoàn tác được bằng Ctrl+Z.
@@ -495,6 +540,7 @@
       {/if}
     {:else}
       <p class="lead" role="status">
+        <span class="doc-badge">{activeDocLabel}</span>
         {#if step === 'done'}
           {mode === 'clear' ? 'Đã bỏ nền đỏ' : 'Đã tô đỏ'} <b>{fmt(appliedCells)}</b> ô trên <b>{fmt(painted.size)}</b> sheet.{!liveSync && appliedCells ? ' Nhấn Ctrl+S để lưu, Ctrl+Z để hoàn tác.' : ''}
         {:else if counts.all}
@@ -619,9 +665,12 @@
   .audit .chip.done { color: var(--ui-success); background: var(--ui-success-soft); }
   .audit .file { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .scopes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .scopes button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; height: auto; padding: 9px 12px; border-radius: 8px; text-align: left; white-space: normal; }
-  .scopes button.on { border-color: var(--ui-accent-line); background: var(--ui-accent-soft); box-shadow: inset 0 0 0 1px var(--ui-accent-line); }
-  .scopes small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .scopes button, .doc-types button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; height: auto; padding: 9px 12px; border-radius: 8px; text-align: left; white-space: normal; }
+  .scopes button.on, .doc-types button.on { border-color: var(--ui-accent-line); background: var(--ui-accent-soft); box-shadow: inset 0 0 0 1px var(--ui-accent-line); }
+  .doc-types button.on b { color: var(--ui-accent-hover); }
+  .scopes small, .doc-types small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-badge { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--ui-accent-line); background: var(--ui-accent-soft); color: var(--ui-accent-hover); font-size: var(--fs-small); font-weight: 600; vertical-align: baseline; }
   .tab-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: center; gap: 8px 16px; }
   .tab-range label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 6px; }
   .colors .bar { margin: 8px 0; gap: 8px; }
@@ -693,7 +742,7 @@
     .audit .file { display: none; }
   }
   @media (max-width: 640px) {
-    .audit .checks, .tab-range { grid-template-columns: minmax(0, 1fr); }
+    .audit .checks, .tab-range, .doc-types { grid-template-columns: minmax(0, 1fr); }
     .tab-range b { padding-left: 58px; }
   }
 </style>

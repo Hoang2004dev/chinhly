@@ -78,6 +78,7 @@ export class LocalWorkbookProvider {
   sortTabs(before, after) { return this.client.sortTabs(before, after); }
   printTabs() { return this.client.printTabs(); }
   clearTabColors(items) { return this.client.clearTabColors(items); }
+  setTabColors(items, targetColor) { return this.client.setTabColors(items, targetColor); }
   undo() { return this.client.undo(); }
   redo() { return this.client.redo(); }
   markSaved(keepHistory = false) { return this.client.markSaved(keepHistory); }

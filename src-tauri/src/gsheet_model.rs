@@ -382,6 +382,92 @@ pub struct TabColorResult {
     pub skipped: Vec<String>,
 }
 
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTabColorResult {
+    pub updated: Vec<String>,
+    pub unchanged: Vec<String>,
+    pub kept: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+fn validate_hex_color(color: &str) -> Result<(), String> {
+    if color.is_empty() {
+        return Ok(());
+    }
+    let b = color.as_bytes();
+    if b.len() != 7 || b[0] != b'#' || !b[1..].iter().all(u8::is_ascii_hexdigit) {
+        return Err("Màu tab không hợp lệ.".into());
+    }
+    Ok(())
+}
+
+fn build_tab_color_request(sheet_id: i64, target_color: &str) -> Value {
+    if target_color.is_empty() {
+        return serde_json::json!({
+            "updateSheetProperties": {
+                "properties": {"sheetId": sheet_id},
+                "fields": "tabColorStyle,tabColor"
+            }
+        });
+    }
+    let channel = |start| u8::from_str_radix(&target_color[start..start + 2], 16).unwrap() as f64 / 255.0;
+    serde_json::json!({
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": sheet_id,
+                "tabColorStyle": {
+                    "rgbColor": {
+                        "red": channel(1),
+                        "green": channel(3),
+                        "blue": channel(5)
+                    }
+                }
+            },
+            "fields": "tabColorStyle"
+        }
+    })
+}
+
+/// Đổi màu đồng loạt các tab khớp đúng tên và màu kỳ vọng lúc chọn.
+/// `target_color` rỗng để bỏ màu tab, hoặc mã hex `#RRGGBB` để đặt màu mới.
+pub fn plan_batch_tab_colors(
+    json: &Value,
+    items: &[TabColorExpectation],
+    target_color: &str,
+) -> Result<(Vec<Value>, BatchTabColorResult), String> {
+    let target = target_color.trim();
+    validate_hex_color(target)?;
+    let current = map_print_tabs(json);
+    let mut result = BatchTabColorResult::default();
+    let mut requests = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        if !seen.insert(item.id.as_str()) {
+            continue;
+        }
+        let Some(tab) = current.iter().find(|t| t.id == item.id && t.name == item.name) else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        if !tab.color.eq_ignore_ascii_case(item.color.trim()) {
+            result.kept.push(item.name.clone());
+            continue;
+        }
+        if tab.color.eq_ignore_ascii_case(target) {
+            result.unchanged.push(item.name.clone());
+            continue;
+        }
+        let Ok(sheet_id) = tab.id.parse::<i64>() else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        requests.push(build_tab_color_request(sheet_id, target));
+        result.updated.push(item.name.clone());
+    }
+    Ok((requests, result))
+}
+
 /// Chỉ xóa màu tab khi tab còn đúng tên và vẫn giữ đúng màu lúc xuất PDF.
 pub fn plan_clear_tab_colors(json: &Value, items: &[TabColorExpectation]) -> (Vec<Value>, TabColorResult) {
     let current = map_print_tabs(json);
@@ -1368,5 +1454,58 @@ mod print_tab_tests {
         assert_eq!(result.skipped, ["1-03"]);
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1], json!({"updateSheetProperties": {"properties": {"sheetId": 4}, "fields": "tabColorStyle,tabColor"}}));
+    }
+
+    #[test]
+    fn batches_tab_color_changes_with_expected_color_guards_and_uncolored_tabs() {
+        let body = json!({"sheets": [
+            {"properties": {"sheetId": 1, "title": "1-01", "index": 0, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 2, "title": "1-02", "index": 1}},
+            {"properties": {"sheetId": 3, "title": "1-03", "index": 2, "tabColorStyle": {"rgbColor": {"green": 1.0}}}},
+            {"properties": {"sheetId": 4, "title": "1-04 moi", "index": 3, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 5, "title": "1-05", "index": 4, "hidden": true, "tabColorStyle": {"rgbColor": {"red": 1.0}}}}
+        ]});
+        let item = |id: &str, name: &str, color: &str| TabColorExpectation {
+            id: id.into(),
+            name: name.into(),
+            color: color.into(),
+        };
+        let items = [
+            item("1", "1-01", "#ff0000"),
+            item("1", "1-01", "#ff0000"),
+            item("2", "1-02", ""),
+            item("3", "1-03", "#00ff00"),
+            item("3", "1-03", "#ff0000"),
+            item("4", "1-04", "#ff0000"),
+            item("5", "1-05", "#FF0000"),
+        ];
+        let (requests, result) = plan_batch_tab_colors(&body, &items, "#00FF00").unwrap();
+        assert_eq!(result.updated, ["1-01", "1-02", "1-05"]);
+        assert_eq!(result.unchanged, ["1-03"]);
+        assert!(result.kept.is_empty());
+        assert_eq!(result.skipped, ["1-04"]);
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[0].pointer("/updateSheetProperties/properties/tabColorStyle/rgbColor/green"),
+            Some(&json!(1.0))
+        );
+        assert_eq!(
+            requests[2].pointer("/updateSheetProperties/properties/sheetId"),
+            Some(&json!(5))
+        );
+
+        let mismatch = [item("3", "1-03", "#ff0000")];
+        let (req_m, res_m) = plan_batch_tab_colors(&body, &mismatch, "#000000").unwrap();
+        assert!(req_m.is_empty());
+        assert_eq!(res_m.kept, ["1-03"]);
+
+        let clear_items = [item("1", "1-01", "#ff0000"), item("2", "1-02", "")];
+        let (req_c, res_c) = plan_batch_tab_colors(&body, &clear_items, "").unwrap();
+        assert_eq!(res_c.updated, ["1-01"]);
+        assert_eq!(res_c.unchanged, ["1-02"]);
+        assert_eq!(req_c, [json!({"updateSheetProperties": {"properties": {"sheetId": 1}, "fields": "tabColorStyle,tabColor"}})]);
+
+        assert!(plan_batch_tab_colors(&body, &items, "red").is_err());
+        assert!(plan_batch_tab_colors(&body, &items, "#12345").is_err());
     }
 }

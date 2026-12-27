@@ -125,12 +125,56 @@ test('skips blank separators, headings, non-numeric tabs, hidden tails and unbou
   Object.assign(sheet.cells,{A3:cell(99),B6:cell('  '),A7:cell(2),B7:cell('3'),C7:cell('01/01/2024'),
     H8:cell('1'),D9:cell('Người ký'),A12:cell(5)});
   sheet.merges=[{r1:9,r2:9,c1:4,c2:8}];
-  const plan=await planHighlights(sheet);
-  assert.deepEqual(addresses(plan),['F5','F7','A8','B8','C8','F8']);
-  assert.match(plan.issues[0].reason,/F7/);
+  // Văn bản đi ignores column H so H8 does not create a record row.
+  const vbdPlan=await planHighlights(sheet,{docType:'van_ban_di'});
+  assert.deepEqual(addresses(vbdPlan),['F5','F7']);
+  // Tư pháp hộ tịch includes column H so H8 is treated as a record row.
+  const civilPlan=await planHighlights(sheet,{docType:'tu_phap_ho_tich',columns:['A','B','C','F']});
+  assert.deepEqual(addresses(civilPlan),['F5','F7','A8','B8','C8','F8']);
+  assert.match(civilPlan.issues[0].reason,/F7/);
   assert.equal((await planHighlights({...sheet,name:'DANH MỤC'})).status,'skipped');
   assert.equal((await planHighlights({...sheet,truncated:true})).status,'skipped');
   assert.equal((await planHighlights({...sheet,cells:{A5:cell(1)}})).status,'empty');
+});
+
+test('Tư pháp hộ tịch quick scan checks H (accepts numbers + labels like GSK, Tờ khai; allows empty H on 1-folio rows; flags blank on multi-folio/malformed/duplicates)', async () => {
+  const validValues = ['1', '1, 2, 4, 5', '1,2,4,5', '1, 2, 3, GSK, Tờ khai', 'GSK, Tờ khai', '1, 2, BHYT', 'Tờ khai số 1, 2', '', '   '];
+  const okSheet = example(0, validValues.length);
+  validValues.forEach((v, i) => {
+    const r = 5 + i;
+    okSheet.cells['F' + r] = cell(i === validValues.length - 1 ? `${r}-${r}` : String(r));
+    okSheet.cells['H' + r] = cell(v);
+  });
+  const okPlan = await planHighlights(okSheet, { docType: 'tu_phap_ho_tich', columns: ['H'] });
+  assert.equal(okPlan.status, 'correct');
+
+  const badCases = [
+    ['1-2', ''],
+    ['3-5', '   '],
+    ['', ''],
+    ['6', '1, 1'],
+    ['7-8', '1, 01, 2'],
+    ['9', '1; 2'],
+    ['10-11', '1, , 2'],
+    ['12-13', ', 1, 2'],
+    ['14-15', '1, 2,'],
+    ['16', '1 2'],
+    ['17', '#REF!']
+  ];
+  const badSheet = example(0, badCases.length);
+  badCases.forEach(([f, h], i) => {
+    badSheet.cells['F' + (5 + i)] = cell(f);
+    badSheet.cells['H' + (5 + i)] = cell(h);
+  });
+  const badPlan = await planHighlights(badSheet, { docType: 'tu_phap_ho_tich', columns: ['H'] });
+  assert.deepEqual(addresses(badPlan), badCases.map((_, i) => 'H' + (5 + i)));
+  assert.equal(badPlan.issues[0].blank, true);
+  assert.match(badPlan.issues[0].reason, /Thiếu hồ sơ kèm theo/);
+  assert.match(badPlan.issues[3].reason, /Trùng mã/);
+  assert.match(badPlan.issues[5].reason, /dấu phẩy/);
+  assert.match(badPlan.issues[10].reason, /Công thức/);
+  await assert.rejects(planHighlights(badSheet, { docType: 'van_ban_di', columns: ['H'] }), /Cột kiểm tra không hợp lệ/);
+  await assert.rejects(planHighlights(badSheet, { docType: 'invalid' }), /Loại hồ sơ/);
 });
 
 test('a red, locked, merged or missing erroneous cell is reported without another write', async () => {
@@ -175,7 +219,8 @@ function mock(count = 4) {
         for (const change of changes) {
           assert.deepEqual(Object.keys(change).sort(),['c','r']);
           const address=String.fromCharCode(64+change.c)+change.r;
-          assert.ok(['B5','C6','A7','F5','F6'].includes(address));
+          assert.ok(['B5','C6','A7','F5','F6','H5','H6','H7'].includes(address));
+          cells[address] ??= cell('');
           cells[address].fill=red;
         }
       }
@@ -585,6 +630,36 @@ test('detailed Google checks keep the same columns when rereading and verifying 
   assert.deepEqual(writes, [[{id:'0',changes:[{r:5,c:2}]}]]);
   assert.ok(reads.length >= 4);
   assert.ok(reads.flat().every(tab => tab.detailed));
+});
+
+test('Google Sheets highlights and clears column H in Tư pháp hộ tịch while Văn bản đi leaves H untouched', async () => {
+  const {task,sheets,api,writes} = mock(1);
+  const {cells} = sheets[0];
+  cells.H5 = cell('1, 2, 3, GSK, Tờ khai');
+  cells.H6 = cell('');
+  cells.H7 = cell('1, 1');
+  const preview = await task.scan({docType:'tu_phap_ho_tich', columns:['H']});
+  assert.deepEqual(addresses(preview.rows[0]), ['H6','H7']);
+  assert.match(buildIssueReport(preview).summary, /Tư pháp hộ tịch.*Cột H/);
+  assert.equal(buildIssueReport(preview).rows[0].column, 'Hồ sơ kèm theo');
+  const applied = await task.apply(preview);
+  assert.equal(applied.rows[0].status, 'applied');
+  assert.deepEqual(writes, [[{id:'0', changes:[{r:6,c:8},{r:7,c:8}]}]]);
+  assert.equal(cells.H6.fill, red);
+  assert.equal(cells.H7.fill, red);
+  api.gsheetWriteHighlights = async (_id, batches) => {
+    writes.push(batches);
+    for (const batch of batches) for (const {r,c} of batch.changes)
+      cells[String.fromCharCode(64+c)+r].fill = '';
+  };
+  const vbdClear = await task.scan({mode:'clear', docType:'van_ban_di'});
+  assert.equal(vbdClear.rows[0].issues.length, 0);
+  const civilClear = await task.scan({mode:'clear', docType:'tu_phap_ho_tich'});
+  assert.deepEqual(civilClear.rows[0].issues.map(i => i.address), ['H6','H7']);
+  const cleared = await task.apply(civilClear);
+  assert.equal(cleared.rows[0].status, 'applied');
+  assert.equal(cells.H6.fill, '');
+  assert.equal(cells.H7.fill, '');
 });
 
 test('a failed refresh blocks a stale Report until each affected sheet has been reread', async () => {

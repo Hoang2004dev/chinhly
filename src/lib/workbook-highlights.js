@@ -2,7 +2,7 @@ import { catalogBase, catalogFingerprint, commitCatalog } from './workbook-catal
 import { ref } from './workbook-xml.js';
 
 const HIGHLIGHT = '#EA3323';
-const TARGET_COLUMNS = [1, 2, 3, 6];
+const TARGET_COLUMNS = [1, 2, 3, 6, 8];
 const LAST_TARGET = Math.max(...TARGET_COLUMNS);
 const BUILTIN_DATES = {14:'dd/mm/yyyy',15:'dd-mmm-yy',16:'dd-mmm',17:'mmm-yy',22:'dd/mm/yyyy h:mm'};
 
@@ -60,7 +60,7 @@ async function highlightView(model, sheet, detailed) {
         if (detailed && (edit ?? original)?.formula) cells[address].formula = true;
       }
     } else if (text.trim()) {
-      // Keep D:E and G:H presence for record and merge detection.
+      // Keep D:E and G presence for record and merge detection.
       cells[address] = present;
     }
     const raw = edit?.value ?? original?.xlsxNumber ?? original?.raw ?? '';

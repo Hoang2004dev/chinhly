@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planHighlights } from '../src/lib/catalog-highlights.js';
 
-function scan(data, columns, extra = {}) {
+function scan(data, columns, extra = {}, options = {}) {
   const cells = { A3: { text: 'Năm: 2024' } };
   for (const [address, value] of Object.entries(data)) {
     cells[address] = typeof value === 'object' ? value : { text: String(value) };
   }
   return planHighlights({ id:'1', name:'1-1', signature:'s', maxCol:8, merges:[], cells, ...extra },
-    { detailed:true, columns });
+    { detailed:true, columns, ...options });
 }
 
 const addresses = row => row.issues.map(issue => issue.address);
@@ -67,19 +67,38 @@ test('folio gaps distinguish proposed ranges, missing pages and isolated transcr
   assert.match((await byColumn('F',['1-270','271','281'])).issues[0].reason, /7\/8/);
 });
 
-test('titles, names, agencies and attachments are review-only, including the H4 recommendation', async () => {
+test('titles, names, agencies and H4 are review-only while H data errors are fillable in Tư pháp hộ tịch', async () => {
   const row = await scan({
-    D5:'Về việc đăng ký khai sinh cho Nguyễn Văn An', E5:'UBND xã Minh An', H5:'1,2,3,4, giấy ủy quyền',
-    D6:'Về việc đăng ký kết hôn giữa Nguyễn Văn An', E6:'Nguyễn Văn An', H6:'1,01,BHYT',
-    D7:'Về việc đăng ký lại khai sinh cho NGUYỄN VĂN BÌNH', E7:'UBND', H7:'1;2'
-  }, ['D','E','H']);
-  assert.deepEqual(addresses(row), ['H4','D6','E6','H6','D7','E7','H7']);
+    D5:'Về việc đăng ký khai sinh cho Nguyễn Văn An', E5:'UBND xã Minh An', F5:'1-3', H5:'1, 2, 3, GSK, Tờ khai',
+    D6:'Về việc đăng ký kết hôn giữa Nguyễn Văn An', E6:'Nguyễn Văn An', F6:'4-6', H6:'1,01,BHYT',
+    D7:'Về việc đăng ký lại khai sinh cho NGUYỄN VĂN BÌNH', E7:'UBND', F7:'7-9', H7:'1;2',
+    D8:'Về việc đăng ký khai sinh cho Lê Thị Cúc', E8:'UBND xã Minh An', F8:'10-12', H8:'',
+    D9:'Về việc đăng ký khai sinh cho Phạm Văn Dũng', E9:'UBND xã Minh An', F9:'13-15', H9:'1, 2, BHYT',
+    D10:'Về việc đăng ký khai sinh cho Võ Văn Em', E10:'UBND xã Minh An', F10:'16', H10:''
+  }, ['D','E','H'], {}, { docType:'tu_phap_ho_tich' });
+  assert.deepEqual(addresses(row), ['H4','D6','E6','H6','D7','E7','H7','H8','H9']);
   assert.equal(row.issues[0].suggestion, 'Hồ sơ kèm theo');
+  assert.equal(row.issues[0].blocked, 'review');
   assert.match(row.issues[3].reason, /Trùng mã.*Bảo Hiểm/);
-  assert.equal(row.status, 'review');
-  const admin = await scan({ B5:'1/BC', D5:'Thông báo', D6:'Thông báo', H6:2 }, ['D','H']);
-  assert.equal(admin.issues[0].suggestion, 'MSHSKT');
-  assert.match(admin.issues[1].reason, /ký hiệu BC.*Trùng/);
+  assert.match(row.issues[7].reason, /Thiếu hồ sơ kèm theo/);
+  assert.equal(row.issues[8].blocked, 'review');
+  assert.deepEqual(row.changes.map(i => i.address), ['H6','H7','H8']);
+  assert.equal(row.status, 'ready');
+});
+
+test('Văn bản đi detailed scan excludes column H and skips civil-status title templates', async () => {
+  await assert.rejects(
+    scan({ B5:'1/BC', D5:'Thông báo', H5:'1, 2' }, ['D','H'], {}, { docType:'van_ban_di' }),
+    /Cột kiểm tra không hợp lệ/
+  );
+  const admin = await scan({
+    B5:'1/BC', D5:'Thông báo',
+    B6:'2/BC', D6:'Thông báo',
+    B7:'3/CV', D7:'Giấy khai sinh mẫu gửi đơn vị',
+    H8:'1, 2'
+  }, ['D'], {}, { docType:'van_ban_di' });
+  assert.deepEqual(addresses(admin), ['D5','D6']);
+  assert.match(admin.issues[0].reason, /ký hiệu BC.*Trùng/);
 });
 
 test('G appends reasons without repeating notes, and hand-colored cells stay out of the fill selection', async () => {

@@ -90,3 +90,13 @@ fn uncertain_writes_and_rejected_reads_are_not_replayed() {
         .unwrap_err()
         .starts_with("PERMISSION:"));
 }
+
+#[test]
+fn idempotent_cell_value_writes_recover_after_transient_server_errors() {
+    for response in [UNAVAILABLE, TRUNCATED] {
+        assert_eq!(
+            exchange("/values:batchUpdate", response).unwrap(),
+            json!({"ok": true})
+        );
+    }
+}

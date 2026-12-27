@@ -195,7 +195,7 @@ impl GoogleSheetsApi {
 
 #[cfg(test)]
 mod tests {
-    use super::super::catalog::{map_sheets, read_filters};
+    use super::super::catalog::{map_sheets, read_filters, MAX_READ_TABS};
     use super::*;
     fn read_result(
         book: &str,
@@ -255,6 +255,27 @@ mod tests {
         invalid[0].id = "9".into();
         assert!(read_filters(&invalid).is_err());
         assert!(read_filters(&[]).is_err());
+        let max_batch: Vec<CatalogTab> = (0..MAX_READ_TABS)
+            .map(|i| CatalogTab {
+                id: i.to_string(),
+                name: format!("{}-1", i + 1),
+                detailed: false,
+            })
+            .collect();
+        assert_eq!(
+            read_filters(&max_batch).unwrap()["dataFilters"]
+                .as_array()
+                .unwrap()
+                .len(),
+            MAX_READ_TABS
+        );
+        let mut too_many = max_batch;
+        too_many.push(CatalogTab {
+            id: MAX_READ_TABS.to_string(),
+            name: "99-1".into(),
+            detailed: false,
+        });
+        assert!(read_filters(&too_many).is_err());
     }
 
     #[test]
@@ -322,6 +343,28 @@ mod tests {
         changed["sheets"][1]["properties"]["gridProperties"]["rowCount"] = json!(100001);
         assert!(read_result("book", &tabs(), &mut changed).unwrap()[0].truncated);
         assert_ne!(signature(changed), known);
+        // Key order in incoming JSON must never perturb the SHA-256 signature.
+        let reordered: Value = serde_json::from_str(
+            r#"{"sheets":[
+                {"properties":{"gridProperties":{"columnCount":6,"rowCount":4},"title":"2-7","sheetId":9}},
+                {
+                    "data":[{"rowData":[
+                        {"values":[
+                            {"formattedValue":"003","userEnteredValue":{"numberValue":3.0}},
+                            {},{},{},{},{},{},{"formattedValue":"ABC","userEnteredValue":{"stringValue":"ABC"}}
+                        ]},
+                        {"values":[{"userEnteredValue":{"stringValue":" 007 "}},{"formattedValue":" \t "}]},
+                        {"values":[{"formattedValue":"7","userEnteredValue":{"formulaValue":"=ROW()"}},{"formattedValue":"0"}]},
+                        {"values":[{"formattedValue":"8","effectiveValue":{"numberValue":8}}]}
+                    ],"startRow":4}],
+                    "protectedRanges":[{"range":{"endRowIndex":4}}],
+                    "merges":[{"endColumnIndex":1,"endRowIndex":7,"startRowIndex":5}],
+                    "properties":{"gridProperties":{"columnCount":8,"rowCount":50},"title":"1-1"}
+                }
+            ],"spreadsheetId":"book"}"#,
+        )
+        .unwrap();
+        assert_eq!(signature(reordered), known);
     }
 
     #[test]

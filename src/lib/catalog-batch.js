@@ -157,6 +157,8 @@ export function batchCounts(results) {
 }
 
 export const MAX_TABS = 20;
+export const MAX_READ_TABS = 40;
+export const READ_CONCURRENCY = 4;
 export const MAX_WRITE = 50000;
 const errorMessage = e => String(e?.message || e);
 export const tabRef = ({id, name}) => ({id, name});
@@ -171,11 +173,11 @@ export async function fingerprint(sheet, values) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function* groups(rows, limit = Infinity) {
+function* groups(rows, limit = Infinity, maxTabs = MAX_TABS) {
   let batch = [], count = 0;
   for (const row of rows) {
     const size = row.changes?.length || 0;
-    if (batch.length && (batch.length === MAX_TABS || count + size > limit)) {
+    if (batch.length && (batch.length === maxTabs || count + size > limit)) {
       yield batch;
       batch = [];
       count = 0;
@@ -209,10 +211,11 @@ async function readGroup(source, tabs, stopped) {
   }
 }
 
-async function previewGroup(source, tabs, originals, stopped) {
-  const snapshots = await readGroup(source, tabs, stopped);
-  return Promise.all(snapshots.map(async sheet => {
+async function previewGroup(source, tabs, originals, stopped, snapshots = null) {
+  const data = await readGroup(source, tabs, stopped);
+  return Promise.all(data.map(async sheet => {
     if (sheet.error) return outcome(sheet, 'error', sheet.error);
+    if (snapshots) snapshots.set(sheet.id, sheet);
     try {
       const plan = await source.plan(sheet, originals?.get(sheet.id));
       // For tools with checkboxes the limit applies to the selected cells only.
@@ -232,27 +235,62 @@ function progress(options, current, total, name) {
   options.onProgress?.({current, total, name});
 }
 
-async function preview(source, options, backup) {
+async function preview(source, options, backup, snapshots = null) {
   const stopped = options.isCancelled || never;
   const originals = backup ? new Map(backup.rows.map(row => [row.id, row])) : null;
   const scoped = tabsForScope(source.tabs, source.settings, source.activeSheetId);
   const tabs = backup ? backup.rows : source.acceptTab ? scoped.filter(t => source.acceptTab(t,source.settings)) : scoped;
   if (!tabs.length) throw Error('Không có tab phù hợp với phạm vi và màu đã chọn.');
   const available = new Map(source.tabs.map(t => [t.id, t.name]));
-  const rows = [];
-  for (const group of groups(tabs)) {
-    if (stopped()) break;
-    progress(options, rows.length, tabs.length, group[0].name);
-    const eligible = group.filter(t => /^\d/.test(t.name) && available.get(t.id) === t.name);
-    const plans = eligible.length ? await previewGroup(source, eligible, originals, stopped) : [];
-    const failed = plans.find(connectionFailure);
-    if (failed && !stopped()) throw Error(failed.reason);
-    const results = new Map(plans.map(p => [p.id,p]));
-    for (const tab of group) {
-      rows.push(results.get(tab.id) || outcome(tab, 'skipped', backup ? 'Tab đã đổi tên, bị ẩn hoặc bị xóa.' : 'Tên tab không bắt đầu bằng số.'));
-    }
-    progress(options, rows.length, tabs.length, group.at(-1).name);
+  const isEligible = tab => /^\d/.test(tab.name) && available.get(tab.id) === tab.name;
+  // Filter eligible tabs before batching so every API request packs up to MAX_READ_TABS valid tabs.
+  const eligible = tabs.filter(isEligible);
+  const batches = [...groups(eligible, Infinity, MAX_READ_TABS)];
+  const results = new Map();
+  let doneCount = tabs.length - eligible.length;
+
+  if (batches.length && !stopped()) {
+    // Run the first batch alone to verify auth/quota and warm HTTP/2 before fanning out.
+    const first = batches[0];
+    progress(options, Math.min(doneCount, tabs.length), tabs.length, first[0].name);
+    const firstPlans = await previewGroup(source, first, originals, stopped, snapshots);
+    const firstFail = firstPlans.find(connectionFailure);
+    if (firstFail && !stopped()) throw Error(firstFail.reason);
+    for (const p of firstPlans) results.set(p.id, p);
+    doneCount += first.length;
+    progress(options, Math.min(doneCount, tabs.length), tabs.length, first.at(-1).name);
     await yieldUI();
+  }
+
+  if (batches.length > 1 && !stopped()) {
+    const concurrency = source.liveSync ? Math.min(READ_CONCURRENCY, batches.length - 1) : 1;
+    let cursor = 1, fatalError = '';
+    const worker = async () => {
+      while (!stopped() && !fatalError) {
+        const idx = cursor++;
+        if (idx >= batches.length) break;
+        const group = batches[idx];
+        progress(options, Math.min(doneCount, tabs.length), tabs.length, group[0].name);
+        const plans = await previewGroup(source, group, originals, () => stopped() || !!fatalError, snapshots);
+        const failed = plans.find(connectionFailure);
+        if (failed && !stopped()) {
+          if (!fatalError) fatalError = failed.reason;
+          break;
+        }
+        for (const p of plans) results.set(p.id, p);
+        doneCount += group.length;
+        progress(options, Math.min(doneCount, tabs.length), tabs.length, group.at(-1).name);
+        if (concurrency === 1) await yieldUI();
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    if (fatalError && !stopped()) throw Error(fatalError);
+  }
+
+  const rows = [];
+  for (const tab of tabs) {
+    if (stopped() && !results.has(tab.id) && isEligible(tab)) break;
+    rows.push(results.get(tab.id) || outcome(tab, 'skipped', backup ? 'Tab đã đổi tên, bị ẩn hoặc bị xóa.' : 'Tên tab không bắt đầu bằng số.'));
   }
   const report = {rows, ...source.settings, restore:!!backup, createdAt:backup?.createdAt, cancelled:stopped()};
   if (source.settings.scope === 'range') {
@@ -384,7 +422,7 @@ async function applyPlans(source, report, prior, key, storage, options) {
 // readback checks. Only the serial tool persists a reversible value backup.
 export function createCatalogTask(book, key, tool) {
   const {storage, label} = tool;
-  let last = null, prior = null, busy = false, settings;
+  let last = null, lastSnapshots = null, prior = null, busy = false, settings;
   async function run(fn, allowReadOnly = false) {
     if (busy) throw Error('Đang xử lý ' + label + '.');
     if (!key) throw Error('Không xác định được bảng. Hãy mở lại tệp.');
@@ -411,15 +449,47 @@ export function createCatalogTask(book, key, tool) {
   function scan(options = {}, restore = false) {
     return run(async source => {
       last = null;
+      lastSnapshots = null;
       prior = restore ? await storage.load(key) : null;
       if (restore && (prior?.key !== key || !prior.rows?.length))
         throw Error('Chưa có bản sao lưu STT cho bảng này trên máy.');
       settings = tool.settings(options, prior);
-      const report = await preview(source, options, prior);
+      const snapshots = restore ? null : new Map();
+      const report = await preview(source, options, prior, snapshots);
       if (source.readOnly) report.readOnly = true;
-      if (!report.cancelled) last = report;
+      if (!report.cancelled) {
+        last = report;
+        lastSnapshots = snapshots;
+      }
       return report;
     }, tool.allowReadOnlyScan);
+  }
+  // Tính lại phương án trên bản chụp vừa đọc (ví dụ bật/tắt bỏ dòng trống) mà không cần tải lại từ Google.
+  // Khi bấm áp dụng, apply vẫn đọc tươi từ Google và đối chiếu vân tay như bình thường.
+  async function replan(options = {}) {
+    if (busy) throw Error('Đang xử lý ' + label + '.');
+    if (!last || !lastSnapshots || last.restore) return scan(options);
+    busy = true;
+    try {
+      const nextSettings = tool.settings({...settings, ...options}, null);
+      const readOnly = !!last.readOnly;
+      const rows = await Promise.all(last.rows.map(async row => {
+        const sheet = lastSnapshots.get(row.id);
+        if (!sheet) return row;
+        try {
+          const plan = await tool.plan(readOnly ? {...sheet, protected:true} : sheet, nextSettings, null);
+          if (book.liveSync && !tool.select && plan.changes.length > MAX_WRITE)
+            return outcome(sheet, 'skipped', 'Tab có hơn 50.000 ô cần sửa trong một lượt.');
+          return plan;
+        } catch (e) {
+          return outcome(sheet, 'error', errorMessage(e));
+        }
+      }));
+      settings = nextSettings;
+      const next = {...last, ...nextSettings, rows};
+      last = next;
+      return next;
+    } finally { busy = false; }
   }
   // Kiểm tra lại vài tab sau khi người dùng sửa. Chỉ đọc và không khóa bảng;
   // khi ghi, apply vẫn đọc lại và so dấu vân tay như bình thường.
@@ -430,7 +500,7 @@ export function createCatalogTask(book, key, tool) {
     busy = true;
     try {
       const plans = new Map();
-      for (const group of groups(tabs)) {
+      for (const group of groups(tabs, Infinity, MAX_READ_TABS)) {
         const sheets = await tool.read(book, group, using);
         for (const tab of group) {
           const sheet = sheets.find(s => s.id === tab.id);
@@ -445,6 +515,7 @@ export function createCatalogTask(book, key, tool) {
   }
   return {
     refresh,
+    replan,
     scan: options => scan(options),
     ...(storage ? {restorePreview: options => scan(options, true)} : {}),
     apply(report, options = {}) {
@@ -453,6 +524,7 @@ export function createCatalogTask(book, key, tool) {
         if (!last || report !== last || report.cancelled || report.restore !== !!prior)
           throw Error('Hãy quét lại trước khi ghi.');
         last = null;
+        lastSnapshots = null;
         const execute = async () => {
           if (prior && (await storage.load(key))?.createdAt !== prior.createdAt)
             throw Error('Bản sao lưu đã thay đổi. Hãy xem lại trước khi khôi phục.');

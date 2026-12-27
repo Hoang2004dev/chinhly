@@ -1,11 +1,21 @@
 import { createCatalogTask, fingerprint, isCatalogTab, outcome, tabRef, tabsForScope, MAX_TABS } from './catalog-batch.js';
 import { buildIssueReport } from './issue-report.js';
 import { tabColorKey } from './tab-color-filter.js';
-import { checkDetailed } from './catalog-detailed.js';
+import { checkAttachmentValue, checkDetailed } from './catalog-detailed.js';
 
 const FIRST = 5;
+export const DOC_TYPES = Object.freeze({
+  van_ban_di: 'Văn bản đi',
+  tu_phap_ho_tich: 'Tư pháp hộ tịch'
+});
 export const QUICK_COLUMNS = Object.freeze(['A','B','C','F']);
-const ALL_COLUMNS = [...'ABCDEFGH'];
+export const CIVIL_QUICK_COLUMNS = Object.freeze(['A','B','C','F','H']);
+const VBD_ALL_COLUMNS = Object.freeze(['A','B','C','D','E','F','G']);
+const CIVIL_ALL_COLUMNS = Object.freeze(['A','B','C','D','E','F','G','H']);
+export function allowedColumns(docType = 'van_ban_di', detailed = false) {
+  if (docType === 'tu_phap_ho_tich') return detailed ? CIVIL_ALL_COLUMNS : CIVIL_QUICK_COLUMNS;
+  return detailed ? VBD_ALL_COLUMNS : QUICK_COLUMNS;
+}
 const RED = '#EA3323';
 const display = cell => String(cell?.text ?? '');
 const normalizedDigits = digits => digits.replace(/^0+(?=\d)/, '');
@@ -26,13 +36,17 @@ function scopeSettings({scope = 'all', fromId, toId, tabColors = null, tabIds}) 
 
 function settings(options = {}) {
   const mode = options.mode ?? 'check';
+  if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
   const detailed = mode === 'check' && options.detailed === true;
-  const allowed = detailed ? ALL_COLUMNS : QUICK_COLUMNS;
+  const docType = options.docType ?? (detailed ? 'tu_phap_ho_tich' : 'van_ban_di');
+  if (!Object.hasOwn(DOC_TYPES, docType)) throw Error('Loại hồ sơ kiểm tra không hợp lệ.');
+  const allowed = mode === 'clear'
+    ? (docType === 'tu_phap_ho_tich' ? CIVIL_QUICK_COLUMNS : QUICK_COLUMNS)
+    : allowedColumns(docType, detailed);
   const {columns = allowed} = options;
   if (!Array.isArray(columns) || !columns.length) throw Error('Hãy chọn ít nhất một cột để kiểm tra.');
   if (!columns.every(c => allowed.includes(c))) throw Error('Cột kiểm tra không hợp lệ trong chế độ này.');
-  if (mode !== 'check' && mode !== 'clear') throw Error('Chế độ kiểm tra không hợp lệ.');
-  return {...scopeSettings(options), columns:[...new Set(columns)], mode, detailed};
+  return {...scopeSettings(options), columns:[...new Set(columns)], mode, detailed, docType};
 }
 
 const matchesTab = (tab, options) => (options.scope === 'current' || isCatalogTab(tab)) &&
@@ -135,7 +149,11 @@ function checkFolios(rows, flag) {
   }
 }
 
-const checks = {A:checkSerial, B:checkSymbols, C:checkDates, F:checkFolios};
+function checkAttachmentsQuick(rows, flag) {
+  for (const row of rows) checkAttachmentValue(row, flag, { detailed: false });
+}
+
+const checks = {A:checkSerial, B:checkSymbols, C:checkDates, F:checkFolios, H:checkAttachmentsQuick};
 
 // Verify all reported backgrounds, including the ones that must stay unchanged.
 function highlightHash(sheet, issues, paint) {
@@ -169,33 +187,38 @@ function selectHighlights({selection, onlyBlank = false}) {
 }
 
 export async function planHighlights(sheet, options = {}) {
-  const {columns, detailed} = settings(options);
+  const {columns, detailed, docType} = settings(options);
+  const hasH = docType === 'tu_phap_ho_tich';
+  const fillableCols = hasH ? CIVIL_QUICK_COLUMNS : QUICK_COLUMNS;
   const skip = reason => outcome(sheet,'skipped',reason);
   if (!/^\d/.test(sheet.name)) return skip('Tên tab không bắt đầu bằng số.');
   if (sheet.truncated) return skip('Dữ liệu vượt phạm vi kiểm tra.');
   if (!sheet.signature || !sheet.cells || !Array.isArray(sheet.merges))
     throw Error(sheet.error || 'Không đọc đủ dữ liệu để kiểm tra.');
   const {cells} = sheet;
+  const lastColRe = hasH ? /^[B-H]\d+$/ : /^[B-G]\d+$/;
   let last = 0;
   for (const address in cells) {
-    if (/^[B-H]\d+$/.test(address) && Number(address.slice(1)) >= FIRST && display(cells[address]).trim())
+    if (lastColRe.test(address) && Number(address.slice(1)) >= FIRST && display(cells[address]).trim())
       last = Math.max(last, Number(address.slice(1)));
   }
   if (last > 100000) return skip('Có dữ liệu sau dòng 100.000.');
+  const maxMaskCol = hasH ? 8 : 7;
   const merged = new Uint8Array(last + 1);
   for (const m of sheet.merges) {
     let mask = 0;
-    for (let c = m.c1; c <= Math.min(8,m.c2); c++) mask |= 1 << (c-1);
+    for (let c = m.c1; c <= Math.min(maxMaskCol,m.c2); c++) mask |= 1 << (c-1);
     if (mask) for (let r = Math.max(FIRST,m.r1); r <= Math.min(last,m.r2); r++) merged[r] |= mask;
   }
   // Do not let the selected columns change the set of records being reviewed.
   // A pre-numbered empty tail never extends the data. Detailed scans also
   // report gaps within the data, once per row, and skip merged headings.
+  const dataCols = hasH ? ['B','C','D','E','F','H'] : ['B','C','D','E','F'];
   const rows = [];
   const issuesByAddress = new Map();
   for (let r = FIRST; r <= last; r++) {
     const A = display(cells['A'+r]);
-    const data = ['B','C','D','E','F','H'].some(col =>
+    const data = dataCols.some(col =>
       !(merged[r] & (1 << (col.charCodeAt(0)-65))) && display(cells[col+r]).trim());
     if (detailed && !data) {
       if (merged[r]) continue;
@@ -209,7 +232,8 @@ export async function planHighlights(sheet, options = {}) {
     }
     if (!detailed && !data && !/^\d+$/.test(A.trim())) continue;
     const row = {r,A,B:display(cells['B'+r]),C:display(cells['C'+r]),F:display(cells['F'+r]),wrongDateFormat:cells['C'+r]?.wrongDateFormat};
-    if (detailed) for (const col of 'DEGH') row[col] = display(cells[col+r]);
+    if (hasH) row.H = display(cells['H'+r]);
+    if (detailed) for (const col of (hasH ? 'DEGH' : 'DEG')) row[col] = display(cells[col+r]);
     rows.push(row);
   }
   if (!rows.length && !issuesByAddress.size) return outcome(sheet,'empty','Không có dòng hồ sơ từ dòng 5.');
@@ -223,7 +247,7 @@ export async function planHighlights(sheet, options = {}) {
       return;
     }
     const fill = String(cells[address]?.fill || '').toUpperCase();
-    const blocked = review || r < FIRST || !QUICK_COLUMNS.includes(kind) ? 'review'
+    const blocked = review || r < FIRST || !fillableCols.includes(kind) ? 'review'
       : c > sheet.maxCol ? 'missing'
       : (merged[r] & (1 << (c-1))) ? 'merged'
       : sheet.protected || cells[address]?.locked ? 'locked'
@@ -237,7 +261,7 @@ export async function planHighlights(sheet, options = {}) {
     if (!blank && text.length > 120) issue.fullValue = text;
     issuesByAddress.set(address, issue);
   }
-  if (detailed) checkDetailed(sheet, rows, columns, flag, issuesByAddress, {checkSerial, dateError});
+  if (detailed) checkDetailed(sheet, rows, columns, flag, issuesByAddress, {checkSerial, dateError}, docType);
   else for (const column of columns) checks[column](rows,flag);
   const issues = [...issuesByAddress.values()].sort((a,b) => a.r-b.r || a.c-b.c);
   const changes = issues.filter(issue => !issue.blocked);
@@ -257,14 +281,14 @@ const clearHash = (sheet, changes, cleared = false) => fingerprint(sheet,
   changes.map(({address}) => [address, cleared ? '' : String(sheet.cells?.[address]?.fill || '').toUpperCase()]));
 
 export async function planClearHighlights(sheet, options = {}) {
-  const {columns} = settings(options);
+  const {columns} = settings({...options, mode:'clear'});
   if (!/^\d/.test(sheet.name)) return outcome(sheet,'skipped','Tên tab không bắt đầu bằng số.');
   if (sheet.truncated) return outcome(sheet,'skipped','Dữ liệu vượt phạm vi kiểm tra.');
   if (!sheet.signature || !sheet.cells || !Array.isArray(sheet.merges))
     throw Error(sheet.error || 'Không đọc đủ dữ liệu để kiểm tra.');
   const issues = [];
   for (const [address, cell] of Object.entries(sheet.cells)) {
-    const match = /^([ABCF])(\d+)$/.exec(address);
+    const match = /^([ABCFH])(\d+)$/.exec(address);
     if (!match || !columns.includes(match[1]) || Number(match[2]) < FIRST ||
         String(cell.fill || '').toUpperCase() !== RED) continue;
     const r = Number(match[2]), c = match[1].charCodeAt(0)-64;

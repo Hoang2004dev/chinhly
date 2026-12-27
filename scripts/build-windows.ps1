@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$PortableOnly, [switch]$OnlineInstaller)
+param([switch]$PortableOnly, [switch]$OnlineInstaller, [switch]$SkipTests, [switch]$CleanDeps)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Build this package on Windows 10/11 x64.' }
@@ -20,8 +20,20 @@ $oauthOld = @{}
 $stage = $null
 $started = $false
 $code = 1
+$buildWatch = [System.Diagnostics.Stopwatch]::StartNew()
+function Get-FileSha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
 function Run-Checked([string]$Exe, [string[]]$Arguments) {
     Write-Host "`n> $Exe $($Arguments -join ' ')" -ForegroundColor Cyan
+    $stepWatch = [System.Diagnostics.Stopwatch]::StartNew()
     # Pipe through Write-Host: the transcript misses output that native programs
     # write straight to the console, which would hide the actual build error.
     # 'Continue' is local: PowerShell 5.1 otherwise treats any stderr line as fatal.
@@ -31,7 +43,9 @@ function Run-Checked([string]$Exe, [string[]]$Arguments) {
         if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message.Replace('System.Management.Automation.RemoteException', '') }
         else { Write-Host "$_" }
     }
+    $stepWatch.Stop()
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)." }
+    Write-Host ("  [done in {0:N1}s]" -f $stepWatch.Elapsed.TotalSeconds) -ForegroundColor DarkGray
 }
 # Google sign-in settings are compiled into the app (option_env! in google_auth.rs).
 # Only names are printed: values must never reach the build log.
@@ -75,12 +89,29 @@ try {
     Write-Host "Node $nodeVersion"
     Run-Checked rustc.exe @('--version')
     Run-Checked cargo.exe @('--version')
-    Run-Checked rustup.exe @('target','add',$target)
+    $installedTargets = @(& rustup.exe target list --installed 2>$null)
+    if ($installedTargets -notcontains $target) {
+        Run-Checked rustup.exe @('target','add',$target)
+    }
     # Reject missing or mixed source before downloading dependencies.
     Run-Checked node.exe @('scripts/check-source.mjs')
-    Run-Checked npm.cmd @('ci','--no-audit','--no-fund')
-    Run-Checked npm.cmd @('test')
-    Run-Checked cargo.exe @('test','--locked','--manifest-path','src-tauri/Cargo.toml','--no-default-features','--lib','--target',$target)
+    $lockPath = Join-Path $root 'package-lock.json'
+    $lockHash = Get-FileSha256 $lockPath
+    $depsStamp = Join-Path $root 'node_modules\.package-lock.sha256'
+    $tauriBin = Join-Path $root 'node_modules\.bin\tauri.cmd'
+    $depsReady = (-not $CleanDeps) -and (Test-Path -LiteralPath $tauriBin -PathType Leaf) -and (Test-Path -LiteralPath $depsStamp -PathType Leaf) -and ((Get-Content -LiteralPath $depsStamp -Raw).Trim() -eq $lockHash)
+    if ($depsReady) {
+        Write-Host "`nnode_modules up to date (package-lock.json unchanged), skipping npm ci." -ForegroundColor DarkGray
+    } else {
+        Run-Checked npm.cmd @('ci','--no-audit','--no-fund')
+        $lockHash | Set-Content -LiteralPath $depsStamp -Encoding ASCII
+    }
+    if ($SkipTests) {
+        Write-Host "`nSkipping npm test and cargo test (-SkipTests)." -ForegroundColor Yellow
+    } else {
+        Run-Checked npm.cmd @('test')
+        Run-Checked cargo.exe @('test','--locked','--manifest-path','src-tauri/Cargo.toml','--no-default-features','--lib','--target',$target)
+    }
     $release = Join-Path $env:CARGO_TARGET_DIR "$target\release"
     $nsis = Join-Path $release 'bundle\nsis'
     # Only remove generated installers in our explicitly assigned target directory.
@@ -113,24 +144,17 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_SU_DUNG.txt') -Destination $portable
     Copy-Item -LiteralPath (Join-Path $root 'HUONG_DAN_GOOGLE_SHEET.txt') -Destination $portable
     foreach ($item in $setup) { Copy-Item -LiteralPath $item.FullName -Destination $stage }
-    Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip')
+    Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $stage 'DoiChieuExcelPDF_Portable_x64.zip') -CompressionLevel Fastest
     $sum = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($stage.Length+1).Replace('\','/')
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        $stream = [System.IO.File]::OpenRead($_.FullName)
-        try {
-            $hex = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
-        } finally {
-            $stream.Dispose()
-            $sha.Dispose()
-        }
-        $hex + '  ' + $relative
+        (Get-FileSha256 $_.FullName) + '  ' + $relative
     })
     $sum | Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding ASCII
     $dest = Join-Path $out "R5_5_x64_$stamp"
     Move-Item -LiteralPath $stage -Destination $dest
     $stage = $null
-    Write-Host "SUCCESS: $dest" -ForegroundColor Green
+    $buildWatch.Stop()
+    Write-Host ("SUCCESS: $dest (total {0:N1}s)" -f $buildWatch.Elapsed.TotalSeconds) -ForegroundColor Green
     $code = 0
 } catch {
     Write-Host "BUILD FAILED: $($_.Exception.Message)" -ForegroundColor Red

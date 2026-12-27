@@ -7,13 +7,14 @@ export const KINDS = Object.freeze({
   E: ['Cơ quan', 'Tên cơ quan, viết tắt UBND và địa danh.'],
   F: ['Tờ số', 'Một tờ (3) hoặc một khoảng (4-6), không nhảy, không trùng tờ.'],
   G: ['Ghi chú', 'Lý do cho ô đỏ và các lỗi phát hiện ở B, C, F.'],
-  H: ['Hồ sơ kèm theo', 'Tiêu đề H4, mã trùng, dấu phân cách và cách ghi BHYT.'],
+  H: ['Hồ sơ kèm theo', 'Tách bằng dấu phẩy, không trùng mã số (tờ số chỉ 1 tờ có thể để trống). Ví dụ 1, 2, 3, GSK, Tờ khai.'],
 });
 export const DETAIL_HINTS = {
   A: 'STT, công thức, dòng trống giữa các hồ sơ và năm ở A3.',
   B: 'Số phụ, trùng, lùi, nhảy số theo từng dãy ký hiệu, phụ lục.',
   C: 'Ngày có thật, thiếu ngày tháng, lệch năm so với A3 hoặc năm chủ đạo.',
-  F: 'Tờ đầu, khoảng tờ, khuyết, trùng, số vọt cao và nghi nhầm 7/8.'
+  F: 'Tờ đầu, khoảng tờ, khuyết, trùng, số vọt cao và nghi nhầm 7/8.',
+  H: 'Tiêu đề H4 “Hồ sơ kèm theo”, ô trống (khi nhiều hơn 1 tờ), trùng mã số, dấu phẩy và BHYT.'
 };
 export const BLOCKED = Object.freeze({ review: 'Cần đối chiếu', colored: 'Đã có màu nền', red: 'Đã có nền đỏ', locked: 'Ô bị khóa', merged: 'Ô gộp', missing: 'Ngoài bảng' });
 const PROBLEMS = ['error', 'skipped', 'changed', 'unknown', 'cancelled'];

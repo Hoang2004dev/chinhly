@@ -138,7 +138,7 @@ export class WorkbookModel {
       if (!rel || !id || this.sheets.some(s=>s.id===id)) throw Error('Liên kết sheet thiếu hoặc trùng.');
       const path=resolvePart(this.bookPath,rel.attrs.Target);
       this.sheets.push({id,name:n.attrs.name,originalName:n.attrs.name,visible:!['hidden','veryHidden'].includes(n.attrs.state),
-        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),sizes:new Map(),color:null,merges:null});
+        worksheet:rel.attrs.Type.endsWith('/worksheet'),node:n,path,source:path,edits:new Map(),sizes:new Map(),hiddenWidths:new Map(),color:null,merges:null});
     }
     this.originalSheets=[...this.sheets];
     const visible=this.sheets.filter(s=>s.visible && s.worksheet);
@@ -186,6 +186,37 @@ export class WorkbookModel {
       );
     }
     return {cleared,kept,skipped};
+  }
+  async setTabColors(items,targetColor) {
+    if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    if(this.structLocked)throw Error('Cấu trúc workbook đang được bảo vệ.');
+    const target=String(targetColor||'').trim().toUpperCase();
+    if(target && !/^#[\dA-F]{6}$/.test(target))throw Error('Màu tab không hợp lệ.');
+    const worksheets=this.sheets.filter(s=>s.worksheet);
+    const missing=worksheets.filter(s=>s.originalColor===undefined&&s.color===null&&!s.base);
+    if(missing.length)await loadTabColors(this.zip,missing,this.palette);
+    const byId=new Map(worksheets.map(s=>[s.id,s]));
+    const updated=[],unchanged=[],kept=[],skipped=[],changes=[];
+    const seen=new Set();
+    const norm=c=>String(c||'').trim().toUpperCase();
+    for(const item of items||[]){
+      if(!item||seen.has(item.id))continue;
+      seen.add(item.id);
+      const s=byId.get(item.id);
+      if(!s||s.name!==item.name){skipped.push(item.name);continue;}
+      const cur=norm(s.color??s.base?.color??s.originalColor??'');
+      if(cur!==norm(item.color)){kept.push(item.name);continue;}
+      if(cur===target){unchanged.push(item.name);continue;}
+      changes.push({s,old:s.color});
+      updated.push(item.name);
+    }
+    if(changes.length){
+      this.txn(
+        ()=>{for(const c of changes)c.s.color=target;},
+        ()=>{for(const c of changes)c.s.color=c.old;}
+      );
+    }
+    return {updated,unchanged,kept,skipped};
   }
   get(id,includeHidden=false) {const sheet=this.sheets.find(s=>s.id===id && s.worksheet && (s.visible||includeHidden)); if (!sheet) throw Error('Không tìm thấy sheet đã chọn.');return sheet;}
   async load(s) {
@@ -456,7 +487,8 @@ export class WorkbookModel {
     return this.status();
   }
   async layout(id,options) {
-    const s=await this.editable(id),before=[],after=[];
+    const s=await this.editable(id),before=[],after=[],beforeHidden=[],afterHidden=[];
+    if(!s.hiddenWidths)s.hiddenWidths=new Map();
     for(const [kind,dict] of [['r',options.rows],['c',options.cols]]) {
       for (const [i,v] of Object.entries(dict||{})) {
         const n=Number(i),cap=kind==='r'?s.base.maxRow:s.base.maxCol;
@@ -464,8 +496,39 @@ export class WorkbookModel {
         const key=kind+n;before.push([key,s.sizes.get(key)]);after.push([key,v]);
       }
     }
-    const put=list=>{for(const [key,v] of list){if(v===undefined)s.sizes.delete(key);else s.sizes.set(key,v);}};
-    if(after.length)this.txn(()=>put(after),()=>put(before));
+    const colWidthOf=c=>s.sizes.has('c'+c)?s.sizes.get('c'+c):s.base.widths[c];
+    if(Array.isArray(options.hideCols)){
+      const cols=[...new Set(options.hideCols.map(Number))];
+      for(const n of cols)if(!Number.isInteger(n)||n<1||n>s.base.maxCol)throw Error('Vị trí cột không hợp lệ.');
+      const toHide=cols.filter(n=>colWidthOf(n)!==0);
+      if(toHide.length){
+        const hideSet=new Set(toHide);
+        let visible=0;
+        for(let c=1;c<=s.base.maxCol;c++)if(colWidthOf(c)!==0&&!hideSet.has(c))visible++;
+        if(visible<1)throw Error('Phải giữ lại ít nhất một cột hiển thị.');
+        for(const n of toHide){
+          const key='c'+n, cur=colWidthOf(n);
+          before.push([key,s.sizes.get(key)]);after.push([key,0]);
+          beforeHidden.push([n,s.hiddenWidths.get(n)]);
+          afterHidden.push([n,cur>0?cur:(s.base.defaultColWidth||80)]);
+        }
+      }
+    }
+    if(Array.isArray(options.showCols)){
+      const cols=[...new Set(options.showCols.map(Number))];
+      for(const n of cols)if(!Number.isInteger(n)||n<1||n>s.base.maxCol)throw Error('Vị trí cột không hợp lệ.');
+      const toShow=cols.filter(n=>colWidthOf(n)===0);
+      for(const n of toShow){
+        const key='c'+n;
+        const restored=s.hiddenWidths.get(n)||s.base.hiddenWidths[n]||s.base.defaultColWidth||80;
+        before.push([key,s.sizes.get(key)]);after.push([key,restored]);
+      }
+    }
+    const put=(list,hList)=>{
+      for(const [key,v] of list){if(v===undefined)s.sizes.delete(key);else s.sizes.set(key,v);}
+      for(const [n,v] of hList){if(v===undefined)s.hiddenWidths.delete(n);else s.hiddenWidths.set(n,v);}
+    };
+    if(after.length)this.txn(()=>put(after,afterHidden),()=>put(before,beforeHidden));
     return this.status();
   }
   assertStructureEditable() {
@@ -602,7 +665,9 @@ export class WorkbookModel {
       }
       const cols=ensure(root,'cols',['sheetData']),old=kids(cols,'col').find(n=>+n.attrs.min<=idx && idx<=+n.attrs.max);
       // 0 = ẩn cột nhưng giữ độ rộng cũ để còn hiện lại được.
-      const attrs={min:String(idx),max:String(idx),width:v?String(this.pxToColWidth(v)):old?.attrs.width??'10',customWidth:'1',hidden:v?'0':'1'};
+      const preserved=s.hiddenWidths?.get(idx);
+      const widthAttr=v?String(this.pxToColWidth(v)):preserved?String(this.pxToColWidth(preserved)):old?.attrs.width??'10';
+      const attrs={min:String(idx),max:String(idx),width:widthAttr,customWidth:'1',hidden:v?'0':'1'};
       if(old){
         const middle=clone(old);Object.assign(middle.attrs,attrs);
         const range=[];

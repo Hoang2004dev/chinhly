@@ -105,6 +105,10 @@ export async function gsheetClearTabColors(spreadsheetId, items) {
   return invoke('gsheet_clear_tab_colors', { spreadsheetId, items });
 }
 
+export async function gsheetBatchTabColors(spreadsheetId, items, targetColor) {
+  return invoke('gsheet_batch_tab_colors', { spreadsheetId, items, targetColor });
+}
+
 export async function savePdfFile(bytes, fileName) {
   return invoke('save_pdf_file', bytes, { headers: { 'x-file-name': encodeURIComponent(fileName) } });
 }

@@ -103,6 +103,18 @@ pub enum GridOperation {
         start: i32,
         count: i32,
     },
+    Hidden {
+        axis: Axis,
+        start: i32,
+        count: i32,
+        hidden: bool,
+    },
+    Move {
+        axis: Axis,
+        start: i32,
+        count: i32,
+        dest: i32,
+    },
 }
 
 pub(crate) fn grid_range(sheet: i32, range: &GSheetMerge) -> Result<Value, String> {
@@ -380,6 +392,30 @@ impl GridOperation {
             Autofit { axis, start, count } => {
                 json!({"autoResizeDimensions":{"dimensions":axis.range(sheet, *start, *count)?}})
             }
+            Hidden {
+                axis,
+                start,
+                count,
+                hidden,
+            } => {
+                json!({"updateDimensionProperties":{"range":axis.range(sheet, *start, *count)?, "properties":{"hiddenByUser":hidden}, "fields":"hiddenByUser"}})
+            }
+            Move {
+                axis,
+                start,
+                count,
+                dest,
+            } => {
+                let source = axis.range(sheet, *start, *count)?;
+                let destination_index = dest
+                    .checked_sub(1)
+                    .filter(|n| *n >= 0)
+                    .ok_or("Vị trí đích không hợp lệ.")?;
+                if *dest >= *start && *dest <= start.saturating_add(*count) {
+                    return Err("Vị trí đích trùng với vị trí hiện tại.".into());
+                }
+                json!({"moveDimension":{"source":source, "destinationIndex":destination_index}})
+            }
         })
     }
 }
@@ -478,6 +514,39 @@ mod tests {
             unmerge["unmergeCells"]["range"]
         );
         assert_eq!(merge["mergeCells"]["mergeType"], "MERGE_ALL");
+    }
+
+    #[test]
+    fn hidden_and_move_dimensions_emit_google_sheets_requests() {
+        let range = json!({"sheetId":42,"dimension":"COLUMNS","startIndex":1,"endIndex":3});
+        let hide = request(json!({"kind":"hidden","axis":"cols","start":2,"count":2,"hidden":true}))
+            .unwrap();
+        assert_eq!(
+            hide,
+            json!({"updateDimensionProperties":{"range":range,"properties":{"hiddenByUser":true},"fields":"hiddenByUser"}})
+        );
+        let show = request(json!({"kind":"hidden","axis":"cols","start":2,"count":2,"hidden":false}))
+            .unwrap();
+        assert_eq!(
+            show,
+            json!({"updateDimensionProperties":{"range":range,"properties":{"hiddenByUser":false},"fields":"hiddenByUser"}})
+        );
+        let mv = request(json!({"kind":"move","axis":"cols","start":2,"count":2,"dest":6}))
+            .unwrap();
+        assert_eq!(
+            mv,
+            json!({"moveDimension":{"source":range,"destinationIndex":5}})
+        );
+        let mv_row = request(json!({"kind":"move","axis":"rows","start":4,"count":1,"dest":1}))
+            .unwrap();
+        assert_eq!(
+            mv_row,
+            json!({"moveDimension":{"source":{"sheetId":42,"dimension":"ROWS","startIndex":3,"endIndex":4},"destinationIndex":0}})
+        );
+        assert!(request(json!({"kind":"move","axis":"cols","start":2,"count":2,"dest":2})).is_err());
+        assert!(request(json!({"kind":"move","axis":"cols","start":2,"count":2,"dest":3})).is_err());
+        assert!(request(json!({"kind":"move","axis":"cols","start":2,"count":2,"dest":4})).is_err());
+        assert!(request(json!({"kind":"move","axis":"cols","start":2,"count":2,"dest":0})).is_err());
     }
 
     #[test]

@@ -51,6 +51,7 @@
   export let onselecttabform = () => {};
   export let onsubmittab = () => {};
   export let oncleartabcolor = () => {};
+  export let onbatchcolor = () => {};
   export let ontogglesheetdone = () => {};
   export let onbacktab = () => {};
   export let oninvalidate = () => {};
@@ -210,9 +211,11 @@
     {#if !tabForm}
       <div class="menu-items">
         <button disabled={working || !!tabReason} on:click={ontogglesheetdone}>{isSheetDone(menuSheet) ? 'Bỏ đánh dấu xong (bỏ màu đen)' : 'Đánh dấu xong (tô đen)'}</button>
-        {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab'], ['delete', 'Xóa sheet']] as act}
+        {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab']] as act}
           <button disabled={working || !!tabReason} on:click={() => onselecttabform(act[0])}>{act[1]}</button>
         {/each}
+        <button disabled={working || !!tabReason} on:click={() => onbatchcolor({ initialFilter: tabColorKey(menuSheet.color) ? 'color:' + tabColorKey(menuSheet.color) : 'uncolored' })}>Đổi màu nhiều tab…</button>
+        <button disabled={working || !!tabReason} on:click={() => onselecttabform('delete')}>Xóa sheet</button>
       </div>
     {:else}
       <form class="tab-form" on:submit|preventDefault={onsubmittab}>
@@ -329,7 +332,12 @@
   {#if modal !== 'tab' || !tabForm}
     <footer class:sheet-foot={modal === 'sheets'}>
       {#if modal === 'sheets'}<small class="sheet-legend">Không màu: chưa xong · Có màu: đã sửa / đang làm</small>{/if}
-      <button disabled={working} on:click={oncloselookup}>Đóng</button>
+      <div class="foot-actions">
+        {#if modal === 'sheets'}
+          <button type="button" disabled={working || !!tabReason || !info.sheets.length} on:click={() => onbatchcolor({ initialFilter: sheetStatusFilter })}>Đổi màu hàng loạt…</button>
+        {/if}
+        <button disabled={working} on:click={oncloselookup}>Đóng</button>
+      </div>
     </footer>
   {/if}
 </dialog>
@@ -724,6 +732,12 @@
   footer.sheet-foot {
     justify-content: space-between;
     align-items: center;
+  }
+
+  .foot-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .sheet-legend {

@@ -18,7 +18,10 @@
   import { clampMenuPosition } from './ui/popover.js';
   import { closePopups } from './ui/popups.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
-  import { editorMove, dragSize } from './interaction.js';
+  import {
+    editorMove, dragSize, isColHidden, hiddenColSpans, allHiddenCols, adjacentHiddenCols,
+    canHideCols, visibleColStep, firstVisibleCol, dropIndexForOffset, movedSelectionRange
+  } from './interaction.js';
   import { DisplayHeights, fixedDisplayRows, GOOGLE_DEFAULT_ROW_HEIGHT } from './display-heights.js';
   import { googleCellBorders } from './gsheet-borders.js';
   import { cellEditValue } from './cell-edit-value.js';
@@ -30,6 +33,8 @@
   let tabSort=null;
   import DuplexPrintDialog from './DuplexPrintDialog.svelte';
   let duplexDialog;
+  import BatchTabColorDialog from './excel/BatchTabColorDialog.svelte';
+  let batchColorDialog;
   import { GoogleSheetClient } from './gsheet-client.js';
   import * as gsheetApi from './gsheet-api.js';
   import { exportLocalExcelPdfs, cancelLocalExcelPdf } from './files.js';
@@ -63,7 +68,7 @@
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
   let askLabel='', askValue='', askKind='', askDetail='', settle, modal='', query='', replacement='', scope='sheet';
   let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,sheetStatusFilter='all',working=false,queryVersion=0;
-  let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
+  let resizeDrag=null, resizeGuide=null, resizePreview=null, moveDrag=null, moveGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
   $: menuSheet=info.sheets.find(s=>s.id===moreFor);
@@ -115,7 +120,24 @@
   let LEFT=EXCEL_LEFT;
   $: LEFT=info.liveSync?GOOGLE_LEFT:EXCEL_LEFT;
   $: defaultColWidth=model?.defaultColWidth||(info.liveSync?GOOGLE_DEFAULT_COL_WIDTH:80);
-  $: xs=offsets(nc,model?.widths,defaultColWidth,scale);
+  $: effectiveWidths=(resizePreview?.kind==='cols'&&model)
+    ? {...(model.widths||{}),...Object.fromEntries(resizePreview.indices.map(i=>[i,resizePreview.value]))}
+    : model?.widths;
+  $: xs=offsets(nc,effectiveWidths,defaultColWidth,scale);
+  $: hiddenSpans=model?hiddenColSpans(nc,effectiveWidths):[];
+  $: visibleHiddenSpans=hiddenSpans.filter(span=>{
+    const x=xs[span.start-1];
+    return x>=sx-28&&x<=sx+width+28;
+  });
+  $: allHiddenColList=model?allHiddenCols(nc,model.widths):[];
+  $: adjacentHiddenColList=model?adjacentHiddenCols(nc,model.widths,region.c1,region.c2):[];
+  $: selectedVisibleCols=(()=>{
+    if(!model)return [];
+    const out=[];
+    for(let c=region.c1;c<=region.c2;c++)if(!isColHidden(model.widths,c))out.push(c);
+    return out;
+  })();
+  $: canHideSelectedCols=!!(model&&selectedVisibleCols.length>0&&canHideCols(nc,model.widths,selectedVisibleCols));
   let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
   let pendingRevealRow;
@@ -375,10 +397,16 @@
     await commit;
     await tail;
     if(target!==book||editMode||pending)return false;
+    if(refresh&&target.metadataUncertain&&!target.failedQueue?.length&&!target.structureBusy){
+      return reloadGoogleSheet();
+    }
     await target.retryFailed();
     if(target!==book||hasPendingChanges())return false;
     // Only the explicit sync button requests a refresh. Reads never hold up saving.
-    if(refresh)fire(target.pollSmart({bypassRevision:true}));
+    if(refresh){
+      if(syncState.status==='error')await target.pollSmart({bypassRevision:true,forceFull:true});
+      else fire(target.pollSmart({bypassRevision:true}));
+    }
     return true;
   }
   export async function reloadGoogleSheet(){
@@ -625,7 +653,9 @@
   }
   function move(dr,dc,extend=false){
     const m=intersectMerges(mergeTable,cell.r,cell.r,cell.c,cell.c)[0];
-    const r=clamp((dr>0&&m?m.r2:cell.r)+dr,1,nr),c=clamp((dc>0&&m?m.c2:cell.c)+dc,1,nc);
+    const r=clamp((dr>0&&m?m.r2:cell.r)+dr,1,nr);
+    const baseCol=dc>0&&m?m.c2:cell.c;
+    const c=dc!==0?visibleColStep(nc,model?.widths,baseCol,dc):clamp(baseCol,1,nc);
     const p=canonical(r,c);select(p,extend);reveal(p);
   }
   function editorKey(e){
@@ -750,7 +780,7 @@
       e.preventDefault();selectRow(clamp(cell.r+dir[k][0],1,nr),true);reveal(cell);return;
     }
     if(selectionMode==='columns'&&!mod&&e.shiftKey&&['arrowleft','arrowright'].includes(k)){
-      e.preventDefault();selectColumn(clamp(cell.c+dir[k][1],1,nc),true);
+      e.preventDefault();selectColumn(visibleColStep(nc,model?.widths,cell.c,dir[k][1]),true);
       revealColumn(cell.c);return;
     }
     if(!mod&&e.shiftKey&&k==='f2'){e.preventDefault();fire(openNoteEditor(cell.r,cell.c));return;}
@@ -769,22 +799,65 @@
     const b=port.getBoundingClientRect(),x=e.clientX-b.left-LEFT,y=e.clientY-b.top-TOP;
     return canonical(indexAt(ys,Math.max(0,y+port.scrollTop)),indexAt(xs,Math.max(0,x+port.scrollLeft)));
   }
+  function handleIndices(kind,n){
+    return selectionMode===(kind==='rows'?'rows':'columns') && (kind==='rows'?n>=region.r1&&n<=region.r2:n>=region.c1&&n<=region.c2)
+      ? Array.from({length:kind==='rows'?region.r2-region.r1+1:region.c2-region.c1+1},(_,i)=>i+(kind==='rows'?region.r1:region.c1)):[n];
+  }
   function beginResize(e,handle){
     if(!ready())return;
     e.preventDefault();e.stopPropagation();if(editMode)fire(syncDraft());focusGrid();
     const kind=handle.dataset.kind,n=Number(handle.dataset.index),axis=kind==='rows'?ys:xs;
-    const indices=selectionMode=== (kind==='rows'?'rows':'columns') && (kind==='rows'?n>=region.r1&&n<=region.r2:n>=region.c1&&n<=region.c2)
-      ? Array.from({length:kind==='rows'?region.r2-region.r1+1:region.c2-region.c1+1},(_,i)=>i+(kind==='rows'?region.r1:region.c1)):[n];
-    resizeDrag={kind,n,indices,start:kind==='rows'?e.clientY:e.clientX,size:(axis[n]-axis[n-1])/scale,scale,id:sheetId,edge:kind==='rows'?TOP+axis[n]:LEFT+axis[n]};
-    resizeGuide={kind,edge:resizeDrag.edge};drag='resize';port.setPointerCapture(e.pointerId);
+    const indices=handleIndices(kind,n);
+    const size=Math.round((axis[n]-axis[n-1])/scale);
+    const initialWidths=Object.fromEntries(indices.map(i=>[i,(axis[i]-axis[i-1])/scale]));
+    resizeDrag={kind,n,indices,initialWidths,start:kind==='rows'?e.clientY:e.clientX,size,scale,id:sheetId,edge:kind==='rows'?TOP+axis[n]:LEFT+axis[n]};
+    resizeGuide={kind,edge:resizeDrag.edge,label:(kind==='rows'?'Cao: ':'Rộng: ')+size+' px'};
+    resizePreview=null;
+    drag='resize';port.setPointerCapture(e.pointerId);
   }
   function resizeMotion(e){
     const d=resizeDrag;if(!d)return;
     const delta=(d.kind==='rows'?e.clientY:e.clientX)-d.start;
     d.value=dragSize(d.kind,d.size,delta,d.scale);
-    resizeGuide={kind:d.kind,edge:d.edge+(d.value-d.size)*d.scale};
+    if(d.kind==='cols'){
+      resizePreview={kind:'cols',indices:d.indices,value:d.value};
+      let totalDelta=0;
+      for(const i of d.indices)if(i<=d.n)totalDelta+=(d.value-d.initialWidths[i])*d.scale;
+      resizeGuide={kind:'cols',edge:d.edge+totalDelta,label:'Rộng: '+d.value+' px'};
+    }else{
+      resizeGuide={kind:d.kind,edge:d.edge+(d.value-d.size)*d.scale,label:'Cao: '+d.value+' px'};
+    }
   }
-  function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
+  function beginMoveDrag(e,kind,start,count,clicked,immediate=false){
+    moveDrag={kind,start,count,clicked,originX:e.clientX,originY:e.clientY,active:immediate,id:sheetId,dest:start,noop:true,edge:0};
+    moveGuide=null;
+    drag=immediate?'move':'move-pending';
+    dragPoint={clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId};
+    port.setPointerCapture?.(e.pointerId);
+    if(immediate)updateMoveTarget(e);
+  }
+  function formatMoveLabel(kind,start,count,dest,noop){
+    const end=start+count-1;
+    const src=kind==='cols'
+      ?(count===1?'cột '+letters(start):'các cột '+letters(start)+'–'+letters(end))
+      :(count===1?'hàng '+start:'các hàng '+start+'–'+end);
+    if(noop)return 'Giữ nguyên '+src;
+    const max=kind==='cols'?nc:nr;
+    const target=dest>max?'cuối bảng':'trước '+(kind==='cols'?'cột '+letters(dest):'hàng '+dest);
+    return 'Chuyển '+src+' → '+target;
+  }
+  function updateMoveTarget(e){
+    const mv=moveDrag;if(!mv||!port)return;
+    const b=port.getBoundingClientRect();
+    const pos=mv.kind==='cols'
+      ? Math.max(0,e.clientX-b.left-LEFT+port.scrollLeft)
+      : Math.max(0,e.clientY-b.top-TOP+port.scrollTop);
+    const axis=mv.kind==='cols'?xs:ys, max=mv.kind==='cols'?nc:nr;
+    const drop=dropIndexForOffset(axis,pos,mv.start,mv.count,max);
+    mv.dest=drop.dest;mv.noop=drop.noop;mv.edge=(mv.kind==='cols'?LEFT:TOP)+drop.edge;
+    moveGuide={kind:mv.kind,edge:mv.edge,noop:mv.noop,label:formatMoveLabel(mv.kind,mv.start,mv.count,mv.dest,mv.noop)};
+  }
+  function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;resizePreview=null;moveDrag=null;moveGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
   async function applyLayout(id,options,fixHeight=false){
     pending++;
     try{
@@ -804,20 +877,51 @@
       });
     }finally{pending--;}
   }
-  async function applyResize(d){
-    if(!d||d.value===undefined||!ready()||d.id!==sheetId)return;
-    const vals=Object.fromEntries(d.indices.map(n=>[n,d.value]));
-    await applyLayout(d.id,{[d.kind]:vals},d.kind==='rows');
+  async function applyResize(d,preview=null){
+    try{
+      if(!d||d.value===undefined||!ready()||d.id!==sheetId)return;
+      const vals=Object.fromEntries(d.indices.map(n=>[n,d.value]));
+      await applyLayout(d.id,{[d.kind]:vals},d.kind==='rows');
+    }finally{
+      if(preview&&resizePreview===preview)resizePreview=null;
+    }
   }
   function down(e){
     if(frozen||!model||e.button!==0||e.target===input||e.target?.closest('textarea'))return;
+    if(e.target.closest('.hidden-col-btn'))return;
     const handle=e.target.closest('.resize-handle');if(handle){beginResize(e,handle);return;}
+    const grip=e.target.closest('.axis-grip');
     const heading=e.target.closest('.rowhead,.colhead');
     if(heading || e.target.closest('.corner')){
       e.preventDefault();if(editMode)fire(syncDraft());focusGrid();
       if(heading){
-        if(heading.dataset.col){selectColumn(Number(heading.dataset.col),e.shiftKey);drag='columns';}
-        else {selectRow(Number(heading.dataset.row),e.shiftKey);drag='rows';}
+        if(heading.dataset.col){
+          const c=Number(heading.dataset.col);
+          const inSelected=selectionMode==='columns'&&c>=region.c1&&c<=region.c2;
+          if(grip&&!e.shiftKey&&ready()){
+            if(!inSelected)selectColumn(c);
+            beginMoveDrag(e,'cols',inSelected?region.c1:c,inSelected?region.c2-region.c1+1:1,c,true);
+            return;
+          }
+          if(inSelected&&!e.shiftKey&&ready()){
+            beginMoveDrag(e,'cols',region.c1,region.c2-region.c1+1,c,false);
+            return;
+          }
+          selectColumn(c,e.shiftKey);drag='columns';
+        }else{
+          const r=Number(heading.dataset.row);
+          const inSelected=selectionMode==='rows'&&r>=region.r1&&r<=region.r2;
+          if(grip&&!e.shiftKey&&ready()){
+            if(!inSelected)selectRow(r);
+            beginMoveDrag(e,'rows',inSelected?region.r1:r,inSelected?region.r2-region.r1+1:1,r,true);
+            return;
+          }
+          if(inSelected&&!e.shiftKey&&ready()){
+            beginMoveDrag(e,'rows',region.r1,region.r2-region.r1+1,r,false);
+            return;
+          }
+          selectRow(r,e.shiftKey);drag='rows';
+        }
         port.setPointerCapture?.(e.pointerId);
       }
       else selectAll();
@@ -832,6 +936,10 @@
   function dragging(e){
     if(drag&&port?.hasPointerCapture?.(e.pointerId)){
       if(drag==='resize'){resizeMotion(e);return;}
+      if(drag==='move-pending'){
+        if(Math.hypot(e.clientX-moveDrag.originX,e.clientY-moveDrag.originY)<5)return;
+        moveDrag.active=true;drag='move';
+      }
       dragPoint={clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId};
       extendDrag();
       if(!gridFrame)gridFrame=requestAnimationFrame(scrollGridDrag);
@@ -852,20 +960,21 @@
     hoverNote={address,...summary,x:pos.x,y:pos.y,isRedFill:isRedCellColor(value?.style?.fill)};
   }
   function extendDrag(){
-    if(!dragPoint||!drag||drag==='resize')return false;
+    if(!dragPoint||!drag||drag==='resize'||drag==='move-pending')return false;
     const e=dragPoint,b=port.getBoundingClientRect();
     const x=e.clientX-b.left,y=e.clientY-b.top;
     let dx=0,dy=0;
-    if(drag==='columns'||drag==='range'){
+    if(drag==='columns'||drag==='range'||(drag==='move'&&moveDrag?.kind==='cols')){
       if(x>b.width-14)dx=Math.max(4,Math.min(45,(x-b.width+14)/3+4));
       else if(x<LEFT)dx=-Math.max(4,Math.min(45,(LEFT-x)/3+4));
     }
-    if(drag==='rows'||drag==='range'||drag==='fill'){
+    if(drag==='rows'||drag==='range'||drag==='fill'||(drag==='move'&&moveDrag?.kind==='rows')){
       if(y>b.height-14)dy=Math.max(4,Math.min(45,(y-b.height+14)/3+4));
       else if(y<TOP)dy=-Math.max(4,Math.min(45,(TOP-y)/3+4));
     }
     if(dx)port.scrollLeft+=dx;if(dy)port.scrollTop+=dy;
-    if(drag==='columns')selectColumn(indexAt(xs,Math.max(0,x-LEFT+port.scrollLeft)),true);
+    if(drag==='move')updateMoveTarget(e);
+    else if(drag==='columns')selectColumn(indexAt(xs,Math.max(0,x-LEFT+port.scrollLeft)),true);
     else if(drag==='rows')selectRow(indexAt(ys,Math.max(0,y-TOP+port.scrollTop)),true);
     else {const p=hit(e);if(drag==='fill')fillEnd=Math.min(model.maxRow,Math.max(p.r,region.r2));else cell=p;}
     return !!(dx||dy);
@@ -875,10 +984,17 @@
     if(dragPoint&&port?.hasPointerCapture?.(dragPoint.pointerId)&&extendDrag())gridFrame=requestAnimationFrame(scrollGridDrag);
   }
   function up(e){
-    const d=drag,end=fillEnd,resize=resizeDrag;clearDrag();
+    const d=drag,end=fillEnd,resize=resizeDrag,mv=moveDrag,preview=d==='resize'&&resize?.value!==undefined?resizePreview:null;
+    clearDrag();
+    if(preview)resizePreview=preview;
     if(port?.hasPointerCapture?.(e.pointerId))port.releasePointerCapture(e.pointerId);
     if(d==='fill'&&end>region.r2)fire(fillDown(end,true));
-    if(d==='resize')fire(applyResize(resize));
+    if(d==='resize')fire(applyResize(resize,preview));
+    if(d==='move-pending'&&mv){
+      if(mv.kind==='cols')selectColumn(mv.clicked);
+      else selectRow(mv.clicked);
+    }
+    if(d==='move'&&mv&&!mv.noop)fire(moveAxis(mv.kind,mv.start,mv.count,mv.dest));
   }
   async function fillDown(end=region.r2,series=false){
     if(!ready())return;
@@ -1016,15 +1132,15 @@
     for(const p of extras)indices.add(rows?p.r:p.c);
     return Array.from(indices);
   }
-  async function fitRowHeights(){
-    if(!ready())return;
+  async function fitRowHeightsFor(indices){
+    if(!ready()||!indices?.length)return;
     const id=sheetId;
     if(info.liveSync){
-      await applyLayout(id,{autoRows:selectedDimensions('rows')});
+      await applyLayout(id,{autoRows:indices});
       return;
     }
-    const target = new Set(points().map(p=>p.r)), sizes={};
-    const ctx = document.createElement('canvas').getContext('2d');
+    const target=new Set(indices), sizes={};
+    const ctx=document.createElement('canvas').getContext('2d');
     if(!ctx)throw Error('Không đọc được kích thước chữ trên thiết bị này.');
     for(const [ref,content] of Object.entries(model.cells)){
       const p=position(ref);
@@ -1040,6 +1156,91 @@
       sizes[p.r]=Math.max(sizes[p.r]||16,rowPixels(lines,px));
     }
     if(Object.keys(sizes).length)await applyLayout(id,{rows:sizes});
+  }
+  async function fitRowHeights(){
+    if(!ready())return;
+    const indices=info.liveSync?selectedDimensions('rows'):[...new Set(points().map(p=>p.r))];
+    await fitRowHeightsFor(indices);
+  }
+  async function fitColWidths(indices){
+    if(!ready()||!indices?.length)return;
+    const id=sheetId;
+    if(info.liveSync){
+      await applyLayout(id,{autoCols:indices});
+      return;
+    }
+    const target=new Set(indices), sizes={};
+    const ctx=document.createElement('canvas').getContext('2d');
+    if(!ctx)throw Error('Không đọc được kích thước chữ trên thiết bị này.');
+    for(const [ref,content] of Object.entries(model.cells)){
+      const p=position(ref);
+      if(!p||!target.has(p.c)||!content.text)continue;
+      const merged=intersectMerges(mergeTable,p.r,p.r,p.c,p.c)[0];
+      if(merged&&merged.c1!==merged.c2)continue;
+      const style=content.style||{}, px=(Number(style.size)||11)*4/3;
+      const family=String(style.font||'Calibri').replace(/["\\]/g,'');
+      ctx.font=(style.italic?'italic ':'')+(style.bold?'bold ':'')+px+'px "'+family+'"';
+      let longest=0;
+      for(const line of String(content.text).split('\n'))longest=Math.max(longest,ctx.measureText(line).width);
+      sizes[p.c]=Math.max(sizes[p.c]||36,Math.min(560,Math.ceil(longest+18)));
+    }
+    for(const c of indices)if(!sizes[c])sizes[c]=defaultColWidth;
+    await applyLayout(id,{cols:sizes});
+  }
+  async function setHiddenCols(mode,cols){
+    if(!ready()||working)return;
+    const list=[...new Set((cols||[]).map(Number))].filter(c=>Number.isInteger(c)&&c>=1&&c<=nc);
+    if(!list.length)return;
+    const id=sheetId;
+    working=true;rowError='';
+    try{
+      await applyLayout(id,mode==='hide'?{hideCols:list}:{showCols:list});
+      if(id===sheetId&&model){
+        if(mode==='hide'){
+          const nextCol=firstVisibleCol(nc,model.widths,Math.min(nc,Math.max(...list)+1));
+          if(selectionMode==='columns')selectColumn(nextCol);
+          else if(isColHidden(model.widths,cell.c))select(canonical(cell.r,nextCol));
+          revealColumn(cell.c);
+        }else{
+          const lo=Math.min(...list), hi=Math.max(...list);
+          selectColumn(lo);
+          if(hi>lo)selectColumn(hi,true);
+          revealColumn(lo);
+        }
+        const label=list.length===1?'cột '+letters(list[0]):list.length+' cột';
+        status=(mode==='hide'?'Đã ẩn ':'Đã hiện ')+label+(info.liveSync?'.':'. Ctrl+Z / ⌘Z để hoàn tác.');
+      }
+      axisMenu=null;focusGrid();
+    }catch(err){
+      rowError=err?.message||String(err);status=rowError;
+    }finally{working=false;}
+  }
+  async function moveAxis(kind,start,count,dest){
+    if(!ready()||working)return;
+    const col=kind==='cols', noun=col?'cột':'hàng', id=sheetId;
+    working=true;pending++;frozen=true;rowError='';
+    status='Đang di chuyển '+noun+'…';
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        const opts={action:'move',start,count,dest};
+        const result=await (col?book.cols(id,opts):book.rows(id,opts));
+        if(info.liveSync&&!col)fixedRows.delete(id);
+        state(result);hits=[];queryVersion++;
+        if(id===sheetId){
+          model=await book.sheet(id);
+          const range=movedSelectionRange(start,count,dest);
+          const pick=col?selectColumn:selectRow;
+          pick(range.start);
+          if(range.end>range.start)pick(range.end,true);
+          await tick();reveal(col?{r:cell.r,c:range.start}:{r:range.start,c:cell.c});
+          status='Đã di chuyển '+(count===1?'1 ':count+' ')+noun+(info.liveSync?'.':'. Ctrl+Z / ⌘Z để hoàn tác.');
+        }
+      });
+      focusGrid();
+    }catch(err){
+      status=err?.message||String(err);
+    }finally{pending--;frozen=false;working=false;}
   }
   // Chuẩn hóa mục lục 01-01: sheet đang mở hoặc "từ tab … đến tab …" (kiểm tra trước, rồi mới ghi).
   function openCatalogFormat(){
@@ -1078,6 +1279,42 @@
     if(!model){status='Hãy mở tệp Excel hoặc Google Sheet trước khi in 2 mặt.';return;}
     if(!info.liveSync&&!localDocId){status='Không xác định được tệp Excel cục bộ đang mở.';return;}
     fire(duplexDialog?.show());
+  }
+  function openBatchTabColor(options={}){
+    if(!model){status='Hãy mở tệp Excel hoặc Google Sheet trước khi đổi màu tab.';return;}
+    if(tabReason){status=tabReason;return;}
+    fire(batchColorDialog?.show(options));
+  }
+  async function loadBatchTabColorList(){
+    if(!book)return [];
+    if(info.liveSync){
+      const res=await gsheetApi.gsheetPrintTabs(info.spreadsheetId);
+      return res?.tabs||[];
+    }
+    return book.printTabs();
+  }
+  async function applyBatchTabColors(items,targetColor){
+    const target=book;
+    if(!target?.setTabColors)throw Error('Chưa mở Google Sheet hoặc tệp Excel.');
+    if(tabReason)throw Error(tabReason);
+    await syncDraft();
+    frozen=true;pending++;
+    try{
+      return await serial(async()=>{
+        const res=await target.setTabColors(items,targetColor);
+        if(target===book){
+          info=await book.info();
+          state(info);
+          const currentTab=info.sheets.find(s=>s.id===sheetId);
+          if(model&&currentTab)model={...model,color:currentTab.color};
+          const count=res?.updated?.length||0;
+          if(count){
+            status=(targetColor?'Đã đổi màu ':'Đã bỏ màu ')+count+' tab.'+(info.liveSync?'':' Nhấn Ctrl+S để lưu Excel.');
+          }
+        }
+        return res;
+      });
+    }finally{pending--;frozen=false;}
   }
   async function prepareDuplexPrint(){
     await syncDraft();
@@ -1270,7 +1507,7 @@
   }
   export async function openCatalogTool(kind,fileKey,quick=false){
     if(!book||working||frozen)return;
-    if(!['serials','highlights','sortTabs','missingVolumes','duplexPrint','catalogFormat'].includes(kind))
+    if(!['serials','highlights','sortTabs','missingVolumes','duplexPrint','catalogFormat','batchTabColor'].includes(kind))
       throw Error('Không nhận diện được công cụ hồ sơ. Hãy tải lại ứng dụng.');
     const source=book;
     const key=info.liveSync?info.spreadsheetId:fileKey;
@@ -1286,6 +1523,10 @@
     }
     if(kind==='duplexPrint'){
       openDuplexPrint();
+      return;
+    }
+    if(kind==='batchTabColor'){
+      openBatchTabColor();
       return;
     }
     if(kind==='sortTabs'&&tabReason)throw Error(tabReason);
@@ -1318,7 +1559,7 @@
       quickStart=quick;
       catalogTask=kind==='highlights'
         ? tool.createHighlightTask(source,docKey,()=>sheetId)
-        : tool.createSerialTask(source,docKey);
+        : tool.createSerialTask(source,docKey,undefined,()=>sheetId);
       catalogDocked=false;
       ToolDialog=Dialog;
     }catch(e){working=false;frozen=false;throw e;}
@@ -1528,9 +1769,19 @@
       on:copy={e=>copy(e)} on:cut={e=>copy(e,true)} on:paste={paste}
       on:contextmenu={gridContext} on:pointerdown={down} on:pointermove={dragging} on:pointerleave={()=>(hoverNote=null)} on:pointerup={up}
       on:lostpointercapture={clearDrag} on:pointercancel={clearDrag}
-      on:dblclick={e=>{if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}}}>
+      on:dblclick={e=>{
+        const handle=e.target.closest('.resize-handle');
+        if(handle&&ready()){
+          e.preventDefault();e.stopPropagation();
+          const kind=handle.dataset.kind, n=Number(handle.dataset.index);
+          const indices=handleIndices(kind,n);
+          fire(kind==='cols'?fitColWidths(indices):fitRowHeightsFor(indices));
+          return;
+        }
+        if(e.target===port||e.target.closest('.data')){select(hit(e));startEdit();}
+      }}>
       {#if model}
-        <div class="space" class:gsheet={!!info.liveSync} class:hide-gridlines={!!model.hideGridlines} style={`width:${LEFT+xs[nc]}px;height:${TOP+ys[nr]}px;--cell-pad-y:${Math.max(0.5,+(3*scale).toFixed(2))}px;--cell-pad-x:${Math.max(0.5,+(3*scale).toFixed(2))}px;`}>
+        <div class="space" class:gsheet={!!info.liveSync} class:hide-gridlines={!!model.hideGridlines} class:moving-axis={drag==='move'} style={`width:${LEFT+xs[nc]}px;height:${TOP+ys[nr]}px;--cell-pad-y:${Math.max(0.5,+(3*scale).toFixed(2))}px;--cell-pad-x:${Math.max(0.5,+(3*scale).toFixed(2))}px;`}>
           {#each view.cells as p (p.r+':'+p.c)}
             {@const key=addr(p.r,p.c)}
             {@const value=queuedCells.get(sheetId+':'+key)||model.cells[key]}
@@ -1553,13 +1804,59 @@
             <span class="knob" title="Kéo xuống để điền" style={'left:'+(LEFT+xs[outline.c2]-5)+'px;top:'+(TOP+ys[outline.r2]-5)+'px;'}></span>
           {/if}
           {#each view.cols as c (c)}
-            <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Chuột phải để chèn hoặc xóa'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:'+sy+'px;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột"></span></div>
+            {@const colW=xs[c]-xs[c-1]}
+            {@const colSel=selectionMode==='columns'&&region.c1<=c&&c<=region.c2}
+            {@const colDragging=drag==='move'&&moveDrag?.kind==='cols'&&c>=moveDrag.start&&c<moveDrag.start+moveDrag.count}
+            <div class="colhead" role="columnheader" data-col={c}
+              title={colSel&&!editDisabled?'Kéo để đổi vị trí cột · Chuột phải để ẩn/chèn/xóa':'Chọn cột '+letters(c)+' · Kéo viền để chỉnh rộng · Chuột phải để ẩn/chèn/xóa'}
+              aria-selected={colSel} class:hilite={region.c1<=c&&c<=region.c2} class:draggable={colSel&&!editDisabled} class:dragging-source={colDragging}
+              style={'left:'+(LEFT+xs[c-1])+'px;top:'+sy+'px;width:'+colW+'px;height:'+TOP+'px;'}>
+              {#if !editDisabled&&colW>=34}<span class="axis-grip col-grip" title={'Kéo để đổi vị trí cột '+letters(c)} aria-hidden="true"></span>{/if}
+              <span class="head-label">{letters(c)}</span>
+              <span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột · Nhấp đúp để tự vừa"></span>
+            </div>
+          {/each}
+          {#each visibleHiddenSpans as span (span.start+':'+span.end)}
+            {@const rawX=LEFT+xs[span.start-1]}
+            {@const btnLeft=span.start===1?LEFT+2:span.end===nc?Math.max(LEFT+2,rawX-20):rawX-10}
+            {@const spanLabel=span.start===span.end?'cột '+letters(span.start):'các cột '+letters(span.start)+'–'+letters(span.end)}
+            <button type="button" class="hidden-col-btn"
+              title={'Hiện '+spanLabel+' (nhấp để hiện lại)'}
+              aria-label={'Hiện '+spanLabel}
+              disabled={editDisabled||working}
+              style={'left:'+btnLeft+'px;top:'+(sy+2)+'px;'}
+              on:pointerdown|stopPropagation
+              on:click|stopPropagation={()=>fire(setHiddenCols('show',Array.from({length:span.end-span.start+1},(_,i)=>span.start+i)))}>
+              <svg viewBox="0 0 16 12" width="14" height="10" aria-hidden="true">
+                {#if span.start>1}<path d="M6 2.2 2.2 6 6 9.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>{/if}
+                {#if span.end<nc}<path d="M10 2.2 13.8 6 10 9.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>{/if}
+              </svg>
+            </button>
           {/each}
           {#each view.rows as r (r)}
-            <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Chuột phải để chèn hoặc xóa'} class:hilite={region.r1<=r&&r<=region.r2} class:overlay-row={overlayRow===r} style={'left:'+sx+'px;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng"></span></div>
+            {@const rowH=ys[r]-ys[r-1]}
+            {@const rowSel=selectionMode==='rows'&&region.r1<=r&&r<=region.r2}
+            {@const rowDragging=drag==='move'&&moveDrag?.kind==='rows'&&r>=moveDrag.start&&r<moveDrag.start+moveDrag.count}
+            <div class="rowhead" role="rowheader" data-row={r}
+              title={rowSel&&!editDisabled?'Kéo để đổi vị trí hàng · Chuột phải để chèn/xóa':'Chọn hàng '+r+' · Kéo viền để chỉnh cao · Chuột phải để chèn/xóa'}
+              class:hilite={region.r1<=r&&r<=region.r2} class:overlay-row={overlayRow===r} class:draggable={rowSel&&!editDisabled} class:dragging-source={rowDragging}
+              style={'left:'+sx+'px;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+rowH+'px;'}>
+              {#if !editDisabled&&rowH>=20}<span class="axis-grip row-grip" title={'Kéo để đổi vị trí hàng '+r} aria-hidden="true"></span>{/if}
+              <span class="head-label">{r}</span>
+              <span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng · Nhấp đúp để tự vừa"></span>
+            </div>
           {/each}
           <div class="corner" title="Chọn toàn bộ sheet" style={'left:'+sx+'px;top:'+sy+'px;width:'+LEFT+'px;height:'+TOP+'px;'}></div>
-          {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
+          {#if resizeGuide}
+            <div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>
+            {#if resizeGuide.label}
+              <div class="drag-badge" style={resizeGuide.kind==='rows'?'left:'+(sx+LEFT+8)+'px;top:'+Math.max(sy+TOP+4,resizeGuide.edge-24)+'px':'left:'+Math.min(sx+width-96,resizeGuide.edge+8)+'px;top:'+(sy+TOP+6)+'px'}>{resizeGuide.label}</div>
+            {/if}
+          {/if}
+          {#if moveGuide}
+            <div class="move-guide" class:horizontal={moveGuide.kind==='rows'} class:noop={moveGuide.noop} style={moveGuide.kind==='rows'?'top:'+(moveGuide.edge-1)+'px;left:'+sx+'px;width:'+width+'px':'left:'+(moveGuide.edge-1)+'px;top:'+sy+'px;height:'+height+'px'}></div>
+            <div class="drag-badge move-badge" class:noop={moveGuide.noop} style={moveGuide.kind==='rows'?'left:'+(sx+LEFT+8)+'px;top:'+Math.max(sy+TOP+4,moveGuide.edge-26)+'px':'left:'+Math.max(sx+LEFT+4,Math.min(sx+width-180,moveGuide.edge+8))+'px;top:'+(sy+TOP+6)+'px'}>{moveGuide.label}</div>
+          {/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
               disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true,defaultStyle)} on:keydown={editorKey}
@@ -1583,9 +1880,12 @@
     {#key catalogTask}
     <svelte:component this={ToolDialog}
       {fileName} liveSync={!!info.liveSync}
-      {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview}
-        : {quickStart,readOnly:!!info.readOnly,activeSheetName:model?.name||'',sheets:info.sheets,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
-          currentSheetId:sheetId,model,syncing:pending>0||!!editMode||(!!info.liveSync&&(syncState.pending>0||syncState.status!=='synced')),
+      activeSheetName={model?.name||''}
+      currentSheetId={sheetId}
+      sheets={info.sheets}
+      {...(catalogTask.restorePreview ? {onrestorePreview:catalogTask.restorePreview,onreplan:catalogTask.replan}
+        : {quickStart,readOnly:!!info.readOnly,onjump:jumpToAuditIssue,docked:catalogDocked,onexpand:oncheckcatalog,
+          model,syncing:pending>0||!!editMode||(!!info.liveSync&&(syncState.pending>0||syncState.status!=='synced')),
           onrefresh:catalogTask.refresh,onreport:createIssueReport,onopenreport:openIssueReport,onclear:clearCatalogBackgrounds})}
       onscan={catalogTask.scan} onapply={applyCatalogTool} onclose={closeCatalogTool}
     />
@@ -1604,12 +1904,18 @@
   {region}
   {colReason}
   {rowReason}
+  {editReason}
   {rowError}
   {status}
   {working}
+  canHideCols={canHideSelectedCols}
+  adjacentHidden={adjacentHiddenColList}
+  allHidden={allHiddenColList}
   restore={port}
   onclose={()=>(axisMenu=null)}
   onaction={(kind,action)=>fire(changeAxis(kind,action))}
+  onhidecols={()=>fire(setHiddenCols('hide',selectedVisibleCols))}
+  onshowcols={cols=>fire(setHiddenCols('show',cols))}
   oncomment={target=>fire(openNoteEditor(target.r,target.c))}
   onresolvecomment={(id,res)=>fire(resolveComment(id,res))}
   ondeletecomment={target=>fire(deleteTargetFromMenu(target))}
@@ -1683,6 +1989,18 @@
     onchanged={afterDuplexPrint}
   />
 {/if}
+{#if model}
+  <BatchTabColorDialog
+    bind:this={batchColorDialog}
+    spreadsheetId={info.liveSync?(info.spreadsheetId||''):localDocId}
+    {fileName}
+    liveSync={!!info.liveSync}
+    readOnly={!!info.readOnly}
+    disabledReason={tabReason}
+    loadTabList={loadBatchTabColorList}
+    applyColors={applyBatchTabColors}
+  />
+{/if}
 
 <ExcelDialogs
   bind:this={dialogs}
@@ -1717,6 +2035,7 @@
   onselecttabform={selectTabForm}
   onsubmittab={()=>fire(submitTabForm())}
   oncleartabcolor={()=>fire(mutateSheet(moreFor,'color',''))}
+  onbatchcolor={opts=>{closeLookup();openBatchTabColor(opts);}}
   ontogglesheetdone={()=>fire(mutateSheet(moreFor,'color',isSheetDone(menuSheet)?'':'#000000',{keepSelection:true,focus:false}))}
   onbacktab={()=>{tabForm='';tabError='';}}
   oninvalidate={invalidate}
@@ -1769,7 +2088,33 @@
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #107c41;background:#107c4110;box-shadow:none}
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #dde2e8;border-bottom:1px solid #dde2e8;background:#f7f8fa;color:#5f6b7a;font-size:var(--fs-small);font-family:var(--ui-font);z-index:2}
   .colhead.hilite{background:var(--ui-success-soft);color:var(--ui-success);font-weight:600;box-shadow:inset 0 -2px 0 #107c41}.rowhead.hilite{background:var(--ui-success-soft);color:var(--ui-success);font-weight:600;box-shadow:inset -2px 0 0 #107c41}.rowhead.overlay-row{background:#ffe5d0;color:#b83b0a;font-weight:bold;box-shadow:inset 3px 0 0 #ea580c}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
-  .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#107c4155}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#107c41}.resize-guide.horizontal{height:2px}
+  .colhead.draggable,.rowhead.draggable{cursor:grab}.space.moving-axis,.space.moving-axis *{cursor:grabbing!important}
+  .colhead.dragging-source,.rowhead.dragging-source{opacity:.52;background:#d8e9df}
+  .space.gsheet .colhead.dragging-source,.space.gsheet .rowhead.dragging-source{background:#c2d7fa}
+  .head-label{pointer-events:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;padding:0 2px}
+  .axis-grip{position:absolute;z-index:3;cursor:grab;opacity:0;transition:opacity .12s ease;background-image:radial-gradient(currentColor 1px,transparent 1px);background-size:3px 3px}
+  .col-grip{left:2px;top:5px;bottom:5px;width:6px}.row-grip{left:2px;top:4px;bottom:4px;width:6px}
+  .colhead:hover .axis-grip,.rowhead:hover .axis-grip,.colhead.draggable .axis-grip,.rowhead.draggable .axis-grip{opacity:.55}
+  .axis-grip:hover{opacity:1!important}
+  .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:9px;max-width:45%;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;max-height:45%;cursor:row-resize}
+  .resize-handle::after{content:"";position:absolute;opacity:0;transition:opacity .1s ease;background:#107c41}
+  .space.gsheet .resize-handle::after{background:#1a73e8}
+  .col-resize::after{right:0;top:0;bottom:0;width:2px}.row-resize::after{bottom:0;left:0;right:0;height:2px}
+  .resize-handle:hover{background:#107c4128}.space.gsheet .resize-handle:hover{background:#1a73e824}
+  .resize-handle:hover::after{opacity:1}
+  .resize-guide{position:absolute;z-index:7;pointer-events:none;width:2px;background:#107c41}.resize-guide.horizontal{height:2px}
+  .space.gsheet .resize-guide{background:#1a73e8}
+  .move-guide{position:absolute;z-index:8;pointer-events:none;width:3px;background:#107c41;box-shadow:0 0 0 1px #ffffffaa}.move-guide.horizontal{height:3px}
+  .space.gsheet .move-guide{background:#1a73e8}
+  .move-guide.noop{opacity:.38}
+  .drag-badge{position:absolute;z-index:9;pointer-events:none;padding:2px 7px;border-radius:4px;background:#107c41;color:#fff;font-size:11px;font-weight:600;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.18)}
+  .space.gsheet .drag-badge{background:#1a73e8}
+  .drag-badge.noop{background:#5f6b7a}
+  .hidden-col-btn{position:absolute;z-index:6;width:20px;height:20px;min-width:0;padding:0;display:grid;place-items:center;border-radius:4px;border:1px solid #9aa9b8;background:#ffffff;color:#107c41;box-shadow:0 1px 3px rgba(0,0,0,.14);cursor:pointer}
+  .space.gsheet .hidden-col-btn{color:#1a73e8}
+  .hidden-col-btn:hover:not(:disabled){background:#e6f4ec;border-color:#107c41}
+  .space.gsheet .hidden-col-btn:hover:not(:disabled){background:#e8f0fe;border-color:#1a73e8}
+  .hidden-col-btn:disabled{opacity:.45;cursor:default}
   .knob{width:7px;height:7px;background:#107c41;border:1.5px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #107c41;outline-offset:-1px}
   .space textarea{padding:var(--cell-pad-y,3px) var(--cell-pad-x,3px);z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.15;border:2px solid #107c41;outline:none;user-select:text}
   .doc-start{position:absolute;inset:0;z-index:1}

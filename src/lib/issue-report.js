@@ -1,5 +1,6 @@
 import { BLOCKED, KINDS } from './audit-review.js';
 
+const DOC_TYPE_LABELS = { van_ban_di: 'Văn bản đi', tu_phap_ho_tich: 'Tư pháp hộ tịch' };
 const notes = {...BLOCKED, locked: 'Bị khóa'};
 const localTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Ho_Chi_Minh', hourCycle: 'h23',
@@ -52,10 +53,11 @@ export function buildIssueReport(scan, now = new Date()) {
   const summary = [
     `Quét lúc ${time.hour}:${time.minute}:${time.second} ngày ${time.day}/${time.month}/${time.year} (giờ Việt Nam)`,
     scopeLabel,
+    DOC_TYPE_LABELS[scan.docType],
     (scan.detailed ? 'Chuyên sâu · Cột ' : 'Cột ') + scan.columns.join(', '),
     `Đã kiểm tra ${checked} tab` + (empty ? ` (${empty} tab không có hồ sơ)` : ''),
     `${rows.length - unavailable} lỗi`,
     `${unavailable} tab chưa kiểm tra được`
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
   return {title, summary, rows};
 }

@@ -20,8 +20,9 @@ use crate::{
     gsheet_grid::GridOperation,
     gsheet_model::{
         a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_print_tabs, map_spreadsheet_info,
-        parse_sheet_url, plan_clear_tab_colors, quote_sheet_title, CellUpdate, GSheetData, GSheetInfo,
-        PollCell, PrintTabInfo, TabColorExpectation, TabColorResult,
+        parse_sheet_url, plan_batch_tab_colors, plan_clear_tab_colors, quote_sheet_title,
+        BatchTabColorResult, CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo,
+        TabColorExpectation, TabColorResult,
     },
 };
 use serde::Serialize;
@@ -247,7 +248,11 @@ impl GoogleSheetsApi {
             .user_agent(concat!("DoiChieuExcelPDF/", env!("CARGO_PKG_VERSION"), " (gzip)"))
             .connect_timeout(Duration::from_secs(10))
             .tcp_nodelay(true)
-            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Some(Duration::from_secs(20)))
+            .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
+            .pool_idle_timeout(Duration::from_secs(25))
             .gzip(true)
             .build()
             .expect("Không khởi tạo được Google Sheets HTTP client");
@@ -301,14 +306,18 @@ impl GoogleSheetsApi {
                 .build()
                 .map_err(|e| format!("NETWORK: Không tạo được yêu cầu Google Sheets ({e})."))?;
             // getByDataFilter is a read even though its filters travel in a POST body.
-            // Never replay batchUpdate after a timeout, broken body or server error.
+            // values:batchUpdate only writes explicit A1 cell values (idempotent overwrite).
+            // Never replay :batchUpdate after a timeout, broken body or server error.
             let read = request.method() == reqwest::Method::GET
                 || (request.method() == reqwest::Method::POST
                     && request.url().path().ends_with(":getByDataFilter"));
+            let idempotent_values = request.method() == reqwest::Method::POST
+                && request.url().path().ends_with("/values:batchUpdate");
+            let can_retry_transient = read || idempotent_values;
             let resp = match self.http.execute(request).await {
                 Ok(resp) => resp,
                 Err(e) => {
-                    if read && transient < MAX_TRANSIENT_RETRIES {
+                    if (can_retry_transient || e.is_connect()) && transient < MAX_TRANSIENT_RETRIES {
                         transient += 1;
                         tokio::time::sleep(retry_delay(transient, None)).await;
                         continue;
@@ -329,7 +338,7 @@ impl GoogleSheetsApi {
             // 429 means the request was not applied, so it is safe to replay for every method.
             let rate_limited = status.as_u16() == 429;
             let retriable = (rate_limited && retry_rate_limit)
-                || (read && (status.as_u16() == 408 || status.is_server_error()));
+                || (can_retry_transient && (status.as_u16() == 408 || status.is_server_error()));
             if retriable && transient < MAX_TRANSIENT_RETRIES {
                 transient += 1;
                 let retry_after = resp
@@ -349,7 +358,7 @@ impl GoogleSheetsApi {
                 Ok(json) => json,
                 // Preserve the HTTP error category even if a proxy returned HTML.
                 Err(_) if !status.is_success() => Value::Null,
-                Err(_) if read && transient < MAX_TRANSIENT_RETRIES => {
+                Err(_) if can_retry_transient && transient < MAX_TRANSIENT_RETRIES => {
                     transient += 1;
                     tokio::time::sleep(retry_delay(transient, None)).await;
                     continue;
@@ -671,6 +680,34 @@ impl GoogleSheetsApi {
         let endpoint_str = endpoint.to_string();
         let body = self.get_authed(&endpoint_str).await?;
         let (requests, result) = plan_clear_tab_colors(&body, items);
+        if !requests.is_empty() {
+            let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+            let payload = json!({"requests": requests});
+            self.write_authed(self.http.post(&endpoint).json(&payload))
+                .await
+                .map_err(|e| if e.starts_with("NETWORK:") {
+                    format!("OUTCOME_UNKNOWN: Chưa xác định màu tab đã được đổi hay chưa. Hãy tải lại danh sách để kiểm tra. ({e})")
+                } else { e })?;
+        }
+        Ok(result)
+    }
+
+    /// Đổi màu đồng loạt các tab đã chọn sang màu mới (hoặc bỏ màu nếu `target_color` rỗng).
+    pub async fn batch_tab_colors(
+        &self,
+        spreadsheet_id: &str,
+        items: &[TabColorExpectation],
+        target_color: &str,
+    ) -> Result<BatchTabColorResult, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint.query_pairs_mut().append_pair("fields", TAB_META_FIELDS);
+        let endpoint_str = endpoint.to_string();
+        let body = self.get_authed(&endpoint_str).await?;
+        let (requests, result) = plan_batch_tab_colors(&body, items, target_color)?;
         if !requests.is_empty() {
             let endpoint = format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
             let payload = json!({"requests": requests});

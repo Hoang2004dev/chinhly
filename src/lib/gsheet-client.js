@@ -115,6 +115,7 @@ export class GoogleSheetClient {
     this.meta = null;
     this.activeSheetId = '';
     this.sheets = new Map();
+    this._sheetRevisions = new Map();
     this.inFlight = new Map();
     this.writeEpoch = 0;
     this.cellWriteEpoch = new Map();
@@ -212,6 +213,9 @@ export class GoogleSheetClient {
       const changed = this.activeSheetId !== id;
       this.activeSheetId = id;
       if (changed) {
+        if (this.sheets.has(id) && (this.lastRevision !== null ? this._sheetRevisions.get(id) !== this.lastRevision : !this._driveAvailable)) {
+          this._fullRefreshDue = true;
+        }
         this.notifyActivity();
         this._schedulePrefetch();
       }
@@ -251,6 +255,14 @@ export class GoogleSheetClient {
     if (this.readRefillMs <= 0) return;
     this._refillReads();
     this._readTokens = Math.max(0, this._readTokens - 1);
+  }
+
+  _noteWriteRateLimit() {
+    this._refillReads();
+    const now = this.now();
+    this._backoffUntil = Math.max(this._backoffUntil, now + 30000);
+    this._rateLimitedAt = now;
+    this._readSlowdown = Math.min(MAX_READ_SLOWDOWN, this._readSlowdown * 2);
   }
 
   // Transient poll failures stay silent until they repeat; rate limits slow polling down.
@@ -327,7 +339,10 @@ export class GoogleSheetClient {
     this.lastActivityAt = this.now();
     if (this.closed || this.pollMs <= 0 || !this.meta || this.isDocumentHidden()) return Promise.resolve(false);
     this._stopPolling();
-    return this.pollSmart({ bypassRevision: true })
+    this._nextRetryAt = 0;
+    return this._autoRecover()
+      .then(() => this._autoRetryFailed())
+      .then(() => this.pollSmart({ bypassRevision: true }))
       .catch(() => false)
       .finally(() => {
         if (!this.closed) this._schedulePolling();
@@ -374,15 +389,28 @@ export class GoogleSheetClient {
     }
   }
 
-  _cacheSheet(id, data) {
+  _hasPendingForSheet(id) {
+    if (this._writeBuffers.get(id)?.size) return true;
+    if (this.inFlight.get(id)?.size) return true;
+    return this.failedQueue.some(job => job.sheetId === id);
+  }
+
+  _cacheSheet(id, data, revision = undefined) {
     if (this.sheets.has(id)) {
       this.sheets.delete(id);
     }
     this.sheets.set(id, data);
-    while (this.sheets.size > MAX_CACHED_SHEETS) {
-      const oldestKey = this.sheets.keys().next().value;
-      if (oldestKey === this.activeSheetId || oldestKey === id) break;
-      this.sheets.delete(oldestKey);
+    if (revision !== undefined) {
+      if (revision === null) this._sheetRevisions.delete(id);
+      else this._sheetRevisions.set(id, revision);
+    }
+    if (this.sheets.size > MAX_CACHED_SHEETS) {
+      for (const key of this.sheets.keys()) {
+        if (this.sheets.size <= MAX_CACHED_SHEETS) break;
+        if (key === this.activeSheetId || key === id || this._hasPendingForSheet(key)) continue;
+        this.sheets.delete(key);
+        this._sheetRevisions.delete(key);
+      }
     }
   }
 
@@ -396,7 +424,9 @@ export class GoogleSheetClient {
   }
 
   async _runPrefetch() {
-    if (!this.prefetchTabs || this.closed || this._prefetching || this.structureBusy || this.polling || this._hasActiveBackgroundWrites() || this.isDocumentHidden()) {
+    if (!this.prefetchTabs || this.closed || this._prefetching || this.structureBusy || this.polling ||
+        this._hasActiveBackgroundWrites() || this.isDocumentHidden() || this.now() < this._backoffUntil ||
+        !this._canReadInBackground()) {
       return;
     }
     const tabs = this.meta?.sheets || [];
@@ -408,11 +438,15 @@ export class GoogleSheetClient {
     const version = this.structureVersion;
     try {
       for (const tab of candidates) {
-        if (this.closed || version !== this.structureVersion || this.structureBusy || this._hasActiveBackgroundWrites() || this.isDocumentHidden()) break;
+        if (this.closed || version !== this.structureVersion || this.structureBusy ||
+            this._hasActiveBackgroundWrites() || this.isDocumentHidden() ||
+            this.now() < this._backoffUntil || !this._canReadInBackground()) break;
         if (this.sheets.has(tab.id)) continue;
+        const fetchedAtRev = this.lastRevision;
+        this._spendRead();
         const loaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
         if (!this.closed && version === this.structureVersion && !this.sheets.has(tab.id)) {
-          this._cacheSheet(tab.id, loaded);
+          this._cacheSheet(tab.id, loaded, fetchedAtRev);
         }
       }
     } catch (_) {
@@ -544,6 +578,10 @@ export class GoogleSheetClient {
             error: String(err?.message || err),
           });
         } else {
+          if (String(err?.message || err).startsWith('RATE_LIMIT')) {
+            this._noteWriteRateLimit();
+          }
+          this._supersedeFailed(sheetId, entries.map(item => item.key));
           this.failedQueue.push({ sheetId, sheetTitle: tab.name, changes: apiPayload });
           this._emitSync({
             status: 'error',
@@ -561,6 +599,7 @@ export class GoogleSheetClient {
     this.meta = await this.api.gsheetOpen(this.url);
     this.activeSheetId = this.meta.active;
     this.sheets.clear();
+    this._sheetRevisions.clear();
     this.inFlight.clear();
     this._writeBuffers.clear();
     this.failedQueue = [];
@@ -604,12 +643,13 @@ export class GoogleSheetClient {
     if (this.structureBusy) throw Error('Google Sheet đang được cập nhật. Hãy thử lại.');
     const tab = this._sheetMeta(id);
     const version = this.structureVersion;
+    const fetchedAtRev = this.lastRevision;
     const rawLoaded = await this.api.gsheetReadSheet(this.meta.spreadsheetId, tab.id, tab.name);
     if (version !== this.structureVersion) {
       if (this.structureBusy) throw Error('Danh sách sheet đang được cập nhật. Hãy thử lại.');
       return this.sheet(id);
     }
-    this._cacheSheet(id, rawLoaded);
+    this._cacheSheet(id, rawLoaded, fetchedAtRev);
     if (id === this.activeSheetId) this._schedulePrefetch();
     return rawLoaded;
   }
@@ -636,6 +676,7 @@ export class GoogleSheetClient {
       this.undos = [];
       this.redos = [];
       this.sheets.clear();
+      this._sheetRevisions.clear();
       this.sheets.set(targetId, loaded);
       this.activeSheetId = targetId;
       this.metadataUncertain = false;
@@ -961,6 +1002,9 @@ export class GoogleSheetClient {
         throw err;
       }
       // Transient network / rate-limit error: keep optimistic edit and queue for retry.
+      if (String(err?.message || err).startsWith('RATE_LIMIT')) {
+        this._noteWriteRateLimit();
+      }
       this._supersedeFailed(id, after.map(item => item.key));
       this.failedQueue.push({ sheetId: id, sheetTitle: tab.name, changes: apiPayload });
       if (recordUndo) {
@@ -982,6 +1026,9 @@ export class GoogleSheetClient {
     if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
     if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
     if (this.writeDebounceMs > 0) await this.flushWrites();
+    if (this.closed) return false;
+    if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi đồng bộ.');
+    if (this.structureBusy || this.activeEdits) throw Error('Google Sheet đang được cập nhật.');
     // Manual save and the timer must never both consume the head of failedQueue.
     if (this._retryPromise) return this._retryPromise;
     if (!this.failedQueue.length) return true;
@@ -996,11 +1043,12 @@ export class GoogleSheetClient {
     this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
     while (this.failedQueue.length) {
       const job = this.failedQueue[0];
+      const currentTitle = this.meta?.sheets?.find(s => s.id === job.sheetId)?.name || job.sheetTitle;
       const inflightSet = this.inFlight.get(job.sheetId) || new Set();
       this.inFlight.set(job.sheetId, inflightSet);
       for (const ch of job.changes) inflightSet.add(addr(ch.r, ch.c));
       try {
-        const updated = await this.api.gsheetUpdateCells(this.meta.spreadsheetId, job.sheetTitle, job.changes);
+        const updated = await this.api.gsheetUpdateCells(this.meta.spreadsheetId, currentTitle, job.changes);
         const sheet = this.sheets.get(job.sheetId);
         const patch = {};
         for (const ch of job.changes) {
@@ -1011,9 +1059,24 @@ export class GoogleSheetClient {
           this._bumpCellEpoch(job.sheetId, key);
           const srv = updated?.[key];
           if (sheet && srv) {
-            const style = sheet.cells[key]?.style || {};
-            sheet.cells[key] = { ...sheet.cells[key], raw: srv.raw, text: srv.text, formula: !!srv.formula, style };
-            patch[key] = sheet.cells[key];
+            const existing = sheet.cells[key];
+            const style = existing?.style || {};
+            if (
+              srv.raw === ''
+              && srv.text === ''
+              && !Object.keys(style).length
+              && !existing?.enteredFormat
+              && !existing?.note
+              && !existing?.comments?.length
+            ) {
+              if (existing !== undefined) {
+                delete sheet.cells[key];
+                patch[key] = null;
+              }
+            } else {
+              sheet.cells[key] = { ...existing, raw: srv.raw, text: srv.text, formula: !!srv.formula, style };
+              patch[key] = sheet.cells[key];
+            }
           }
         }
         this.failedQueue = this.failedQueue.filter(item => item !== job);
@@ -1022,6 +1085,8 @@ export class GoogleSheetClient {
         for (const ch of job.changes) inflightSet.delete(addr(ch.r, ch.c));
         if (isPermissionOrValidationError(err)) {
           this.failedQueue = this.failedQueue.filter(item => item !== job);
+        } else if (String(err?.message || err).startsWith('RATE_LIMIT')) {
+          this._noteWriteRateLimit();
         }
         this._emitSync({
           status: 'error',
@@ -1102,6 +1167,7 @@ export class GoogleSheetClient {
           // Resume revision gating only after a full refresh, even if the revision didn't change.
           this._driveRetryAt = 0;
           this.lastRevision = revision;
+          this._sheetRevisions.set(pollSheetId, revision);
         }
         return result.changed;
       }
@@ -1220,12 +1286,15 @@ export class GoogleSheetClient {
       }
 
       let sheetChanged;
+      const keepExpandedBounds = !structureChanged && (
+        this.writeEpoch !== pollStartEpoch || inflightSet.size > 0 || (bufferedMap?.size || 0) > 0 || failedKeys.size > 0
+      );
       if (fast) {
         const fastMeta = {
           gridRows: remote.gridRows,
           gridCols: remote.gridCols,
-          maxRow: remote.maxRow,
-          maxCol: remote.maxCol,
+          maxRow: keepExpandedBounds ? Math.max(remote.maxRow ?? 0, sheet.maxRow ?? 0) : remote.maxRow,
+          maxCol: keepExpandedBounds ? Math.max(remote.maxCol ?? 0, sheet.maxCol ?? 0) : remote.maxCol,
           merges: remote.merges,
           color: remote.color,
         };
@@ -1241,7 +1310,14 @@ export class GoogleSheetClient {
           if (updated.color !== undefined) tab.color = updated.color;
         }
       } else {
-        sheetChanged = Object.keys(patch).length > 0 || Object.entries(metadata).some(([key, value]) => !sameGridValue(sheet[key], value));
+        const mergedMetadata = keepExpandedBounds
+          ? {
+              ...metadata,
+              maxRow: Math.max(metadata.maxRow ?? 0, sheet.maxRow ?? 0),
+              maxCol: Math.max(metadata.maxCol ?? 0, sheet.maxCol ?? 0),
+            }
+          : metadata;
+        sheetChanged = Object.keys(patch).length > 0 || Object.entries(mergedMetadata).some(([key, value]) => !sameGridValue(sheet[key], value));
         if (sheetChanged) {
           if (structureChanged) {
             this.undos = [];
@@ -1249,7 +1325,7 @@ export class GoogleSheetClient {
           }
           // Pending value writes hold the existing cells map. Reuse it while giving the
           // view a new snapshot so it can compare row/column geometry with the previous one.
-          const updated = { ...metadata, cells: sheet.cells };
+          const updated = { ...mergedMetadata, cells: sheet.cells };
           this.sheets.set(pollSheetId, updated);
           tab.color = updated.color;
         }
@@ -1301,7 +1377,10 @@ export class GoogleSheetClient {
       if (!this._pendingCount()) {
         this._emitSync({ status: 'synced', pending: 0, error: '', lastSyncedAt: Date.now() });
       }
-      if (!fast) this._fullRefreshDue = false;
+      if (!fast) {
+        this._fullRefreshDue = false;
+        if (this.lastRevision !== null) this._sheetRevisions.set(pollSheetId, this.lastRevision);
+      }
       this._notePollSuccess();
       return { changed: sheetChanged || tabsChanged, deferred: false, failed: false };
     } catch (err) {
@@ -1427,9 +1506,20 @@ export class GoogleSheetClient {
       }
 
       const sendGrid = async () => {
+        let released = false;
+        const releaseInFlight = () => {
+          if (released) return;
+          released = true;
+          this._gridInFlightCount = Math.max(0, this._gridInFlightCount - 1);
+        };
         try {
           await this.api.gsheetGridUpdate(bookId, id, operations);
+          releaseInFlight();
         } catch (err) {
+          releaseInFlight();
+          if (String(err?.message || err).startsWith('RATE_LIMIT')) {
+            this._noteWriteRateLimit();
+          }
           if (String(err?.message || err).startsWith('OUTCOME_UNKNOWN:')) {
             // Formats, sizes and notes never move cells, so editing stays safe. Locking here also
             // deadlocked with queued cell writes: retry demanded a reload and reload demanded a retry.
@@ -1460,11 +1550,7 @@ export class GoogleSheetClient {
         this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
         this._gridChain = this._gridChain
           .then(async () => {
-            try {
-              await sendGrid();
-            } finally {
-              this._gridInFlightCount = Math.max(0, this._gridInFlightCount - 1);
-            }
+            await sendGrid();
             const pending = this._pendingCount();
             if (!this.closed && !this.metadataUncertain) {
               this._emitSync({
@@ -1484,11 +1570,7 @@ export class GoogleSheetClient {
 
       this._gridInFlightCount += 1;
       this._emitSync({ status: 'syncing', pending: this._pendingCount(), error: '' });
-      try {
-        await sendGrid();
-      } finally {
-        this._gridInFlightCount = Math.max(0, this._gridInFlightCount - 1);
-      }
+      await sendGrid();
       const pending = this._pendingCount();
       this._emitSync({
         status: this.failedQueue.length ? 'error' : pending > 0 ? 'syncing' : 'synced',
@@ -1500,6 +1582,17 @@ export class GoogleSheetClient {
         ...this._statusPayload(),
         ...(applied.dimensionsChanged ? {} : { cells: applied.patch }),
       };
+    }
+
+    // Non-optimistic ops (autofit, comments, markCell) read back the entire sheet after writing.
+    // Flush debounced cell/format writes first so readback cannot overwrite them with older values.
+    if (this.writeDebounceMs > 0 && !structural) {
+      await this.flushWrites();
+      if (this.metadataUncertain) throw Error('Hãy tải lại Google Sheet trước khi thao tác.');
+      if (this.structureBusy) throw Error('Google Sheet đang được cập nhật.');
+      if (this.activeEdits || this._pendingCount()) {
+        throw Error('Còn nội dung ô chưa đồng bộ. Hãy đồng bộ thành công trước khi thao tác.');
+      }
     }
 
     this.structureBusy = true;
@@ -1668,6 +1761,7 @@ export class GoogleSheetClient {
   }
 
   async applyTabSort(report) {
+    if (this.writeDebounceMs > 0) await this.flushWrites();
     this._assertCatalogReady();
     if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
     const id = this.meta.spreadsheetId;
@@ -1698,7 +1792,36 @@ export class GoogleSheetClient {
     return changed;
   }
 
+  async setTabColors(items, targetColor) {
+    if (!this.meta) throw Error('Chưa mở Google Sheet.');
+    if (this.writeDebounceMs > 0) await this.flushWrites();
+    this._assertCatalogReady();
+    if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
+    const target = String(targetColor || '').trim().toUpperCase();
+    if (target && !/^#[\dA-F]{6}$/.test(target)) throw Error('Màu tab không hợp lệ.');
+    const id = this.meta.spreadsheetId;
+    let out;
+    await this._updateCatalogTabs(async () => {
+      out = await this.api.gsheetBatchTabColors(id, items, target);
+      try {
+        const fresh = await this.api.gsheetOpen(this.url);
+        if (fresh?.spreadsheetId === id && fresh.sheets?.some(t => t.id === this.activeSheetId)) {
+          return fresh;
+        }
+      } catch {
+        // Fallback: keep optimistic updated colors when follow-up metadata fetch fails transiently.
+      }
+      const updatedNames = new Set(out?.updated || []);
+      return {
+        ...this.meta,
+        sheets: this.meta.sheets.map(s => (updatedNames.has(s.name) ? { ...s, color: target } : s)),
+      };
+    });
+    return out;
+  }
+
   async createIssueReport(key, report) {
+    if (this.writeDebounceMs > 0) await this.flushWrites();
     this._assertCatalogReady();
     if (this.meta.readOnly) throw Error('Google Sheet đang ở chế độ chỉ đọc.');
     const book = this.meta.spreadsheetId;
@@ -1755,6 +1878,7 @@ export class GoogleSheetClient {
   readHighlights(tabs) { return this.api.gsheetReadHighlights(this.meta.spreadsheetId, tabs); }
 
   async withCatalogBatch(run, allowReadOnly = false) {
+    if (this.writeDebounceMs > 0) await this.flushWrites();
     this._assertCatalogReady();
     const id = this.meta.spreadsheetId, touched = new Set();
     this.structureBusy = true;

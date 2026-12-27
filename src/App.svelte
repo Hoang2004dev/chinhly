@@ -23,7 +23,7 @@
   import ToolPopover from './lib/ui/ToolPopover.svelte';
   import ZoomSlider from './lib/ui/ZoomSlider.svelte';
   import {closePopups} from './lib/ui/popups.js';
-  import {HomeIcon,AuditIcon,CloudIcon,EditBarIcon,ExcelIcon,FindFileIcon,FindSheetIcon,FolderIcon,FormatCatalogIcon,FullscreenIcon,HelpIcon,InfoIcon,KeyboardIcon,MarksIcon,MissingIcon,OverlayIcon,PdfIcon,PinIcon,PositionsIcon,PrintIcon,RedoIcon,ReloadIcon,ReplaceIcon,ResetIcon,SaveCopyIcon,SaveIcon,SearchIcon,SerialIcon,SettingsIcon,SortIcon,SplitIcon,SwapPanesIcon,UndoIcon,UploadIcon} from './lib/ui/icons.js';
+  import {HomeIcon,AuditIcon,CloudIcon,EditBarIcon,ExcelIcon,FindFileIcon,FindSheetIcon,FolderIcon,FormatCatalogIcon,FullscreenIcon,HelpIcon,InfoIcon,KeyboardIcon,MarksIcon,MissingIcon,OverlayIcon,PdfIcon,PinIcon,PositionsIcon,PrintIcon,RedoIcon,ReloadIcon,ReplaceIcon,ResetIcon,SaveCopyIcon,SaveIcon,SearchIcon,SerialIcon,SettingsIcon,SortIcon,SplitIcon,SwapPanesIcon,TabColorIcon,UndoIcon,UploadIcon} from './lib/ui/icons.js';
   import SelectMenu from './lib/ui/SelectMenu.svelte';
   import {createIntegrationHub} from './lib/services/connector-registry.js';
   import {registerWorkspaceTools} from './lib/services/register-workspace-tools.js';
@@ -685,7 +685,7 @@
         </div>
       {:else if id==='records'}
         <div class="ui-group">
-          <ToolButton label="Quét nhanh sheet này" class="primary-tool" text icon={SearchIcon} hint="Kiểm tra A, B, C, F trên sheet có tên bắt đầu bằng số" disabled={!recordsReady||!/^\d/.test(state.sheet||'')} onclick={()=>openCatalogTool('highlights',true)}/>
+          <ToolButton label="Quét nhanh sheet này" class="primary-tool" text icon={SearchIcon} hint="Kiểm tra nhanh trên sheet có tên bắt đầu bằng số (theo loại hồ sơ đã chọn)" disabled={!recordsReady||!/^\d/.test(state.sheet||'')} onclick={()=>openCatalogTool('highlights',true)}/>
           <ToolButton label="Kiểm tra lỗi hồ sơ…" text icon={AuditIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('highlights')}/>
         </div>
         <div class="ui-group">
@@ -696,6 +696,7 @@
           <ToolButton label="Chuẩn hóa định dạng mục lục…" text="Chuẩn hóa…" hint={state.editReason||'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa'} icon={FormatCatalogIcon}
             disabled={!excelFile||busy||!state.canFormatCatalog} onclick={()=>openCatalogTool('catalogFormat')}/>
           <ToolButton label="Sắp xếp tất cả tab…" text="Sắp xếp tab…" icon={SortIcon} disabled={!recordsReady||!state.canReorderSheets} onclick={()=>openCatalogTool('sortTabs')}/>
+          <ToolButton label="Đổi màu tab hàng loạt…" text="Đổi màu tab…" hint={state.canReorderSheets?'Đổi màu nhiều tab cùng lúc hoặc đổi nhanh từ màu này sang màu khác':'Không thể đổi màu tab trên bảng chỉ đọc'} icon={TabColorIcon} disabled={!recordsReady||!state.canReorderSheets} onclick={()=>openCatalogTool('batchTabColor')}/>
         </div>
         <div class="ui-group">
           <ToolButton label="In 2 mặt…" text hint="Lọc sheet theo màu tab, xuất PDF A4 và chèn trang trắng sau hồ sơ lẻ trang" icon={PrintIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('duplexPrint')}/>
@@ -832,8 +833,8 @@
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn Tùy chỉnh → “Vị trí đã lưu” trên thanh chữ nổi hoặc trong tab Đối chiếu. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>
   <p>Nhấp tên tab để chuyển sheet. Nhấp đúp để đổi màu tab thành đen. Nhấp phải để mở các thao tác khác. Ctrl+G tìm nhanh theo tên. Trong thanh tab, dùng ←/→ hoặc Home/End để chọn sheet.</p>
   <p>Vào Công cụ hồ sơ → Đánh lại STT hàng loạt để xem trước các ô cột A cần sửa, từ A5 trên từng tab có tên bắt đầu bằng số. Nhấp vào tên tab để xem từng ô. Nút Khôi phục STT mở bản sao lưu gần nhất trên máy.</p>
-  <p>Chọn Kiểm tra lỗi ở thanh bên. Quét nhanh kiểm tra STT, số và ký hiệu, ngày tháng, tờ số. Kiểm tra chuyên sâu A–H còn dò trích yếu, cơ quan, ghi chú, hồ sơ kèm theo và đối chiếu năm với A3. Chọn sheet, cột rồi bấm Quét.</p>
-  <p>Lọc theo cột, ô trống, mục cần đối chiếu hoặc gõ để tìm. Dùng “Chép gợi ý” sau khi đối chiếu với PDF. Các ô có thể tô ở A, B, C, F được tích sẵn. Xem lại lựa chọn trước khi bấm Tô đỏ. Với bảng chỉ đọc, bạn có thể xem từng lỗi và chép danh sách.</p>
+  <p>Chọn Kiểm tra lỗi ở thanh bên, sau đó chọn loại hồ sơ: Văn bản đi (không có cột H: quét nhanh A, B, C, F hoặc chuyên sâu A–G) hoặc Tư pháp hộ tịch (có thêm cột H · Hồ sơ kèm theo: quét nhanh A, B, C, F, H hoặc chuyên sâu A–H). Chọn sheet, cột rồi bấm Quét.</p>
+  <p>Lọc theo cột, ô trống, mục cần đối chiếu hoặc gõ để tìm. Dùng “Chép gợi ý” sau khi đối chiếu với PDF. Các ô có thể tô (A, B, C, F và cột H ở loại Tư pháp hộ tịch) được tích sẵn. Xem lại lựa chọn trước khi bấm Tô đỏ. Với bảng chỉ đọc, bạn có thể xem từng lỗi và chép danh sách.</p>
   <p>Bấm vào một lỗi hoặc “Sửa lần lượt” để sửa ngay trong bảng. Danh sách dưới bảng tự cập nhật sau mỗi lần sửa. Bấm “Lỗi tiếp” để sang lỗi tiếp theo khớp bộ lọc, kể cả ở sheet khác. Nếu gặp lỗi đọc dữ liệu, bấm “Thử lại” để cập nhật kết quả. Đang bật Chữ nổi đúng hồ sơ thì PDF mở theo trang của hàng có lỗi.</p>
   <p>Khi có quyền ghi Google Sheets, bấm Tạo tab Report sau khi quét để lưu toàn bộ kết quả vào một tab mới. Tên tab có ngày giờ tạo báo cáo theo giờ Việt Nam. Bấm Mở tab Report để xem.</p>
   <p>Trên Google Sheets, vào Công cụ hồ sơ → Sắp xếp tất cả tab. Xem thứ tự mới theo số hộp, hồ sơ và số phụ rồi bấm Áp dụng. Tab chữ lên đầu, tab ẩn giữ nguyên vị trí.</p>

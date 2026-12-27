@@ -6,7 +6,6 @@ import {
 const clean = text => String(text ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ');
 const lower = text => clean(text).toLocaleLowerCase('vi');
 const annex = title => /^(?:bảng kê|danh sách|thống kê|phụ lục)(?:\s|:)/iu.test(title) && /kèm theo\s+\S/iu.test(title);
-const civil = /khai sinh|khai tử|chứng sinh|chứng tử|kết hôn|hộ tịch|giám hộ|nhận cha, mẹ, con|\/(?:TLKT|TLKS|GKS|KS|KTT|HT)(?:$|[-/\s])/iu;
 
 function documentNumber(value) {
   const text = clean(value).toUpperCase().replace(/\s*([/.-])\s*/g, '$1');
@@ -148,7 +147,7 @@ function checkPages(rows, flag) {
   }
 }
 
-function checkTitle(row, title, flag) {
+function checkTitle(row, title, flag, isCivil = true) {
   const code = /\/(?:\d{4}\/)?([\p{L}]+)(?=[./-]|$)/u.exec(row.B.toUpperCase().replace(/\s/g, ''))?.[1];
   const rule = VBD_TYPE_RULES.find(item => item.code === code);
   const regulation = (code === 'QĐ' || code === 'QD') && /^quy định(?:\s|$)/iu.test(title);
@@ -156,14 +155,16 @@ function checkTitle(row, title, flag) {
     flag(row, 'D', 'Đối chiếu loại văn bản với ký hiệu ' + code + ' (' + rule.label + ').');
   for (const {text,fix} of checkSpelling(title))
     flag(row, 'D', 'Kiểm tra “' + text + '” → “' + fix + '”.');
-  for (const reason of checkKhaiSinhConsistency(title)) flag(row, 'D', reason + '.');
+  if (isCivil) {
+    for (const reason of checkKhaiSinhConsistency(title)) flag(row, 'D', reason + '.');
+  }
 
   let names = [];
-  if (/^(?:giấy (?:khai sinh|khai tử|chứng tử)|(?:tờ khai |về việc )?(?:đăng ký (?:lại |quá hạn )?|trích lục )(?:giấy )?khai (?:sinh|tử))/iu.test(title)) {
+  if (isCivil && /^(?:giấy (?:khai sinh|khai tử|chứng tử)|(?:tờ khai |về việc )?(?:đăng ký (?:lại |quá hạn )?|trích lục )(?:giấy )?khai (?:sinh|tử))/iu.test(title)) {
     const m = /^Về việc (?:đăng ký (?:lại |quá hạn )?|trích lục )khai (?:sinh|tử) cho (.+)$/u.exec(title);
     if (!m) flag(row, 'D', 'Kiểm tra mẫu “Về việc đăng ký … cho <họ tên>” hoặc “Về việc trích lục … cho <họ tên>”.');
     else names = [m[1]];
-  } else if (/^(?:giấy chứng nhận kết hôn|(?:tờ khai |về việc )?(?:đăng ký|trích lục) kết hôn)/iu.test(title)) {
+  } else if (isCivil && /^(?:giấy chứng nhận kết hôn|(?:tờ khai |về việc )?(?:đăng ký|trích lục) kết hôn)/iu.test(title)) {
     const m = /^Về việc (?:đăng ký|trích lục) kết hôn giữa (.+?) và (.+)$/u.exec(title);
     if (!m) flag(row, 'D', 'Cần đủ hai họ tên theo mẫu “… kết hôn giữa … và …”.');
     else names = m.slice(1);
@@ -175,7 +176,7 @@ function checkTitle(row, title, flag) {
     flag(row, 'D', 'Kiểm tra họ tên, viết hoa chữ cái đầu mỗi tiếng.');
 }
 
-function checkTitles(rows, flag) {
+function checkTitles(rows, flag, isCivil = true) {
   const seen = new Map();
   for (const row of rows) {
     const title = clean(row.D), key = lower(title);
@@ -189,7 +190,7 @@ function checkTitles(rows, flag) {
       first.reported = true;
       flag(row, 'D', 'Trùng trích yếu với D' + first.row.r + '.');
     } else seen.set(key, {row});
-    checkTitle(row,title,flag);
+    checkTitle(row, title, flag, isCivil);
   }
 }
 
@@ -203,22 +204,42 @@ function checkAgency(row, flag) {
     flag(row, 'E', 'Thiếu địa danh của cơ quan.');
 }
 
-function checkAttachments(sheet, rows, flag) {
-  const isCivil = rows.filter(row => civil.test([row.B,row.D,row.G].join(' '))).length * 2 >= rows.length;
-  const H = clean(sheet.cells.H4?.text);
-  const label = isCivil ? 'Hồ sơ kèm theo' : rows.some(row => row.H.trim()) ? 'MSHSKT' : '';
-  if (H !== label) flag({r:4,H}, 'H', label ? 'Kiểm tra tiêu đề H4, hồ sơ này dùng “' + label + '”.'
-    : 'Kiểm tra H4 vì hồ sơ hành chính chưa có mã kèm theo.', true, label);
-  for (const row of rows) {
-    const text = clean(row.H);
-    if (!text) continue;
-    const parts = text.split(',').map(s => s.trim());
-    const codes = parts.filter(s => /^\d+$/.test(s)).map(s => s.replace(/^0+(?=\d)/, ''));
-    if (parts.includes('') || /;|\d\s+\d/.test(text))
-      flag(row, 'H', 'Tách mã bằng dấu phẩy, ví dụ 1,2,3, giấy ủy quyền.');
-    if (new Set(codes).size !== codes.length) flag(row, 'H', 'Trùng mã hồ sơ kèm theo.');
-    if (/\bBHYT\b/iu.test(text)) flag(row, 'H', 'Viết đầy đủ “Bảo Hiểm Y Tế”.');
+function isSingleFolio(text) {
+  const m = /^(\d+)(?:\s*[-–—]\s*(\d+))?$/.exec(String(text ?? '').trim());
+  if (!m) return false;
+  const start = BigInt(m[1]), end = BigInt(m[2] ?? m[1]);
+  return start >= 1n && end === start;
+}
+
+export function checkAttachmentValue(row, flag, { detailed = false } = {}) {
+  const text = clean(row.H);
+  if (!text) {
+    if (!isSingleFolio(row.F)) flag(row, 'H', 'Thiếu hồ sơ kèm theo.');
+    return;
   }
+  if (isFormulaError(text)) {
+    if (!detailed) flag(row, 'H', 'Công thức trả về lỗi.');
+    return;
+  }
+  const parts = text.split(',').map(s => s.trim());
+  if (parts.includes('') || /;/.test(text) || parts.some(p => /^\d+(?:\s+\d+)+$/.test(p))) {
+    flag(row, 'H', 'Tách các mục bằng dấu phẩy, ví dụ 1, 2, 3, GSK, Tờ khai.');
+  }
+  const codes = parts.filter(s => /^\d+$/.test(s)).map(s => s.replace(/^0+(?=\d)/, ''));
+  if (new Set(codes).size !== codes.length) {
+    flag(row, 'H', 'Trùng mã hồ sơ kèm theo.');
+  }
+  if (detailed && /\bBHYT\b/iu.test(text)) {
+    flag(row, 'H', 'Viết đầy đủ “Bảo Hiểm Y Tế”.', true);
+  }
+}
+
+function checkAttachments(sheet, rows, flag) {
+  const H = clean(sheet.cells.H4?.text);
+  if (H !== 'Hồ sơ kèm theo') {
+    flag({r:4,H}, 'H', 'Kiểm tra tiêu đề H4, hồ sơ Tư pháp hộ tịch dùng “Hồ sơ kèm theo”.', true, 'Hồ sơ kèm theo');
+  }
+  for (const row of rows) checkAttachmentValue(row, flag, { detailed: true });
 }
 
 const fields = {B:'Số, ký hiệu', C:'Ngày tháng', F:'Tờ số'};
@@ -241,8 +262,9 @@ function checkNotes(sheet, row, issues, flag) {
   }
 }
 
-export function checkDetailed(sheet, rows, columns, flag, issues, checks) {
+export function checkDetailed(sheet, rows, columns, flag, issues, checks, docType = 'tu_phap_ho_tich') {
   if (!rows.length) return;
+  const isCivil = docType === 'tu_phap_ho_tich';
   const selected = new Set(columns);
   const A = clean(sheet.cells.A3?.text);
   const declared = /^năm\s*:\s*([1-9]\d{3})$/iu.exec(A)?.[1];
@@ -255,8 +277,8 @@ export function checkDetailed(sheet, rows, columns, flag, issues, checks) {
   if (selected.has('B')) checkNumbers(rows,flag);
   if (selected.has('C')) checkYears(sheet,rows,flag,declared,checks.dateError);
   if (selected.has('F')) checkPages(rows,flag);
-  if (selected.has('D')) checkTitles(rows,flag);
-  if (selected.has('H')) checkAttachments(sheet,rows,flag);
+  if (selected.has('D')) checkTitles(rows,flag,isCivil);
+  if (isCivil && selected.has('H')) checkAttachments(sheet,rows,flag);
   for (const row of rows) {
     if (selected.has('E')) checkAgency(row,flag);
     for (const col of selected) {

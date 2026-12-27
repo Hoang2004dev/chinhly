@@ -39,6 +39,7 @@ export class WorkbookClient {
   sortTabs(before,after){return this.call('sortTabs',before,after);}
   printTabs(){return this.call('printTabs');}
   clearTabColors(items){return this.call('clearTabColors',items);}
+  setTabColors(items,targetColor){return this.call('setTabColors',items,targetColor);}
   undo(){return this.call('undo');}
   redo(){return this.call('redo');}
   markSaved(keepHistory=false){return this.call('markSaved',keepHistory);}
