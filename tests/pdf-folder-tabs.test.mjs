@@ -10,6 +10,7 @@ import {
   formatPdfProgress,
   countDonePdfEntries,
   filterPdfEntries,
+  findMatchingPdf,
   findMatchingSheet,
   resolvePdfEntryStatus
 } from '../src/lib/pdf/pdf-folder.js';
@@ -114,6 +115,28 @@ test('findMatchingSheet pairs PDF filenames with Excel sheets by normalized name
   assert.equal(findMatchingSheet('Khong_khop_gi.pdf', sheets), null);
 });
 
+test('findMatchingPdf pairs Excel sheet tab names with PDF folder entries including zero-padded catalog codes without ambiguous matches', () => {
+  const entries = [
+    { id: 'p1', name: 'Ho so 01.PDF' },
+    { id: 'p2', name: '01-01.pdf' },
+    { id: 'p3', name: '1-10.pdf' },
+    { id: 'p4', name: 'HS02.pdf' },
+    { id: 'p5', name: 'Quyet_dinh-2026.pdf' },
+    { id: 'p6', name: 'HS 12-03.pdf' },
+    { id: 'p7', name: 'Tổng hợp A.pdf' },
+    { id: 'p8', name: 'Tổng hợp B.pdf' }
+  ];
+
+  assert.equal(findMatchingPdf('Hồ sơ 01', entries)?.id, 'p1');
+  assert.equal(findMatchingPdf('1-1', entries)?.id, 'p2');
+  assert.equal(findMatchingPdf('1-10', entries)?.id, 'p3');
+  assert.equal(findMatchingPdf('HS 02', entries)?.id, 'p4');
+  assert.equal(findMatchingPdf('Quyết định', entries)?.id, 'p5');
+  assert.equal(findMatchingPdf('12-3', entries)?.id, 'p6');
+  assert.equal(findMatchingPdf('Tổng hợp', entries), null);
+  assert.equal(findMatchingPdf('Khong_khop', entries), null);
+});
+
 test('PDF counter, tab badges and search share a sheet lookup and rebuild on new progress and colors', () => {
   let nameReads = 0;
   const sheets = Array.from({length: 300}, (_, i) => ({
@@ -154,13 +177,23 @@ test('formatPdfProgress, countDonePdfEntries and filterPdfEntries track review s
 
 test('App, PdfPane and PdfFileTabs wire auto-match sheet and PDF progress controls', () => {
   const app = read('src/App.svelte');
+  const excelPane = read('src/lib/ExcelPane.svelte');
+  const excelDialogs = read('src/lib/excel/ExcelDialogs.svelte');
   const pdfPane = read('src/lib/PdfPane.svelte');
   const pdfTabs = read('src/lib/pdf/PdfFileTabs.svelte');
   assert.match(app, /findMatchingSheet/);
+  assert.match(app, /findMatchingPdf/);
+  assert.match(app, /syncPdfForSheet/);
+  assert.match(app, /findPdfForSheet/);
   assert.match(app, /savePdfProgress/);
   assert.match(app, /autoMatchSheet/);
+  assert.match(excelPane, /onfindpdf/);
+  assert.match(excelPane, /pdf-match-btn/);
+  assert.match(excelDialogs, /menuSheetPdf/);
   assert.match(pdfPane, /initialPage\s*=\s*1/);
+  assert.match(pdfPane, /findPdfFile\(initialQuery/);
   assert.match(pdfTabs, /Khớp sheet/);
+  assert.match(pdfTabs, /openFinder\(initialQuery/);
   assert.match(pdfTabs, /ontoggledone/);
 });
 

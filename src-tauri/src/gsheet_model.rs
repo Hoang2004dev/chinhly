@@ -345,6 +345,29 @@ pub struct PrintTabInfo {
     pub index: u64,
 }
 
+/// Thông tin tối giản của mỗi tab để kiểm tra trùng tên nhanh (không tải theme/màu/grid).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabNameInfo {
+    pub id: String,
+    pub name: String,
+    pub hidden: bool,
+}
+
+pub fn map_tab_names(json: &Value) -> Vec<TabNameInfo> {
+    json.get("sheets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("properties"))
+        .map(|props| TabNameInfo {
+            id: props.get("sheetId").and_then(Value::as_i64).unwrap_or(0).to_string(),
+            name: props.get("title").and_then(Value::as_str).unwrap_or("Sheet").to_string(),
+            hidden: props.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .collect()
+}
+
 pub fn map_print_tabs(json: &Value) -> Vec<PrintTabInfo> {
     let palette = theme_palette(json);
     let mut tabs: Vec<PrintTabInfo> = json
@@ -1436,6 +1459,22 @@ mod print_tab_tests {
         assert_eq!(tabs[1].color, "");
         assert!(tabs[2].hidden);
         assert_eq!(tabs[2].color, "#FF0000");
+    }
+
+    #[test]
+    fn tab_names_include_hidden_tabs_from_minimal_fields() {
+        let body = json!({
+            "spreadsheetId": "book-1",
+            "sheets": [
+                {"properties": {"title": "Sheet1"}},
+                {"properties": {"sheetId": 9, "title": "2-15", "hidden": true}}
+            ]
+        });
+        let tabs = map_tab_names(&body);
+        assert_eq!(tabs, vec![
+            TabNameInfo { id: "0".into(), name: "Sheet1".into(), hidden: false },
+            TabNameInfo { id: "9".into(), name: "2-15".into(), hidden: true },
+        ]);
     }
 
     #[test]

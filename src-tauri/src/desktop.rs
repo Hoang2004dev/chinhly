@@ -5,7 +5,7 @@ use crate::google_sheets::{
 };
 use crate::gsheet_catalog::{CatalogFormatOptions, CatalogFormatReport};
 use crate::gsheet_grid::GridOperation;
-use crate::gsheet_model::{BatchTabColorResult, CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult};
+use crate::gsheet_model::{BatchTabColorResult, CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo, TabColorExpectation, TabColorResult, TabNameInfo};
 use crate::local_excel_pdf::{export_workbook_sheets_pdf, pack_pdf_parts, LocalExportControl};
 use crate::pdf_folder::{natural_cmp, scan_folder, scan_pdf_folder};
 use crate::pdf_progress::{PdfProgress, PdfProgressStore};
@@ -912,6 +912,14 @@ async fn gsheet_upload_excel(
 }
 
 #[tauri::command]
+async fn gsheet_tab_names(
+    spreadsheet_id: String,
+    api: State<'_, Arc<GoogleSheetsApi>>,
+) -> Res<Vec<TabNameInfo>> {
+    api.tab_names(&spreadsheet_id).await
+}
+
+#[tauri::command]
 async fn gsheet_print_tabs(
     spreadsheet_id: String,
     api: State<'_, Arc<GoogleSheetsApi>>,
@@ -1199,6 +1207,7 @@ pub fn run() {
             gsheet_update_cells,
             gsheet_format_catalog,
             gsheet_format_catalogs,
+            gsheet_tab_names,
             gsheet_print_tabs,
             gsheet_upload_excel,
             select_excel_batch,

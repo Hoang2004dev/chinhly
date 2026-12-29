@@ -13,12 +13,20 @@ export function nameKey(name) {
   return String(name||'').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
 }
 
+/** Chuẩn hóa kết quả danh sách tab (chấp nhận mảng hoặc object `{ tabs: [...] }`). */
+export function normalizeTabList(tabs) {
+  if (Array.isArray(tabs)) return tabs;
+  if (tabs && Array.isArray(tabs.tabs)) return tabs.tabs;
+  return null;
+}
+
 /**
  * status: 'new' đẩy được · 'exists' đã có tab cùng tên · 'repeat' trùng file khác trong danh sách ·
  * 'invalid' không đẩy được · 'unknown' chưa đọc được danh sách tab (tabs = null).
  */
 export function classifyFiles(files,tabs) {
-  const existing=new Map((tabs||[]).map(t=>[nameKey(t.name),t])),seen=new Map();
+  const list=normalizeTabList(tabs);
+  const existing=new Map((list||[]).map(t=>[nameKey(t.name),t])),seen=new Map();
   return files.map(file=>{
     const tabName=tabNameOf(file.name),key=nameKey(tabName);
     const as=(status,reason='')=>({...file,tabName,status,reason});
@@ -29,7 +37,7 @@ export function classifyFiles(files,tabs) {
     if(tab)return as('exists','Google Sheet đã có tab “'+tab.name+'”'+(tab.hidden?' (đang ẩn)':'')+'.');
     if(seen.has(key))return as('repeat','Trùng tên với file “'+seen.get(key)+'” trong danh sách.');
     seen.set(key,file.name);
-    return as(tabs?'new':'unknown');
+    return as(list?'new':'unknown');
   });
 }
 

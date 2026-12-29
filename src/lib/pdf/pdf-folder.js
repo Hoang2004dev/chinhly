@@ -118,6 +118,14 @@ function normalizeSpaced(text) {
     .trim();
 }
 
+function normalizeNumericSpaced(spaced) {
+  if (!spaced || !/\d/.test(spaced)) return '';
+  return spaced
+    .split(' ')
+    .map((tok) => (/^\d+$/.test(tok) ? String(Number(tok)) : tok))
+    .join(' ');
+}
+
 function stripLeadingOrder(spaced) {
   return spaced.replace(/^\d+\s+/, '').trim();
 }
@@ -125,6 +133,76 @@ function stripLeadingOrder(spaced) {
 function isBoundaryPart(longer, shorter) {
   if (!longer || !shorter || shorter.length < 2 || longer.length <= shorter.length) return false;
   return longer.startsWith(shorter + ' ') || longer.endsWith(' ' + shorter);
+}
+
+function scoreNamePair(aRaw, bRaw) {
+  const aFold = foldSearch(aRaw).trim();
+  const bFold = foldSearch(bRaw).trim();
+  if (!aFold || !bFold) return 0;
+  if (aFold === bFold) return 500;
+
+  const aSpaced = normalizeSpaced(aRaw);
+  const bSpaced = normalizeSpaced(bRaw);
+  if (aSpaced && aSpaced === bSpaced) return 400;
+
+  const aNum = normalizeNumericSpaced(aSpaced);
+  const bNum = normalizeNumericSpaced(bSpaced);
+  if (aNum && aNum === bNum) return 350;
+
+  const aCompact = aSpaced.replace(/\s+/g, '');
+  const bCompact = bSpaced.replace(/\s+/g, '');
+  if (aCompact && aCompact === bCompact) return 300;
+
+  const aTail = stripLeadingOrder(aSpaced);
+  const bTail = stripLeadingOrder(bSpaced);
+  if (
+    (aTail.length >= 2 && aTail === bSpaced) ||
+    (bTail.length >= 2 && bTail === aSpaced) ||
+    (aTail.length >= 2 && bTail.length >= 2 && aTail === bTail)
+  ) {
+    return 200;
+  }
+
+  if (isBoundaryPart(aSpaced, bSpaced) || isBoundaryPart(bSpaced, aSpaced)) {
+    return 100 + Math.min(aSpaced.length, bSpaced.length);
+  }
+  if (aNum && bNum && (isBoundaryPart(aNum, bNum) || isBoundaryPart(bNum, aNum))) {
+    return 90 + Math.min(aNum.length, bNum.length);
+  }
+  return 0;
+}
+
+/**
+ * Find the best matching PDF entry in a folder for an Excel sheet tab name.
+ * Returns null if no confident unambiguous match exists.
+ */
+export function findMatchingPdf(sheetName, entries) {
+  const target = String(sheetName || '').trim();
+  const list = Array.isArray(entries) ? entries : [];
+  if (!target || !list.length) return null;
+
+  const targetLower = target.toLocaleLowerCase('vi');
+  let best = null;
+  let bestScore = 0;
+  let tied = false;
+
+  for (const entry of list) {
+    const base = stripPdfExt(entry?.name).trim();
+    if (!base) continue;
+    const score = base.toLocaleLowerCase('vi') === targetLower ? 600 : scoreNamePair(target, base);
+    if (!score) continue;
+    if (score > bestScore) {
+      best = entry;
+      bestScore = score;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
+    }
+  }
+
+  if (tied && bestScore < 300) return null;
+  if (tied && bestScore < 600) return null;
+  return best;
 }
 
 /**
@@ -144,10 +222,16 @@ function createSheetMatcher(sheets) {
     const lower = name.toLocaleLowerCase('vi');
     if (!exact.has(lower)) exact.set(lower, sheet);
     const spaced = normalizeSpaced(name);
-    candidates.push({ sheet, folded: foldSearch(name), spaced,
-      compact: spaced.replace(/\s+/g, ''), tail: stripLeadingOrder(spaced) });
+    candidates.push({
+      sheet,
+      folded: foldSearch(name),
+      spaced,
+      numSpaced: normalizeNumericSpaced(spaced),
+      compact: spaced.replace(/\s+/g, ''),
+      tail: stripLeadingOrder(spaced)
+    });
   }
-  return pdfName => matchPrepared(pdfName, exact, candidates);
+  return (pdfName) => matchPrepared(pdfName, exact, candidates);
 }
 
 function matchPrepared(pdfName, exact, candidates) {
@@ -158,6 +242,7 @@ function matchPrepared(pdfName, exact, candidates) {
   if (exact.has(baseLower)) return exact.get(baseLower);
   const baseFold = foldSearch(base).trim();
   const baseSpaced = normalizeSpaced(base);
+  const baseNum = normalizeNumericSpaced(baseSpaced);
   const baseCompact = baseSpaced.replace(/\s+/g, '');
   const baseTail = stripLeadingOrder(baseSpaced);
 
@@ -165,12 +250,14 @@ function matchPrepared(pdfName, exact, candidates) {
   let bestScore = 0;
   let tied = false;
 
-  for (const {sheet, folded, spaced:sheetSpaced, compact, tail:sheetTail} of candidates) {
+  for (const { sheet, folded, spaced: sheetSpaced, numSpaced: sheetNum, compact, tail: sheetTail } of candidates) {
     let score = 0;
     if (folded === baseFold) {
       score = 500;
     } else if (sheetSpaced && sheetSpaced === baseSpaced) {
       score = 400;
+    } else if (baseNum && sheetNum && sheetNum === baseNum) {
+      score = 350;
     } else if (compact && compact === baseCompact) {
       score = 300;
     } else if (
@@ -181,6 +268,8 @@ function matchPrepared(pdfName, exact, candidates) {
       score = 200;
     } else if (isBoundaryPart(baseSpaced, sheetSpaced) || isBoundaryPart(sheetSpaced, baseSpaced)) {
       score = 100 + Math.min(sheetSpaced.length, baseSpaced.length);
+    } else if (baseNum && sheetNum && (isBoundaryPart(baseNum, sheetNum) || isBoundaryPart(sheetNum, baseNum))) {
+      score = 90 + Math.min(sheetNum.length, baseNum.length);
     }
 
     if (!score) continue;

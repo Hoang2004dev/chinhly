@@ -91,11 +91,11 @@
     tabs[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
-  export async function openFinder() {
+  export async function openFinder(initialQuery = '') {
     if (!entries.length || disabled) return;
-    query = '';
+    query = typeof initialQuery === 'string' ? initialQuery : '';
     statusFilter = 'all';
-    pickedIndex = Math.max(0, activeIndex);
+    pickedIndex = query ? 0 : Math.max(0, activeIndex);
     if (finder && !finder.open) finder.showModal();
     await tick();
     searchInput?.focus();
@@ -264,8 +264,8 @@
       aria-pressed={autoMatchSheet}
       {disabled}
       title={autoMatchSheet
-        ? (hasExcel ? 'Đang bật tự khớp sheet Excel theo tên file PDF (bấm để tắt)' : 'Đang bật tự khớp sheet theo tên PDF (áp dụng khi mở Excel)')
-        : 'Tự động chuyển sang sheet Excel có tên khớp với tab PDF đang chọn'}
+        ? (hasExcel ? 'Đang bật tự khớp hai chiều: chọn PDF tự chuyển sheet Excel và chọn tab Excel tự mở PDF khớp trong thư mục (bấm để tắt)' : 'Đang bật tự khớp hai chiều giữa tab sheet và file PDF trong thư mục (áp dụng khi mở Excel)')
+        : 'Bật tự khớp hai chiều: chọn tab Excel tự mở PDF khớp trong thư mục và ngược lại'}
       on:click={ontoggleautomatch}
     >Khớp sheet</button>
   {/if}

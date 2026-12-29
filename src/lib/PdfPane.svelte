@@ -41,7 +41,7 @@
   export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, ontoggleautomatch=()=>{}, ontoggledone=()=>{};
   let fileTabs;
   $: openPdfStatus=title?resolvePdfEntryStatus({name:title},sheets):{sheetDone:false,matchedSheet:null};
-  export function findPdfFile(){return fileTabs?.openFinder?.();}
+  export function findPdfFile(initialQuery=''){return fileTabs?.openFinder?.(initialQuery);}
   $: columnHeadings=Array.from({length:Math.min(26,overlayMaxCol)},(_,i)=>overlayHeading(overlaySnapshot?.model,overlaySettings.firstRow,i+1));
   let settingsOpen=false, colorMenu=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];

@@ -3,9 +3,9 @@
   import './ui/tool-dialog.css';
   import SelectMenu from './ui/SelectMenu.svelte';
   import { cleanError, formatDuration } from './catalog-batch.js';
-  import { classifyFiles, filesInRange, uploadExcelFiles } from './excel-upload.js';
+  import { classifyFiles, filesInRange, normalizeTabList, uploadExcelFiles } from './excel-upload.js';
   import { readExcelBatchFile, selectExcelBatch } from './files.js';
-  import { gsheetPrintTabs, gsheetUploadExcel } from './gsheet-api.js';
+  import { gsheetTabNames, gsheetUploadExcel } from './gsheet-api.js';
   import { WorkbookClient } from './workbook-client.js';
 
   /** Google Sheet đang mở; file luôn được đẩy vào đây. */
@@ -71,10 +71,10 @@
     const serial = loadSerial, id = currentId, name = currentName;
     loading = true;
     try {
-      // Gồm cả tab ẩn, vì tên của chúng cũng không dùng lại được.
-      const found = await gsheetPrintTabs(id);
+      // Chỉ lấy tên và trạng thái ẩn (gồm cả tab ẩn, vì tên của chúng cũng không dùng lại được).
+      const found = await gsheetTabNames(id);
       if (serial !== loadSerial) return;
-      dest = { id, name }; tabs = found;
+      dest = { id, name }; tabs = normalizeTabList(found) || [];
     } catch (e) {
       if (serial !== loadSerial) return;
       const { code, message: text } = cleanError(e);

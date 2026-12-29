@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import JSZip from 'jszip';
 import {WorkbookModel} from '../src/lib/workbook-model.js';
 import {googleNumber,styleRects} from '../src/lib/workbook-upload.js';
-import {classifyFiles,filesInRange,tabNameOf,uploadExcelFiles} from '../src/lib/excel-upload.js';
+import {classifyFiles,filesInRange,normalizeTabList,tabNameOf,uploadExcelFiles} from '../src/lib/excel-upload.js';
 
 const sample=await readFile(new URL('../MAU_THU/MUC_LUC_NHIEU_SHEET.xlsx',import.meta.url));
 const exported=await readFile(new URL('../MAU_THU/MUC_LUC_XUAT_TU_GOOGLE_SHEET.xlsx',import.meta.url));
@@ -31,6 +31,19 @@ test('two selected files with one name, old formats and long names cannot be upl
   assert.match(list[1].reason,/a\.xlsx/);
   assert.equal(classifyFiles(files(['a.xlsx']),null)[0].status,'unknown');
   assert.equal(tabNameOf('84.1 (Nguyễn A).xlsx'),'84.1 (Nguyễn A)');
+});
+test('normalizeTabList and classifyFiles accept both arrays and wrapped { name, tabs } responses without throwing',async()=>{
+  assert.equal(normalizeTabList(null),null);
+  assert.equal(normalizeTabList(undefined),null);
+  assert.equal(normalizeTabList({}),null);
+  assert.deepEqual(normalizeTabList([{name:'Sheet1'}]),[{name:'Sheet1'}]);
+  assert.deepEqual(normalizeTabList({name:'Book',tabs:[{name:'Sheet1',hidden:false}]}),[{name:'Sheet1',hidden:false}]);
+  const list=classifyFiles(files(['Sheet1.xlsx','Sheet2.xlsx']),{name:'Book',tabs:[{name:'Sheet1',hidden:false}]});
+  assert.deepEqual(list.map(f=>f.status),['exists','new']);
+  const dialogSrc=await readFile(new URL('../src/lib/ExcelUploadDialog.svelte',import.meta.url),'utf8');
+  assert.match(dialogSrc,/gsheetTabNames/);
+  assert.match(dialogSrc,/normalizeTabList/);
+  assert.doesNotMatch(dialogSrc,/gsheetPrintTabs/);
 });
 test('a range includes both ends in either direction and is empty without an end',()=>{
   const list=files(['1','2','3','4']);

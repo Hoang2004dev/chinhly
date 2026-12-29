@@ -242,8 +242,8 @@ impl GoogleSheetsApi {
             return Err("Mã bảng tính không hợp lệ.".into());
         }
         upload.validate()?;
-        // Đọc lại ngay trước khi ghi: người khác có thể vừa tạo tab cùng tên.
-        let id = new_tab_id(book, &self.spreadsheet_metadata(book).await?, &upload.title)?;
+        // Đọc lại ngay trước khi ghi (chỉ lấy sheetId/title/hidden): người khác có thể vừa tạo tab cùng tên.
+        let id = new_tab_id(book, &self.tab_names_metadata(book).await?, &upload.title)?;
         let body = serde_json::to_vec(&json!({ "requests": upload.requests(id)? })).map_err(|e| e.to_string())?;
         if body.len() > MAX_PAYLOAD {
             return Err("File quá lớn để đẩy thành một tab trong một lượt. Hãy tách nhỏ file.".into());
@@ -260,7 +260,7 @@ impl GoogleSheetsApi {
             // Google tự từ chối tên trùng nếu tab vừa được tạo sau lần đọc ở trên.
             Err(e) if e.contains("already exists") => Err(duplicate(&upload.title)),
             // Mất phản hồi: tìm đúng mã tab vừa tạo, không gửi lại.
-            Err(e) if e.starts_with("NETWORK:") => match self.spreadsheet_metadata(book).await {
+            Err(e) if e.starts_with("NETWORK:") => match self.tab_names_metadata(book).await {
                 Ok(metadata) if has_tab(&metadata, id, &upload.title) => Ok(done()),
                 _ => Err(format!(
                     "OUTCOME_UNKNOWN: Chưa xác nhận được tab “{}”. Hãy kiểm tra lại danh sách tab trước khi đẩy tiếp. ({e})",

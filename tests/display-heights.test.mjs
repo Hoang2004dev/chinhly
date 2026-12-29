@@ -24,15 +24,33 @@ test('merged heading expands by its remaining deficit while hidden rows stay hid
   assert.deepEqual([...rows.offsets()],[0,30,30,94,94]);
 });
 
-test('Google default rows fit zoomed wrapped data while explicit sizes and hidden rows stay fixed',()=>{
-  const source={1:21,2:21,3:61,4:0,5:21};
+test('Google rows treat stored pixelSize as minimum so imported/wrapped rows never clip while hidden and user-resized rows stay fixed',()=>{
+  const source={1:20,2:21,3:61,4:0,5:21,6:20};
   const fixed=fixedDisplayRows(source,new Map([[5,21]]),true);
-  const rows=new DisplayHeights(6,source,0.75,fixed,GOOGLE_DEFAULT_ROW_HEIGHT);
+  const rows=new DisplayHeights(7,source,0.75,fixed,GOOGLE_DEFAULT_ROW_HEIGHT);
   rows.measure('A1',1,1,24);
   rows.measure('D2',2,2,59.4);
   rows.measure('C3',3,3,100);
   rows.measure('B4',4,4,90);
   rows.measure('A5',5,5,80);
-  assert.deepEqual([...rows.offsets()],[0,24,84,129.75,129.75,145.5,161.25]);
+  rows.measure('D6',6,6,12);
+  // Row 1 (20px imported from Excel -> 15px zoomed) expands to 24px.
+  // Row 2 (21px default) expands to 60px.
+  // Row 3 (61px stored -> 45.75px zoomed) expands to 100px when wrapped text exceeds it.
+  // Row 4 (hidden 0px) stays 0px.
+  // Row 5 (manually resized to 21px -> 15.75px zoomed) stays fixed at 15.75px.
+  // Row 6 (20px -> 15px zoomed) keeps its minimum 15px when content is shorter (12px).
+  // Row 7 (default 21px -> 15.75px zoomed) stays 15.75px.
+  assert.deepEqual([...rows.offsets()],[0,24,84,184,184,199.75,214.75,230.5]);
+  assert.equal(source[1],20);
   assert.equal(source[2],21);
+});
+
+test('stored tall Google row keeps its height when text is shorter',()=>{
+  const source={1:60,2:20};
+  const fixed=fixedDisplayRows(source,new Map(),true);
+  const rows=new DisplayHeights(2,source,1,fixed,GOOGLE_DEFAULT_ROW_HEIGHT);
+  rows.measure('A1',1,1,24);
+  rows.measure('D2',2,2,72.3);
+  assert.deepEqual([...rows.offsets()],[0,60,133]);
 });

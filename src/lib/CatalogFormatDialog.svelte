@@ -3,7 +3,9 @@
   import './ui/tool-dialog.css';
   import SelectMenu from './ui/SelectMenu.svelte';
   import {
-    CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
+    CATALOG_FORMAT_DEFAULTS, CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges,
+    eligibleTabs, groupCounts, loadCatalogFormatOptions, resultGroup, sameCatalogFormatOptions,
+    saveCatalogFormatOptions, toggleTab
   } from './catalog-format.js';
   import { summarizeSheetColors } from './sheet-done.js';
   import { tabsInRange, estimateSeconds, formatDuration, batchCounts, cleanError } from './catalog-batch.js';
@@ -18,6 +20,8 @@
   export let run = async () => ({ results: [] });
   /** Mở một sheet trong khung Excel để người dùng tự sửa. */
   export let onopensheet = () => {};
+  /** Format nhanh ngay sheet đang mở theo cấu hình hiện tại. */
+  export let onquickformat = null;
 
   const STEPS = [['select', 'Chọn sheet'], ['review', 'Xem trước'], ['done', 'Kết quả']];
   const FILTERS = [['all', 'Tất cả'], ['ready', 'Sẵn sàng'], ['warn', 'Có lưu ý'], ['skipped', 'Sai mẫu'], ['error', 'Lỗi'], ['pending', 'Chưa kiểm tra']];
@@ -32,8 +36,12 @@
   // Bước 1
   let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false, colorFilter = 'all';
   let fromId = '', toId = '';
-  let removeEmptyRows = true, trimGrid = true, blackText = true, whiteBackground = false;
-  let hideExtraCols = false, showExtraCols = false, clearNotes = false;
+  const initialOptions = loadCatalogFormatOptions();
+  let removeEmptyRows = initialOptions.removeEmptyRows, trimGrid = initialOptions.trimGrid;
+  let blackText = initialOptions.blackText, whiteBackground = initialOptions.whiteBackground;
+  let hideExtraCols = initialOptions.hideExtraCols, showExtraCols = initialOptions.showExtraCols;
+  let clearNotes = initialOptions.clearNotes;
+  let savedOptions = { ...initialOptions }, configNotice = '';
 
   // Bước 2–3
   let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
@@ -55,6 +63,8 @@
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
   $: rangeTabs = eligibleTabs(tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden }), { digitsOnly: false, tabColors: activeTabColors });
   $: options = { removeEmptyRows, trimGrid, blackText, whiteBackground, hideExtraCols, showExtraCols, clearNotes };
+  $: optionsDirty = !sameCatalogFormatOptions(options, savedOptions);
+  $: optionsIsDefault = sameCatalogFormatOptions(options, CATALOG_FORMAT_DEFAULTS);
   $: colorAction = blackText ? 'đổi chữ sang màu đen' : 'giữ màu chữ hiện có';
 
   $: results = step === 'done' ? applied : checks;
@@ -77,10 +87,44 @@
     else if (!chosen.size) pickCurrent();
   }
 
+  function applyOptionValues(src) {
+    removeEmptyRows = src.removeEmptyRows;
+    trimGrid = src.trimGrid;
+    blackText = src.blackText;
+    whiteBackground = src.whiteBackground;
+    hideExtraCols = src.hideExtraCols;
+    showExtraCols = src.showExtraCols;
+    clearNotes = src.clearNotes;
+  }
+
+  function saveConfig(notice = 'Đã lưu cấu hình cho Format nhanh (Ctrl+Alt+F).') {
+    savedOptions = saveCatalogFormatOptions(options);
+    applyOptionValues(savedOptions);
+    configNotice = notice;
+  }
+
+  function resetConfigDefaults() {
+    savedOptions = saveCatalogFormatOptions(CATALOG_FORMAT_DEFAULTS);
+    applyOptionValues(savedOptions);
+    configNotice = 'Đã khôi phục cấu hình mặc định cho Ctrl+Alt+F.';
+  }
+
+  function runQuickFromDialog() {
+    if (!currentTab || busy || !onquickformat) return;
+    const saved = saveCatalogFormatOptions(options);
+    savedOptions = saved;
+    applyOptionValues(saved);
+    configNotice = '';
+    dialog?.close();
+    onquickformat(saved);
+  }
+
   function reset() {
     if (loadedId !== spreadsheetId) tabs = [];
     step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = ''; colorFilter = 'all';
-    clearNotes = false; // Xóa dữ liệu: phải chủ động tích lại mỗi lần mở.
+    savedOptions = loadCatalogFormatOptions();
+    applyOptionValues(savedOptions);
+    configNotice = '';
     clearResults();
   }
 
@@ -220,6 +264,8 @@
 
   async function startCheck() {
     const list = target;
+    savedOptions = saveCatalogFormatOptions(options);
+    configNotice = '';
     clearResults();
     batch = list;
     await goTo('review');
@@ -308,14 +354,25 @@
       </div>
 
       <fieldset class="opts" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-        <legend>Tùy chọn</legend>
-        <label><input type="checkbox" bind:checked={removeEmptyRows} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
-        <label><input type="checkbox" bind:checked={trimGrid} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
-        <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
-        <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
-        <label><input type="checkbox" bind:checked={blackText} /><span>Đổi màu chữ thành màu đen<small>Áp dụng cho tiêu đề, số thứ tự và nội dung.</small></span></label>
-        <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
-        <label><input type="checkbox" bind:checked={clearNotes} /><span>Xóa hết nội dung cột Ghi chú<small>Cột G từ hàng 5, giữ tiêu đề. Hàng chỉ có ghi chú sẽ thành hàng trống.</small></span></label>
+        <legend>Tùy chọn (dùng chung cho Chuẩn hóa &amp; Format nhanh Ctrl+Alt+F)</legend>
+        <label><input type="checkbox" bind:checked={removeEmptyRows} on:change={() => (configNotice = '')} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
+        <label><input type="checkbox" bind:checked={trimGrid} on:change={() => (configNotice = '')} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
+        <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; configNotice = ''; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
+        <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; configNotice = ''; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
+        <label><input type="checkbox" bind:checked={blackText} on:change={() => (configNotice = '')} /><span>Đổi màu chữ thành màu đen<small>Áp dụng cho tiêu đề, số thứ tự và nội dung.</small></span></label>
+        <label><input type="checkbox" bind:checked={whiteBackground} on:change={() => (configNotice = '')} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
+        <label><input type="checkbox" bind:checked={clearNotes} on:change={() => (configNotice = '')} /><span>Xóa hết nội dung cột Ghi chú<small>Cột G từ hàng 5, giữ tiêu đề. Hàng chỉ có ghi chú sẽ thành hàng trống.</small></span></label>
+        <div class="opts-bar">
+          <span class="opts-status" class:dirty={optionsDirty} role="status">
+            {#if configNotice}{configNotice}
+            {:else if optionsDirty}Có thay đổi chưa lưu cho Ctrl+Alt+F.
+            {:else}Đang dùng cấu hình đã lưu cho Format nhanh (Ctrl+Alt+F).{/if}
+          </span>
+          <div class="opts-actions">
+            <button type="button" on:click={resetConfigDefaults} disabled={optionsIsDefault && !optionsDirty}>Mặc định</button>
+            <button type="button" class:save-ready={optionsDirty} on:click={() => saveConfig()}>Lưu cấu hình</button>
+          </div>
+        </div>
       </fieldset>
       <details>
         <summary>Mẫu 01-01 gồm những định dạng nào?</summary>
@@ -397,6 +454,9 @@
     {:else if step === 'select'}
       <span class="grow" role="status">{target.length ? `Đã chọn ${target.length} sheet · kiểm tra khoảng ${formatDuration(estimateSeconds(target.length, false, !liveSync))}` : 'Chưa chọn sheet nào'}</span>
       <button type="button" on:click={close}>Hủy</button>
+      {#if onquickformat}
+        <button type="button" on:click={runQuickFromDialog} disabled={!currentTab || loading} title="Lưu cấu hình hiện tại và chuẩn hóa ngay sheet đang mở (Ctrl+Alt+F)">Format nhanh sheet này</button>
+      {/if}
       <button type="button" class="main" on:click={startCheck} disabled={!target.length || loading}>Kiểm tra {target.length || ''} sheet</button>
     {:else if step === 'review'}
       <button type="button" on:click={back}>Quay lại</button>
@@ -467,5 +527,40 @@
   .cf-dot.empty {
     background: transparent;
     border: 1.5px dashed #8a99a8;
+  }
+  .opts-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--ui-border, #e1e5eb);
+  }
+  .opts-status {
+    font-size: var(--fs-small);
+    color: var(--ui-muted, #52667a);
+  }
+  .opts-status.dirty {
+    color: var(--ui-warm, #b45309);
+    font-weight: 600;
+  }
+  .opts-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .opts-actions button {
+    height: 26px;
+    padding: 0 10px;
+    font-size: var(--fs-small);
+  }
+  .opts-actions button.save-ready {
+    border-color: var(--ui-accent, #107c41);
+    background: var(--ui-accent-soft, #e6f4ec);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
   }
 </style>

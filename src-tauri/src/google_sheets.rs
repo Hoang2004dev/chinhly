@@ -20,9 +20,9 @@ use crate::{
     gsheet_grid::GridOperation,
     gsheet_model::{
         a1_cell, a1_sheet_cell, map_grid_sheet, map_poll_values, map_print_tabs, map_spreadsheet_info,
-        parse_sheet_url, plan_batch_tab_colors, plan_clear_tab_colors, quote_sheet_title,
+        map_tab_names, parse_sheet_url, plan_batch_tab_colors, plan_clear_tab_colors, quote_sheet_title,
         BatchTabColorResult, CellUpdate, GSheetData, GSheetInfo, PollCell, PrintTabInfo,
-        TabColorExpectation, TabColorResult,
+        TabColorExpectation, TabColorResult, TabNameInfo,
     },
 };
 use serde::Serialize;
@@ -63,6 +63,7 @@ const PDF_EXPORT_PARAMS: [(&str, &str); 19] = [
 const PDF_EXPORT_ATTEMPTS: u64 = 4;
 const PDF_EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
 const TAB_META_FIELDS: &str = "spreadsheetId,properties(title,spreadsheetTheme(themeColors(colorType,color))),sheets(properties(sheetId,title,index,hidden,tabColorStyle,tabColor))";
+const TAB_NAMES_FIELDS: &str = "spreadsheetId,sheets(properties(sheetId,title,hidden))";
 const DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3/files";
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -78,6 +79,11 @@ struct ReadLimits {
 const SHEET_READ: ReadLimits = ReadLimits {
     attempt: Duration::from_secs(30),
     total: Duration::from_secs(65),
+    retry_rate_limit: true,
+};
+const TAB_META_READ: ReadLimits = ReadLimits {
+    attempt: Duration::from_secs(12),
+    total: Duration::from_secs(30),
     retry_rate_limit: true,
 };
 const SHEET_POLL: ReadLimits = ReadLimits {
@@ -417,6 +423,13 @@ impl GoogleSheetsApi {
         self.get_authed(endpoint.as_str()).await
     }
 
+    pub(super) async fn tab_names_metadata(&self, spreadsheet_id: &str) -> Result<Value, String> {
+        let mut endpoint = url::Url::parse(&format!("{SHEETS_API_BASE}/{spreadsheet_id}"))
+            .map_err(|e| format!("Đường dẫn API không hợp lệ: {e}"))?;
+        endpoint.query_pairs_mut().append_pair("fields", TAB_NAMES_FIELDS);
+        self.read_authed(self.http.get(endpoint.as_str()), TAB_META_READ).await
+    }
+
     pub async fn sheet_action(
         &self,
         spreadsheet_id: &str,
@@ -557,6 +570,15 @@ impl GoogleSheetsApi {
         }
         report.applied = true;
         Ok(report)
+    }
+
+    /// Danh sách tên tab tối giản (gồm cả tab ẩn) để kiểm tra trùng tên nhanh.
+    pub async fn tab_names(&self, spreadsheet_id: &str) -> Result<Vec<TabNameInfo>, String> {
+        if parse_sheet_url(spreadsheet_id)?.spreadsheet_id != spreadsheet_id {
+            return Err("Mã bảng tính không hợp lệ.".into());
+        }
+        let body = self.tab_names_metadata(spreadsheet_id).await?;
+        Ok(map_tab_names(&body))
     }
 
     /// Tất cả tab (kể cả tab ẩn) theo thứ tự sheet, kèm màu tab.

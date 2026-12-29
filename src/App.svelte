@@ -7,7 +7,7 @@
   import GoogleSheetDialog from './lib/GoogleSheetDialog.svelte';
   import ExcelUploadDialog from './lib/ExcelUploadDialog.svelte';
   import {choose,readExcel,saveExcel,closeFile,reopen,rememberDocument,forgetDocument,restoreDocuments,selectPdfFolder,refreshPdfFolder,openPdfEntry,savePdfProgress} from './lib/files.js';
-  import {findMatchingSheet,resolvePdfEntryStatus} from './lib/pdf/pdf-folder.js';
+  import {findMatchingPdf,findMatchingSheet,resolvePdfEntryStatus} from './lib/pdf/pdf-folder.js';
   import {countDoneSheets} from './lib/sheet-done.js';
   import {QUICK_COMMENT_CLEAR,QUICK_COMMENT_PRESETS,normalizeQuickComment} from './lib/quick-comment.js';
   import {rememberRecentSheet} from './lib/gsheet-url.js';
@@ -40,6 +40,7 @@
   export function getIntegrationHub(){return integrationHub;}
   let excel, pdf, excelFile=null, pdfFile=null, pdfFolder=null, activePdfEntryId='', loadingPdfEntryId='', state={}, busy=false, status='Mở Excel và PDF để bắt đầu đối chiếu.';
   let split=50, swapped=false, steps={excel:80,pdf:160}, keymap={...defaultKeys}, editTools=true, excelZoom=1, autoMatchSheet=true;
+  let suppressPdfAutoMatchSheetId='', queuedAutoPdfSheet=null;
   let quickHighlightColor='#ff0000';
   let quickComment=normalizeQuickComment();
   function changeQuickComment(patch){
@@ -61,10 +62,22 @@
   $: document.documentElement.dataset.theme = theme;
   let ribbonTab='home', ribbonCollapsed=false, sidebarCompact=window.innerWidth < 1050, formatHost=null;
   function updateExcelState(next){
+    const prevSheetId=state.sheetId||'';
+    const sheetChanged=!!prevSheetId&&!!next.sheetId&&next.sheetId!==prevSheetId;
     // Editing/cursor updates must not invalidate the PDF folder's list of sheet matches.
     if(sheetTabs!==next.sheets)sheetTabs=next.sheets;
     if(next.status&&next.status!==state.status)tell(next.status);
     state=next;
+    if(sheetChanged){
+      if(suppressPdfAutoMatchSheetId&&next.sheetId===suppressPdfAutoMatchSheetId){
+        suppressPdfAutoMatchSheetId='';
+        return;
+      }
+      suppressPdfAutoMatchSheetId='';
+      if(autoMatchSheet&&next.sheet&&pdfFolder?.entries?.length){
+        syncPdfForSheet(next.sheet,{reveal:false,announce:true});
+      }
+    }
   }
   $: doneSheetCount=countDoneSheets(sheetTabs);
   function setPaneMode(next){
@@ -294,6 +307,7 @@
     const matched=findMatchingSheet(pdfName,state.sheets);
     if(!matched)return null;
     if(matched.id!==state.sheetId){
+      suppressPdfAutoMatchSheetId=matched.id;
       excel.selectSheet(matched.id);
       if(announce)tell('Đã khớp sheet “'+matched.name+'” theo '+pdfName);
     }else if(announce){
@@ -301,14 +315,57 @@
     }
     return matched;
   }
+  function syncPdfForSheet(sheetName,{reveal=false,announce=true}={}){
+    if(!sheetName||!pdfFolder?.entries?.length||overlayEditTarget)return null;
+    const matched=findMatchingPdf(sheetName,pdfFolder.entries);
+    if(!matched)return null;
+    if(matched.id===activePdfEntryId&&pdfFile){
+      if(reveal)revealPane('pdf');
+      return matched;
+    }
+    if(busy){
+      queuedAutoPdfSheet={sheetId:state.sheetId,sheetName};
+      return matched;
+    }
+    selectPdfFolderEntry(matched,{syncSheet:false,reveal,sourceSheet:announce?sheetName:''});
+    return matched;
+  }
+  async function findPdfForSheet(sheetName=state.sheet){
+    if(busy||overlayEditTarget)return;
+    const targetName=String(sheetName||state.sheet||'').trim();
+    if(!pdfFolder){
+      const folder=await openPdfFolder();
+      if(!folder)return;
+    }
+    if(!pdfFolder?.entries?.length){
+      tell('Thư mục “'+(pdfFolder?.name||'')+'” chưa có file PDF nào.');
+      return;
+    }
+    const matched=targetName?findMatchingPdf(targetName,pdfFolder.entries):null;
+    if(matched&&(matched.id!==activePdfEntryId||!pdfFile)){
+      await selectPdfFolderEntry(matched,{syncSheet:false,reveal:true,sourceSheet:targetName});
+      return;
+    }
+    revealPane('pdf');
+    await tick();
+    if(matched&&matched.id===activePdfEntryId&&pdfFile){
+      tell('Đang mở đúng PDF khớp tab “'+targetName+'”: '+matched.name+'.');
+    }else if(targetName){
+      tell('Chưa có PDF trùng khớp hẳn với tab “'+targetName+'” — chọn trong thư mục.');
+    }
+    pdf?.findPdfFile(targetName);
+  }
   function toggleAutoMatchSheet(){
     autoMatchSheet=!autoMatchSheet;
     remember();
     if(autoMatchSheet&&pdfFile){
       const matched=syncSheetForPdf(pdfFile.name,true);
-      if(!matched&&excelFile)tell('Đã bật tự khớp sheet theo tên PDF (chưa có sheet khớp tên hiện tại).');
+      if(!matched&&excelFile)tell('Đã bật tự khớp hai chiều giữa sheet và PDF (chưa có sheet khớp tên hiện tại).');
+    }else if(autoMatchSheet&&state.sheet&&pdfFolder?.entries?.length){
+      const matched=syncPdfForSheet(state.sheet,{reveal:false,announce:true});
+      if(!matched)tell('Đã bật tự khớp hai chiều giữa sheet và PDF.');
     }else{
-      tell(autoMatchSheet?'Đã bật tự khớp sheet theo tên PDF.':'Đã tắt tự khớp sheet theo tên PDF.');
+      tell(autoMatchSheet?'Đã bật tự khớp hai chiều giữa sheet và PDF.':'Đã tắt tự khớp hai chiều giữa sheet và PDF.');
     }
   }
   function applyPdfFolder(folder){
@@ -317,15 +374,18 @@
     activePdfEntryId=folder.activeEntryId||'';
   }
   async function openPdfFolder(){
+    let openedFolder=null;
     await run(async()=>{
       const folder=await selectPdfFolder(pdfFile?.id||null);
       if(!folder)return;
+      openedFolder=folder;
       applyPdfFolder(folder);
       revealPane('pdf');
       tell(folder.entries.length
         ?'Đã mở thư mục PDF “'+folder.name+'” ('+folder.entries.length+' file) — chọn tab ở thanh dưới để tải.'
         :'Thư mục “'+folder.name+'” không có file PDF nào.');
     });
+    return openedFolder;
   }
   async function refreshFolder(){
     if(!pdfFolder)return;
@@ -336,7 +396,7 @@
       tell('Đã làm mới thư mục “'+folder.name+'” · '+folder.entries.length+' file PDF.');
     });
   }
-  async function selectPdfFolderEntry(entry){
+  async function selectPdfFolderEntry(entry,{syncSheet=true,reveal=true,sourceSheet=''}={}){
     if(!entry||(entry.id===activePdfEntryId&&pdfFile)||busy||overlayEditTarget)return;
     let switched=false;
     await run(async()=>{
@@ -349,7 +409,7 @@
         const initialPage=entry.progress?.lastPage>1?entry.progress.lastPage:1;
         await loadFile('pdf',file,{initialPage});
         activePdfEntryId=entry.id;
-        revealPane('pdf');
+        if(reveal)revealPane('pdf');
         marks=[];
         switched=true;
         await closeFile(old).catch(()=>{});
@@ -371,8 +431,17 @@
       if(total>0&&(!entry.progress||entry.progress.lastPage!==page||entry.progress.totalPages!==total)){
         persistPdfProgress(entry.id,{lastPage:page,totalPages:total});
       }
-      const matched=syncSheetForPdf(entry.name);
-      if(matched)tell('Đã mở '+entry.name+' · Tự khớp sheet “'+matched.name+'”');
+      if(syncSheet){
+        const matched=syncSheetForPdf(entry.name);
+        if(matched)tell('Đã mở '+entry.name+' · Tự khớp sheet “'+matched.name+'”');
+      }else if(sourceSheet){
+        tell('Tab “'+sourceSheet+'” · Đã mở PDF khớp: '+entry.name);
+      }
+    }
+    const pending=queuedAutoPdfSheet;
+    queuedAutoPdfSheet=null;
+    if(pending&&pending.sheetId===state.sheetId&&autoMatchSheet&&pdfFolder?.entries?.length){
+      syncPdfForSheet(pending.sheetName,{reveal:false,announce:true});
     }
   }
   async function restoreLastFiles(){
@@ -495,6 +564,23 @@
     try{await excel.openCatalogTool(kind,excelFile.serial_key,quick);}
     catch(e){error(e);}
   }
+  async function quickFormatCatalog(){
+    if(!excelFile||busy||overlayEditTarget)return;
+    if(!state.canFormatCatalog){
+      tell(state.editReason||'Không thể format nhanh sheet đang mở.');
+      return;
+    }
+    revealPane('excel');
+    await tick();
+    const sheetName=state.sheet||'';
+    tell(sheetName?'Đang format nhanh sheet “'+sheetName+'”…':'Đang format nhanh sheet hiện tại…');
+    try{
+      const res=await excel.quickFormatCatalog();
+      if(!res)return;
+      if(res.ok)tell(res.message);
+      else error(res.message);
+    }catch(e){error(e);}
+  }
   async function openSheetFinder(){
     if(!recordsReady||overlayEditTarget)return;
     revealPane('excel');
@@ -555,6 +641,11 @@
     if(nativeFullscreen&&!input&&e.key==='Escape'){e.preventDefault();fullscreen();return}
     if(code==='Mod+A'&&!input&&!busy&&excelFile&&e.target?.closest?.('.excel-slot,.format-host')){
       e.preventDefault();e.stopPropagation();excel.selectAll();excel.focusGrid();return;
+    }
+    if(code==='Mod+Alt+F'||(!e.getModifierState?.('AltGraph')&&(e.ctrlKey||e.metaKey)&&e.altKey&&!e.shiftKey&&e.code==='KeyF')){
+      e.preventDefault();e.stopPropagation();
+      if(!busy){closePopups();quickFormatCatalog();}
+      return;
     }
     const fn={
       'Mod+O':()=>open('excel'),'Mod+Shift+O':()=>open('pdf'),'Mod+S':()=>saveCurrent(),
@@ -693,7 +784,7 @@
           <ToolButton label="Báo cáo tập bị thiếu…" text="Tập bị thiếu…" icon={MissingIcon} disabled={!recordsReady} onclick={()=>openCatalogTool('missingVolumes')}/>
         </div>
         <div class="ui-group">
-          <ToolButton label="Chuẩn hóa định dạng mục lục…" text="Chuẩn hóa…" hint={state.editReason||'Đưa mục lục về mẫu 01-01: chọn sheet, xem trước rồi mới sửa'} icon={FormatCatalogIcon}
+          <ToolButton label="Chuẩn hóa định dạng mục lục…" text="Chuẩn hóa…" shortcut={mod+'+Alt+F'} hint={state.editReason||'Mở Chuẩn hóa & lưu cấu hình · Nhấn '+mod+'+Alt+F để format nhanh sheet đang mở theo cấu hình đã lưu'} icon={FormatCatalogIcon}
             disabled={!excelFile||busy||!state.canFormatCatalog} onclick={()=>openCatalogTool('catalogFormat')}/>
           <ToolButton label="Sắp xếp tất cả tab…" text="Sắp xếp tab…" icon={SortIcon} disabled={!recordsReady||!state.canReorderSheets} onclick={()=>openCatalogTool('sortTabs')}/>
           <ToolButton label="Đổi màu tab hàng loạt…" text="Đổi màu tab…" hint={state.canReorderSheets?'Đổi màu nhiều tab cùng lúc hoặc đổi nhanh từ màu này sang màu khác':'Không thể đổi màu tab trên bảng chỉ đọc'} icon={TabColorIcon} disabled={!recordsReady||!state.canReorderSheets} onclick={()=>openCatalogTool('batchTabColor')}/>
@@ -793,6 +884,7 @@
   <div class="panes" bind:this={container} style:grid-template-columns={paneMode==='both'?split+'fr 7px '+(100-split)+'fr':'minmax(0,1fr)'}>
     <div class="excel-slot" class:parked={!excelVisible} bind:this={excelSlot} inert={!excelVisible||busy||!!overlayEditTarget}
       style:grid-column={paneColumn(paneMode,'excel',swapped)} style:--park-width={parked.excel.width+'px'} style:--park-height={parked.excel.height+'px'}><ExcelPane bind:this={excel} toolbarHost={formatHost} localDocId={excelFile&&!excelFile.liveSync?excelFile.id:''} scrollStep={steps.excel} {enterDown} {overlayRow} {overlayCols} onstate={updateExcelState} onoverlay={v=>overlaySnapshot=v} onzoomchange={v=>{excelZoom=v;remember()}}
+        pdfFolderName={pdfFolder?.name||''} pdfFolderEntries={pdfFolder?.entries||[]} {activePdfEntryId} onfindpdf={findPdfForSheet}
         onopenexcel={()=>open('excel')} onopengoogle={openGoogleDialog}
         onauditjump={followAuditIssue} oncheckcatalog={()=>openCatalogTool('highlights')} onshowexcel={()=>revealPane('excel')}/></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
@@ -827,7 +919,7 @@
   <p>Giao diện mặc định là Sáng. Chọn Cài đặt → Giao diện → Sáng hoặc Tối. Ứng dụng nhớ lựa chọn trên máy. Dùng nút ở góc trên bên trái để thu gọn thanh bên.</p>
   <p>Mở Excel và PDF ở tab Trang chủ. Trong tab Hiển thị, bật/tắt Khung Excel và Khung PDF để xem một hoặc cả hai tài liệu; khung còn lại tự mở rộng. Nhấp đúp tab hoặc nhấn {mod}+F1 để thu gọn ribbon. Nếu chưa mở tệp, nút Mở sẽ cho chọn tệp. Ẩn không đóng tài liệu. Tên sheet và số trang chọn độc lập.</p>
   <p>Ứng dụng nhớ tệp Excel và PDF được mở thành công gần nhất, tự mở lại khi khởi động. Nếu tệp đã chuyển hoặc xóa, chọn lại tệp bằng nút Mở/Đổi.</p>
-  <dl><dt>{mod}+O / {mod}+Shift+O</dt><dd>Mở Excel / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu file gốc / lưu bản sao</dd></dl>
+  <dl><dt>{mod}+O / {mod}+Shift+O</dt><dd>Mở Excel / mở PDF</dd><dt>{mod}+G</dt><dd>Tìm tên sheet</dd><dt>Enter / F2</dt><dd>Sửa ô đang chọn</dd><dt>{mod}+F / {mod}+H</dt><dd>Tìm / thay thế trong bảng</dd><dt>{mod}+Alt+F</dt><dd>Format nhanh sheet đang mở theo cấu hình đã lưu trong Chuẩn hóa</dd><dt>{mod}+A, {mod}+C</dt><dd>Chọn và sao chép toàn bộ sheet đang mở</dd><dt>Shift+Space / Ctrl+Space</dt><dd>Chọn cả hàng / chọn cả cột</dd><dt>{mod}+D</dt><dd>Điền từ hàng trên vào ô hoặc cả hàng đã chọn</dd><dt>{mod}+S / {mod}+Shift+S</dt><dd>Lưu file gốc / lưu bản sao</dd></dl>
   <p>Chữ nổi ({readable(keymap.overlayToggle)}): mở cả hai tệp, chọn sheet và các cột cần dò. Chọn “Bảng dò” để chữ nằm dưới bản scan. Cuộn PDF để đổi hàng; dùng nút Sửa, Đánh dấu hoặc nhấp đúp chữ.</p>
   <p>Văn bản nhiều trang: ở trang nối tiếp bấm − ({readable(keymap.overlayRowDec)}) để giữ hàng trên. Các trang sau tự dời theo; app nhớ riêng cho từng sheet và tệp PDF.</p>
   <p>Lưu nhiều bộ vị trí chữ nổi: chọn Tùy chỉnh → “Vị trí đã lưu” trên thanh chữ nổi hoặc trong tab Đối chiếu. Nhập tên và lưu vị trí hiện tại. Chọn “Dùng lại” để áp dụng bộ đã lưu; các bộ vẫn còn sau khi mở lại ứng dụng.</p>

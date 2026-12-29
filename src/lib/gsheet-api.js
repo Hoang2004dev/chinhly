@@ -91,6 +91,11 @@ export function gsheetUploadExcel(spreadsheetId, upload) {
   return invoke('gsheet_upload_excel', { spreadsheetId, upload });
 }
 
+// Danh sách tên tab tối giản (gồm cả tab ẩn) để kiểm tra trùng tên nhanh khi đẩy Excel.
+export async function gsheetTabNames(spreadsheetId) {
+  return invoke('gsheet_tab_names', { spreadsheetId });
+}
+
 // In 2 mặt: tất cả tab (kể cả tab ẩn), xuất PDF từng tab, xóa màu tab đỏ đã in, lưu PDF đã ghép.
 export async function gsheetPrintTabs(spreadsheetId) {
   return invoke('gsheet_print_tabs', { spreadsheetId });

@@ -1,6 +1,8 @@
 <script>
-  import {ExcelIcon} from './ui/icons.js';
+  import {ExcelIcon,PdfIcon} from './ui/icons.js';
+  import {findMatchingPdf} from './pdf/pdf-folder.js';
   export let onopenexcel, onopengoogle;
+  export let pdfFolderName='', pdfFolderEntries=[], activePdfEntryId='', onfindpdf=()=>{};
   import { afterUpdate, onDestroy, tick } from 'svelte';
   import { assertOverlayEdit, overlayHighlightFormat, overlayHighlightBoxes } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
@@ -29,6 +31,7 @@
   import {wrappedLines,rowPixels} from './text-lines.js';
   import {createLocalTabSort} from './local-tab-sort.js';
   import CatalogFormatDialog from './CatalogFormatDialog.svelte';
+  import { loadCatalogFormatOptions, normalizeCatalogFormatOptions, quickCatalogFormatStatus } from './catalog-format.js';
   let catalogDialog;
   let tabSort=null;
   import DuplexPrintDialog from './DuplexPrintDialog.svelte';
@@ -138,11 +141,11 @@
     return out;
   })();
   $: canHideSelectedCols=!!(model&&selectedVisibleCols.length>0&&canHideCols(nc,model.widths,selectedVisibleCols));
-  let heightLayout, heightModel, heightScale, ys=new Float64Array(2);
+  let heightLayout, heightModel, heightScale, heightFixedGen=-1, fixedRowsGen=0, ys=new Float64Array(2);
   let modelGen=0, measuredLayout=null, measuredView=null, measuredGen=-1, measuredCells=new Map();
   let pendingRevealRow;
   $: pendingRevealRow=overlayRow;
-  $: configureHeights(model,nr,scale,info.liveSync);
+  $: configureHeights(model,nr,scale,info.liveSync,fixedRowsGen);
   $: mergeTable=mergeIndex(model?.merges);
   $: intersectingMerges=model?intersectMerges(mergeTable,region.r1,region.r2,region.c1,region.c2):[];
   $: exactMerged=intersectingMerges.length===1&&intersectingMerges[0].r1===region.r1&&intersectingMerges[0].c1===region.c1&&intersectingMerges[0].r2===region.r2&&intersectingMerges[0].c2===region.c2;
@@ -156,6 +159,9 @@
   $: view=model?visibleCells(xs,ys,mergeTable,sx,sy,width,height):empty;
   $: doneSheetCount=countDoneSheets(info.sheets);
   $: sheetColorStats=summarizeSheetColors(info.sheets);
+  $: matchedTabPdf=model&&pdfFolderEntries?.length?findMatchingPdf(model.name,pdfFolderEntries):null;
+  $: matchedTabPdfOpen=!!(matchedTabPdf&&matchedTabPdf.id===activePdfEntryId);
+  $: menuSheetPdf=menuSheet&&pdfFolderEntries?.length?findMatchingPdf(menuSheet.name,pdfFolderEntries):null;
   $: sheetOptions=filterSheetTabs(info.sheets,query,sheetStatusFilter,sheetMatches);
   $: hasChanges=(info.liveSync?syncState.pending>0:dirty)||pending>0||!!editMode&&draft!==cellEditValue(selected,info.liveSync);
   $: onstate({
@@ -189,10 +195,10 @@
       }
     });
   }
-  function configureHeights(sheet, rows, factor, liveSync){
-    if (heightModel === sheet && heightScale === factor && heightLayout.base.length === rows+1) return;
+  function configureHeights(sheet, rows, factor, liveSync, fixedGen){
+    if (heightModel === sheet && heightScale === factor && heightFixedGen === fixedGen && heightLayout.base.length === rows+1) return;
     const at=heightModel && heightModel.id===sheet?.id ? topAnchor(ys,sy) : null;
-    heightModel=sheet; heightScale=factor;
+    heightModel=sheet; heightScale=factor; heightFixedGen=fixedGen;
     const fixed=fixedDisplayRows(sheet?.heights,fixedRows.get(sheet?.id),liveSync);
     heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed,sheet?.defaultRowHeight||(liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24));
     installHeights(heightLayout.base,at);
@@ -200,7 +206,7 @@
   afterUpdate(()=>{
     if(!port || !model || !heightLayout) return;
     if(measuredLayout!==heightLayout || measuredGen!==modelGen){
-      if(measuredLayout!==heightLayout) measuredCells.clear();
+      measuredCells.clear();
       measuredLayout=heightLayout;
       measuredGen=modelGen;
       measuredView=null;
@@ -213,19 +219,21 @@
       for(const label of cells){
         const node=label.parentElement;
         if(!label.firstChild){
-          if(measuredCells.delete(node.id) && heightLayout.cells.delete(node.id)) changed=true;
+          measuredCells.delete(node.id);
+          if(heightLayout.cells.delete(node.id)) changed=true;
           continue;
         }
         const first=Number(node.getAttribute('aria-rowindex'));
         const last=Number(node.dataset.endrow);
         if(first===last && heightLayout.fixedRows.has(first)) continue;
         const text=label.textContent;
+        const cellWidth=node.style.width;
         const prev=measuredCells.get(node.id);
-        if(prev && prev.text===text && prev.first===first && prev.last===last) continue;
+        if(prev && prev.text===text && prev.first===first && prev.last===last && prev.width===cellWidth) continue;
         // The inner span is never flex-shrunk. It is laid out by the actual
         // WebView using the same font, width, zoom and wrapping as the user sees.
         const required=label.getBoundingClientRect().height+Math.max(2,6*scale)+(node.offsetHeight-node.clientHeight);
-        measuredCells.set(node.id,{text,first,last});
+        measuredCells.set(node.id,{text,first,last,width:cellWidth});
         if(heightLayout.measure(node.id,first,last,required)) changed=true;
       }
       if(changed) {
@@ -683,6 +691,7 @@
       else{next.set(key,mode);if(cellOf(p.r,p.c).style?.wrap)needFormat=true;}
     }
     wrapModes=next;
+    modelGen++;
     if(needFormat)format({wrap:mode==='wrap'});
     focusGrid();
   }
@@ -868,10 +877,12 @@
           const rows=fixedRows.get(id)||new Map();
           for(const [index,size] of Object.entries(options.rows))rows.set(Number(index),size);
           fixedRows.set(id,rows);
+          fixedRowsGen++;
         }
         if(options.autoRows){
           const rows=fixedRows.get(id);
           for(const row of options.autoRows)rows?.delete(row);
+          fixedRowsGen++;
         }
         if(id===sheetId)model=await book.sheet(id);
       });
@@ -1155,6 +1166,12 @@
       const lines=wrappedLines(content.text,width,s=>ctx.measureText(s).width,!!style.wrap);
       sizes[p.r]=Math.max(sizes[p.r]||16,rowPixels(lines,px));
     }
+    const manualRows=fixedRows.get(id);
+    if(manualRows){
+      let released=false;
+      for(const r of indices)if(manualRows.delete(r))released=true;
+      if(released)fixedRowsGen++;
+    }
     if(Object.keys(sizes).length)await applyLayout(id,{rows:sizes});
   }
   async function fitRowHeights(){
@@ -1247,6 +1264,36 @@
     if(!ready())return;
     fire(catalogDialog?.show());
   }
+  export async function quickFormatCatalog(customOptions=null){
+    if(!book||!model||working||frozen)return null;
+    if(overlayEditing)throw Error('Hãy hoàn tất ô chữ nổi đang sửa trước khi format nhanh.');
+    if(!ready())throw Error(status||'Không thể format nhanh sheet đang mở.');
+    const tab=info.sheets.find(s=>s.id===sheetId)||{id:sheetId,name:model.name};
+    const opts=customOptions?normalizeCatalogFormatOptions(customOptions):loadCatalogFormatOptions();
+    working=true;axisMenu=null;hoverNote=null;
+    status='Đang format nhanh sheet “'+tab.name+'”…';
+    try{
+      const out=await runCatalogFormat([tab],{apply:true,options:opts});
+      const result=out?.results?.[0];
+      const msg=quickCatalogFormatStatus(tab.name,result,!!info.liveSync);
+      status=msg.text;
+      if(msg.ok && out?.results?.some(r=>r.status==='ok') && !out.info){
+        const warn=info.liveSync
+          ? 'Đã ghi lên Google nhưng chưa tải lại được dữ liệu. Hãy tải lại Google Sheet trước khi sửa tiếp.'
+          : 'Đã chuẩn hóa nhưng chưa hiển thị lại được sheet đang mở. Hãy chuyển sang sheet khác rồi quay lại.';
+        status=warn;
+        return {ok:false,message:warn,result};
+      }
+      tick().then(focusGrid);
+      return {ok:msg.ok,message:msg.text,result};
+    }catch(err){
+      const text=err?.message||String(err);
+      status=text;
+      throw err;
+    }finally{
+      working=false;
+    }
+  }
   async function runCatalogFormat(tabs,{apply,options,onProgress,isCancelled}){
     const target=book;
     if(!target?.formatCatalogTabs)throw Error('Chưa mở Google Sheet hoặc tệp Excel.');
@@ -1265,6 +1312,7 @@
         if(target===book&&out.info&&out.sheet){
           info=out.info;
           fixedRows.clear();
+          fixedRowsGen++;
           await setSheet(out.sheet.id||sheetId,out.sheet,true);
           hits=[];queryVersion++;
         }
@@ -1356,7 +1404,7 @@
     const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??(model.defaultRowHeight||(info.liveSync?GOOGLE_DEFAULT_ROW_HEIGHT:24)):model.widths?.[cell.c]??defaultColWidth));
     if(!Number.isFinite(n)||n<=0)return;
     const vals=Object.fromEntries(indices.map(i=>[i,info.liveSync?Math.max(1,Math.round(n)):n]));
-    await applyLayout(id,{[kind]:vals},info.liveSync&&kind==='rows');
+    await applyLayout(id,{[kind]:vals},kind==='rows');
   }
   async function showAxisMenu(kind,e,cellTarget=null){
     if(!model||frozen)return;
@@ -1896,6 +1944,13 @@
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
     <SheetTabs sheets={info.sheets} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet} onmarkblack={tabReason?null:markSheetBlack}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
+    <button type="button" class="pdf-match-btn" class:has-match={!!matchedTabPdf&&!matchedTabPdfOpen} class:is-open={matchedTabPdfOpen}
+      disabled={frozen||!model}
+      title={!model?'Mở Excel để tìm PDF theo tab':matchedTabPdfOpen?'Đang mở PDF khớp tab “'+model.name+'”: '+matchedTabPdf.name+' · Nhấp để tìm PDF khác trong thư mục':matchedTabPdf?'Mở PDF khớp tab “'+model.name+'”: '+matchedTabPdf.name:pdfFolderName?'Tìm file PDF cho tab “'+model.name+'” trong thư mục “'+pdfFolderName+'”':'Chọn thư mục PDF để tìm và mở file khớp với tab “'+model.name+'”'}
+      on:click={()=>onfindpdf(model?.name||'')}>
+      <PdfIcon class="mini-pdf-icon" aria-hidden="true"/>
+      <span>{matchedTabPdfOpen?'PDF ✓':matchedTabPdf?'Mở PDF':'Tìm PDF'}</span>
+    </button>
   </div>
 </section>
 
@@ -1976,6 +2031,7 @@
     currentSheetId={sheetId}
     run={runCatalogFormat}
     onopensheet={selectSheet}
+    onquickformat={opts=>fire(quickFormatCatalog(opts))}
   />
 {/if}
 {#if model}
@@ -2021,6 +2077,9 @@
   bind:whole
   {findInfo}
   {menuSheet}
+  {menuSheetPdf}
+  hasPdfFolder={!!pdfFolderName}
+  onfindpdf={name=>{closeLookup();onfindpdf(name);}}
   {tabForm}
   bind:tabValue
   {tabError}
@@ -2121,5 +2180,10 @@
   .tabline{border-top:1px solid var(--ui-border,#e1e5eb);border-bottom:0;padding:2px 6px;gap:4px;background:var(--ui-ribbon,#f3f4f6)}
   .tabline>button{background:transparent;border-color:transparent;height:24px;padding:0 6px}
   .tabline>button:hover:not(:disabled){background:var(--ui-hover,#e8ecf1);border-color:transparent}
+  .tabline>.pdf-match-btn{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);padding:0 7px;border:1px solid var(--ui-border,#e1e5eb);background:var(--ui-surface);color:var(--ui-muted,#52667a)}
+  .tabline>.pdf-match-btn :global(.mini-pdf-icon){width:14px;height:14px;flex:none}
+  .tabline>.pdf-match-btn.has-match{border-color:var(--ui-accent-line);background:var(--ui-accent-soft);color:var(--ui-accent-hover);font-weight:600}
+  .tabline>.pdf-match-btn.is-open{border-color:var(--ui-border-strong);background:var(--ui-success-soft);color:var(--ui-success);font-weight:600}
+  .tabline>.pdf-match-btn:hover:not(:disabled){border-color:var(--ui-accent-line);background:var(--ui-hover)}
   .counter{flex:none;font-size:var(--fs-small);color:var(--ui-muted,#52667a)}
 </style>

@@ -35,6 +35,9 @@
   export let findInfo = '';
 
   export let menuSheet = null;
+  export let menuSheetPdf = null;
+  export let hasPdfFolder = false;
+  export let onfindpdf = () => {};
   export let tabForm = '';
   export let tabValue = '';
   export let tabError = '';
@@ -210,6 +213,7 @@
     </div>
     {#if !tabForm}
       <div class="menu-items">
+        <button disabled={working} on:click={() => onfindpdf(menuSheet.name)}>{menuSheetPdf ? 'Mở PDF khớp (' + menuSheetPdf.name + ')' : hasPdfFolder ? 'Tìm PDF trong thư mục…' : 'Chọn thư mục PDF để tìm…'}</button>
         <button disabled={working || !!tabReason} on:click={ontogglesheetdone}>{isSheetDone(menuSheet) ? 'Bỏ đánh dấu xong (bỏ màu đen)' : 'Đánh dấu xong (tô đen)'}</button>
         {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab']] as act}
           <button disabled={working || !!tabReason} on:click={() => onselecttabform(act[0])}>{act[1]}</button>
