@@ -2,18 +2,20 @@
 // ghép thành một PDF và chèn trang trắng sau mỗi hồ sơ lẻ trang để hồ sơ kế tiếp
 // luôn bắt đầu ở mặt trước của tờ giấy mới.
 
-export const DUPLEX_COLORS = Object.freeze({
-  red: Object.freeze(['#EA3323', '#FF0000', '#C00000', '#EA4335', '#CC0000', '#D93025', '#990000', '#DC2626', '#B91C1C']),
-  white: Object.freeze(['', '#FFFFFF']),
-  green: Object.freeze(['#00FF00', '#34A853', '#00B050', '#008000', '#16A34A', '#15803D']),
-});
-
+/** Nhóm màu tab, theo thứ tự hiển thị. */
 export const DUPLEX_FILTERS = Object.freeze([
-  { value: 'red', label: 'Đỏ', fullLabel: 'Sheet màu đỏ', dot: '#dc2626' },
-  { value: 'all', label: 'Tất cả', fullLabel: 'Tất cả sheet', dot: null },
-  { value: 'white', label: 'Trắng', fullLabel: 'Sheet màu trắng', dot: '#ffffff' },
-  { value: 'green', label: 'Xanh', fullLabel: 'Sheet màu xanh', dot: '#16a34a' },
-  { value: 'other', label: 'Khác', fullLabel: 'Các màu khác', dot: '#eab308' },
+  { value: 'all', label: 'Tất cả', dot: null },
+  { value: 'red', label: 'Đỏ', dot: '#dc2626' },
+  { value: 'orange', label: 'Cam', dot: '#f97316' },
+  { value: 'yellow', label: 'Vàng', dot: '#facc15' },
+  { value: 'green', label: 'Xanh lá', dot: '#16a34a' },
+  { value: 'blue', label: 'Xanh dương', dot: '#2563eb' },
+  { value: 'purple', label: 'Tím', dot: '#7e22ce' },
+  { value: 'pink', label: 'Hồng', dot: '#ec4899' },
+  { value: 'gray', label: 'Xám', dot: '#9ca3af' },
+  { value: 'black', label: 'Đen', dot: '#000000' },
+  { value: 'white', label: 'Trắng / không màu', dot: '#ffffff' },
+  { value: 'other', label: 'Khác', dot: 'transparent' },
 ]);
 
 export const DUPLEX_SPEED_MODES = Object.freeze([
@@ -146,12 +148,25 @@ export function normalizeColor(color) {
   return String(color || '').trim().toUpperCase();
 }
 
+/** Xếp mã màu bất kỳ vào một nhóm trong DUPLEX_FILTERS theo sắc độ. */
 export function colorType(color) {
   const c = normalizeColor(color);
-  if (DUPLEX_COLORS.red.includes(c)) return 'red';
-  if (DUPLEX_COLORS.white.includes(c)) return 'white';
-  if (DUPLEX_COLORS.green.includes(c)) return 'green';
-  return 'other';
+  if (!c || c === '#FFFFFF') return 'white';
+  const match = /^#([\dA-F]{2})([\dA-F]{2})([\dA-F]{2})$/.exec(c);
+  if (!match) return 'other';
+  const [r, g, b] = match.slice(1).map(n => parseInt(n, 16));
+  const max = Math.max(r, g, b), diff = max - Math.min(r, g, b);
+  if (max <= 30) return 'black';
+  if (diff <= 15) return 'gray';
+  const sector = max === r ? ((g - b) / diff + 6) % 6 : max === g ? (b - r) / diff + 2 : (r - g) / diff + 4;
+  const hue = sector * 60;
+  // Đỏ rất nhạt nhìn ra màu hồng.
+  if (hue < 15 || hue >= 345) return max + max - diff >= 380 ? 'pink' : 'red';
+  if (hue < 42) return 'orange';
+  if (hue < 68) return 'yellow';
+  if (hue < 165) return 'green';
+  if (hue < 255) return 'blue';
+  return hue < 290 ? 'purple' : 'pink';
 }
 
 /** Chỉ in sheet có tên bắt đầu bằng số (số hộp - số hồ sơ). */
@@ -167,7 +182,8 @@ export function printableTabs(tabs, { includeNonNumeric = false } = {}) {
 }
 
 export function countByColor(tabs) {
-  const count = { all: tabs.length, red: 0, white: 0, green: 0, other: 0 };
+  const count = Object.fromEntries(DUPLEX_FILTERS.map(f => [f.value, 0]));
+  count.all = tabs.length;
   for (const t of tabs) count[t.colorType]++;
   return count;
 }
@@ -175,6 +191,11 @@ export function countByColor(tabs) {
 export function filterTabs(tabs, filter = 'red', query = '') {
   const q = String(query).trim().toLowerCase();
   return tabs.filter(t => (filter === 'all' || t.colorType === filter) && (!q || t.name.toLowerCase().includes(q)));
+}
+
+/** Bỏ các sheet thuộc nhóm màu người dùng không muốn in. */
+export function excludeColors(tabs, excluded) {
+  return tabs.filter(t => !excluded.has(t.colorType));
 }
 
 /** Kiểm tra tên/vị trí sheet chưa đổi giữa lúc chọn và lúc xuất. */

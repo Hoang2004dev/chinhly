@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import {
-  DUPLEX_FILTERS, colorType, isPrintableName, printableTabs, countByColor, filterTabs, verifySelection,
+  DUPLEX_FILTERS, colorType, isPrintableName, printableTabs, countByColor, filterTabs, excludeColors, verifySelection,
   exportDuplexBatch, mergeDuplex, duplexFileName, duplexColorNotes, formatEta, unpackPdfParts
 } from '../src/lib/duplex-print.js';
 import { WorkbookModel } from '../src/lib/workbook-model.js';
@@ -35,14 +35,16 @@ test('tab colours and names are classified like the Apps Script', () => {
   assert.equal(colorType('#FFFFFF'), 'white');
   assert.equal(colorType(''), 'white');
   assert.equal(colorType('#00b050'), 'green');
-  assert.equal(colorType('#123456'), 'other');
+  assert.equal(colorType('#123456'), 'blue');
+  assert.equal(colorType('theme'), 'other');
   assert.ok(isPrintableName('12-03'));
   assert.ok(!isPrintableName(' 12-03'));
   assert.ok(!isPrintableName('Mẫu scan'));
 
   const list = printableTabs(tabs);
   assert.deepEqual(list.map(t => t.name), ['1-01', '1-02', '1-03', '2-01', '2-02']);
-  assert.deepEqual(countByColor(list), { all: 5, red: 2, white: 1, green: 1, other: 1 });
+  const counts = Object.entries(countByColor(list)).filter(([, n]) => n);
+  assert.deepEqual(Object.fromEntries(counts), { all: 5, red: 2, white: 1, green: 1, yellow: 1 });
   assert.deepEqual(filterTabs(list).map(t => t.id), ['1', '5']);
   assert.deepEqual(filterTabs(list, 'all', '2-').map(t => t.id), ['5', '6']);
   assert.equal(filterTabs(list, 'white')[0].hidden, true);
@@ -50,6 +52,30 @@ test('tab colours and names are classified like the Apps Script', () => {
   const allTabs = printableTabs(tabs, { includeNonNumeric: true });
   assert.deepEqual(allTabs.map(t => t.name), ['1-01', 'Mẫu scan', '1-02', '1-03', '2-01', '2-02']);
   assert.equal(verifySelection([allTabs[1]], allTabs, { includeNonNumeric: true })[0].name, 'Mẫu scan');
+});
+
+test('every tab colour falls into a named group and groups can be excluded from printing', () => {
+  const groups = {
+    red: ['#EA3323', '#FF0000', '#C00000', '#EA4335', '#CC0000', '#D93025', '#990000', '#DC2626', '#B91C1C', '#E06666'],
+    orange: ['#FF9900', '#ED7D31', '#F6B26B'],
+    yellow: ['#FFFF00', '#FFC000', '#FBBC04', '#F1C232', '#FFF2CC'],
+    green: ['#00FF00', '#34A853', '#00B050', '#008000', '#16A34A', '#15803D', '#92D050', '#D9EAD3'],
+    blue: ['#0000FF', '#4285F4', '#00B0F0', '#00FFFF', '#CFE2F3'],
+    purple: ['#7030A0', '#9900FF', '#674EA7'],
+    pink: ['#FF00FF', '#EA9999', '#F4CCCC', '#A64D79'],
+    gray: ['#808080', '#D9D9D9', '#434343'],
+    black: ['#000000', '#121212'],
+  };
+  for (const [group, colors] of Object.entries(groups)) {
+    for (const c of colors) assert.equal(colorType(c), group, c);
+  }
+  const labels = new Set(DUPLEX_FILTERS.map(f => f.value));
+  for (const group of Object.keys(groups)) assert.ok(labels.has(group));
+
+  const list = printableTabs(tabs);
+  assert.deepEqual(excludeColors(list, new Set(['yellow'])).map(t => t.id), ['1', '3', '4', '5']);
+  assert.deepEqual(excludeColors(list, new Set(['yellow', 'red'])).map(t => t.id), ['3', '4']);
+  assert.equal(excludeColors(list, new Set()).length, list.length);
 });
 
 test('selection is rejected when a sheet was renamed or removed', () => {
@@ -134,12 +160,12 @@ test('duplex print commands are registered and wired to the toolbar', () => {
   const api = read('src/lib/gsheet-api.js');
   assert.match(api, /invoke\('save_pdf_file', bytes, \{ headers: \{ 'x-file-name': encodeURIComponent\(fileName\) \} \}\)/);
   const pane = read('src/lib/ExcelPane.svelte');
-  assert.ok(pane.includes('onduplexprint={openDuplexPrint}'));
+  assert.match(pane, /if\(kind==='duplexPrint'\)\{\s*openDuplexPrint\(\);/);
   assert.ok(pane.includes('<DuplexPrintDialog'));
   const dialog = read('src/lib/DuplexPrintDialog.svelte');
   // Tab colours change only after the merged PDF is saved.
   assert.ok(dialog.indexOf('api.savePdfFile') < dialog.indexOf('api.gsheetClearTabColors'));
-  assert.ok(read('src/lib/excel/ExcelFormatBar.svelte').includes('on:click={onduplexprint}'));
+  assert.ok(read('src/App.svelte').includes("onclick={()=>openCatalogTool('duplexPrint')}"));
 });
 
 test('exportDuplexBatch exports concurrently while preserving exact sheet order', async () => {
@@ -277,7 +303,6 @@ test('local Excel duplex print commands are registered and wired', async () => {
   assert.ok(files.includes("invoke('export_local_excel_pdfs'"));
   assert.ok(files.includes("invoke('cancel_local_excel_pdf')"));
   const pane = read('src/lib/ExcelPane.svelte');
-  assert.ok(pane.includes('canDuplexPrint={!!model&&!frozen}'));
   assert.ok(pane.includes('exportLocalExcelPdfs'));
 
   const calls = [];

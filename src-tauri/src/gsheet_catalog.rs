@@ -53,6 +53,15 @@ pub struct CatalogFormatOptions {
     pub clear_notes: bool,
 }
 
+impl CatalogFormatOptions {
+    /// Phần dữ liệu cần đọc để lập kế hoạch; chỉ lấy định dạng từng đoạn chữ khi giữ màu chữ.
+    #[cfg(feature = "desktop")]
+    pub fn read_fields(&self) -> String {
+        let runs = if self.black_text { "" } else { ",textFormatRuns" };
+        format!("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount)),merges,data(startRow,startColumn,columnMetadata(hiddenByUser),rowData(values(userEnteredValue,formattedValue{runs}))))")
+    }
+}
+
 impl Default for CatalogFormatOptions {
     fn default() -> Self {
         Self {

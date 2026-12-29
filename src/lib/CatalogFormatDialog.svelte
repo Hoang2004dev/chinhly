@@ -3,8 +3,11 @@
   import './ui/tool-dialog.css';
   import SelectMenu from './ui/SelectMenu.svelte';
   import {
-    CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
+    CATALOG_FORMAT_DEFAULTS, CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges,
+    eligibleTabs, groupCounts, loadCatalogFormatOptions, resultGroup, sameCatalogFormatOptions,
+    saveCatalogFormatOptions, toggleTab
   } from './catalog-format.js';
+  import { summarizeSheetColors } from './sheet-done.js';
   import { tabsInRange, estimateSeconds, formatDuration, batchCounts, cleanError } from './catalog-batch.js';
 
   /** Mã Google Sheet hoặc mã tệp Excel cục bộ đang mở. */
@@ -17,6 +20,8 @@
   export let run = async () => ({ results: [] });
   /** Mở một sheet trong khung Excel để người dùng tự sửa. */
   export let onopensheet = () => {};
+  /** Format nhanh ngay sheet đang mở theo cấu hình hiện tại. */
+  export let onquickformat = null;
 
   const STEPS = [['select', 'Chọn sheet'], ['review', 'Xem trước'], ['done', 'Kết quả']];
   const FILTERS = [['all', 'Tất cả'], ['ready', 'Sẵn sàng'], ['warn', 'Có lưu ý'], ['skipped', 'Sai mẫu'], ['error', 'Lỗi'], ['pending', 'Chưa kiểm tra']];
@@ -29,10 +34,14 @@
   let resume = false;
 
   // Bước 1
-  let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false;
+  let chosen = new Set(), anchor = '', query = '', digitsOnly = true, skipHidden = false, colorFilter = 'all';
   let fromId = '', toId = '';
-  let removeEmptyRows = true, trimGrid = true, blackText = true, whiteBackground = false;
-  let hideExtraCols = false, showExtraCols = false, clearNotes = false;
+  const initialOptions = loadCatalogFormatOptions();
+  let removeEmptyRows = initialOptions.removeEmptyRows, trimGrid = initialOptions.trimGrid;
+  let blackText = initialOptions.blackText, whiteBackground = initialOptions.whiteBackground;
+  let hideExtraCols = initialOptions.hideExtraCols, showExtraCols = initialOptions.showExtraCols;
+  let clearNotes = initialOptions.clearNotes;
+  let savedOptions = { ...initialOptions }, configNotice = '';
 
   // Bước 2–3
   let batch = [], checks = new Map(), applied = new Map(), excluded = new Set();
@@ -40,13 +49,22 @@
   let cancelled = false, progress = { done: 0, total: 0 }, current = '', waitNote = '', eta = '';
 
   $: currentTab = tabs.find(t => t.id === currentSheetId);
-  $: eligible = eligibleTabs(tabs, { digitsOnly, skipHidden });
+  $: baseEligible = eligibleTabs(tabs, { digitsOnly, skipHidden });
+  $: colorStats = summarizeSheetColors(baseEligible);
+  $: if (colorFilter.startsWith('color:') && !colorStats.colors.some(c => c.key === colorFilter.slice(6))) colorFilter = 'all';
+  $: activeTabColors = colorFilter === 'all' ? null
+    : colorFilter === 'uncolored' ? ['']
+      : colorFilter === 'colored' ? colorStats.colors.map(c => c.key)
+        : [colorFilter.slice(6)];
+  $: eligible = eligibleTabs(baseEligible, { digitsOnly: false, tabColors: activeTabColors });
   $: tabOptions = eligible.map(t => ({ value: t.id, label: t.name, dot: t.color }));
   $: visible = eligibleTabs(eligible, { digitsOnly: false, query });
   $: target = eligible.filter(t => chosen.has(t.id));
   $: allVisibleChosen = visible.length > 0 && visible.every(t => chosen.has(t.id));
-  $: rangeTabs = tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden });
+  $: rangeTabs = eligibleTabs(tabsInRange(tabs, fromId, toId, { digitsOnly, skipHidden }), { digitsOnly: false, tabColors: activeTabColors });
   $: options = { removeEmptyRows, trimGrid, blackText, whiteBackground, hideExtraCols, showExtraCols, clearNotes };
+  $: optionsDirty = !sameCatalogFormatOptions(options, savedOptions);
+  $: optionsIsDefault = sameCatalogFormatOptions(options, CATALOG_FORMAT_DEFAULTS);
   $: colorAction = blackText ? 'đổi chữ sang màu đen' : 'giữ màu chữ hiện có';
 
   $: results = step === 'done' ? applied : checks;
@@ -69,10 +87,44 @@
     else if (!chosen.size) pickCurrent();
   }
 
+  function applyOptionValues(src) {
+    removeEmptyRows = src.removeEmptyRows;
+    trimGrid = src.trimGrid;
+    blackText = src.blackText;
+    whiteBackground = src.whiteBackground;
+    hideExtraCols = src.hideExtraCols;
+    showExtraCols = src.showExtraCols;
+    clearNotes = src.clearNotes;
+  }
+
+  function saveConfig(notice = 'Đã lưu cấu hình cho Format nhanh (Ctrl+Alt+F).') {
+    savedOptions = saveCatalogFormatOptions(options);
+    applyOptionValues(savedOptions);
+    configNotice = notice;
+  }
+
+  function resetConfigDefaults() {
+    savedOptions = saveCatalogFormatOptions(CATALOG_FORMAT_DEFAULTS);
+    applyOptionValues(savedOptions);
+    configNotice = 'Đã khôi phục cấu hình mặc định cho Ctrl+Alt+F.';
+  }
+
+  function runQuickFromDialog() {
+    if (!currentTab || busy || !onquickformat) return;
+    const saved = saveCatalogFormatOptions(options);
+    savedOptions = saved;
+    applyOptionValues(saved);
+    configNotice = '';
+    dialog?.close();
+    onquickformat(saved);
+  }
+
   function reset() {
     if (loadedId !== spreadsheetId) tabs = [];
-    step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = '';
-    clearNotes = false; // Xóa dữ liệu: phải chủ động tích lại mỗi lần mở.
+    step = 'select'; chosen = new Set(); anchor = ''; query = ''; fromId = ''; toId = ''; colorFilter = 'all';
+    savedOptions = loadCatalogFormatOptions();
+    applyOptionValues(savedOptions);
+    configNotice = '';
     clearResults();
   }
 
@@ -111,6 +163,7 @@
     if (!/^\d/.test(currentTab.name)) digitsOnly = false;
     if (currentTab.hidden) skipHidden = false;
     query = '';
+    colorFilter = 'all';
     chosen = new Set([currentTab.id]);
     anchor = currentTab.id;
   }
@@ -211,6 +264,8 @@
 
   async function startCheck() {
     const list = target;
+    savedOptions = saveCatalogFormatOptions(options);
+    configNotice = '';
     clearResults();
     batch = list;
     await goTo('review');
@@ -257,6 +312,25 @@
         <button type="button" on:click={() => (chosen = new Set(rangeTabs.map(t => t.id)))} disabled={!rangeTabs.length}>Chọn dãy này{rangeTabs.length ? ` (${rangeTabs.length})` : ''}</button>
       </div>
 
+      {#if colorStats.total > 0}
+        <div class="color-filter-bar" role="group" aria-label="Lọc sheet theo màu tab">
+          <span class="cf-label">Màu tab:</span>
+          <button type="button" class="cf-chip" class:active={colorFilter === 'all'} on:click={() => (colorFilter = 'all')}>Tất cả <small>{colorStats.total}</small></button>
+          {#if colorStats.uncoloredCount > 0}
+            <button type="button" class="cf-chip" class:active={colorFilter === 'uncolored'} on:click={() => (colorFilter = colorFilter === 'uncolored' ? 'all' : 'uncolored')}>
+              <span class="cf-dot empty" aria-hidden="true"></span>Chưa có màu <small>{colorStats.uncoloredCount}</small>
+            </button>
+          {/if}
+          {#each colorStats.colors as c (c.key)}
+            {@const fv = 'color:' + c.key}
+            <button type="button" class="cf-chip" class:active={colorFilter === fv} title={`${c.name} (${c.color}) · ${c.count} sheet`}
+              on:click={() => (colorFilter = colorFilter === fv ? 'all' : fv)}>
+              <span class="cf-dot" style:background={c.color} aria-hidden="true"></span>{c.name} <small>{c.count}</small>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
       {#if loadError}
         <div class="note error" role="alert">Không tải được danh sách sheet: {loadError} <button type="button" on:click={loadTabs}>Thử lại</button></div>
       {/if}
@@ -270,7 +344,7 @@
             {#if t.id === currentSheetId}<small>đang mở</small>{:else if t.hidden}<small>ẩn</small>{/if}
           </label>
         {:else}
-          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : 'Không có sheet nào có tên bắt đầu bằng số.'}</div>
+          <div class="none">{loading ? 'Đang tải danh sách sheet…' : query ? 'Không có sheet nào khớp từ khóa.' : colorFilter !== 'all' ? 'Không có sheet nào khớp bộ lọc màu tab hiện tại.' : 'Không có sheet nào có tên bắt đầu bằng số.'}</div>
         {/each}
       </div>
       <div class="bar small">
@@ -280,14 +354,25 @@
       </div>
 
       <fieldset class="opts" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-        <legend>Tùy chọn</legend>
-        <label><input type="checkbox" bind:checked={removeEmptyRows} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
-        <label><input type="checkbox" bind:checked={trimGrid} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
-        <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
-        <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
-        <label><input type="checkbox" bind:checked={blackText} /><span>Đổi màu chữ thành màu đen<small>Áp dụng cho tiêu đề, số thứ tự và nội dung.</small></span></label>
-        <label><input type="checkbox" bind:checked={whiteBackground} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
-        <label><input type="checkbox" bind:checked={clearNotes} /><span>Xóa hết nội dung cột Ghi chú<small>Cột G từ hàng 5, giữ tiêu đề. Hàng chỉ có ghi chú sẽ thành hàng trống.</small></span></label>
+        <legend>Tùy chọn (dùng chung cho Chuẩn hóa &amp; Format nhanh Ctrl+Alt+F)</legend>
+        <label><input type="checkbox" bind:checked={removeEmptyRows} on:change={() => (configNotice = '')} /><span>Xóa hàng trống giữa bảng<small>Gồm cả hàng chỉ có số thứ tự mà không có nội dung.</small></span></label>
+        <label><input type="checkbox" bind:checked={trimGrid} on:change={() => (configNotice = '')} /><span>Cắt hàng, cột thừa ngoài bảng<small>Phần có dữ liệu luôn được giữ lại.</small></span></label>
+        <label><input type="checkbox" bind:checked={hideExtraCols} on:change={() => { if (hideExtraCols) showExtraCols = false; configNotice = ''; }} /><span>Ẩn cột H trở đi<small>Dữ liệu vẫn được giữ.</small></span></label>
+        <label><input type="checkbox" bind:checked={showExtraCols} on:change={() => { if (showExtraCols) hideExtraCols = false; configNotice = ''; }} /><span>Hiện lại cột H trở đi<small>Mở các cột đang ẩn. Không tích ô ẩn hay hiện thì giữ nguyên.</small></span></label>
+        <label><input type="checkbox" bind:checked={blackText} on:change={() => (configNotice = '')} /><span>Đổi màu chữ thành màu đen<small>Áp dụng cho tiêu đề, số thứ tự và nội dung.</small></span></label>
+        <label><input type="checkbox" bind:checked={whiteBackground} on:change={() => (configNotice = '')} /><span>Đổi nền toàn bảng thành trắng<small>Xóa cả màu đỏ đang đánh dấu lỗi.</small></span></label>
+        <label><input type="checkbox" bind:checked={clearNotes} on:change={() => (configNotice = '')} /><span>Xóa hết nội dung cột Ghi chú<small>Cột G từ hàng 5, giữ tiêu đề. Hàng chỉ có ghi chú sẽ thành hàng trống.</small></span></label>
+        <div class="opts-bar">
+          <span class="opts-status" class:dirty={optionsDirty} role="status">
+            {#if configNotice}{configNotice}
+            {:else if optionsDirty}Có thay đổi chưa lưu cho Ctrl+Alt+F.
+            {:else}Đang dùng cấu hình đã lưu cho Format nhanh (Ctrl+Alt+F).{/if}
+          </span>
+          <div class="opts-actions">
+            <button type="button" on:click={resetConfigDefaults} disabled={optionsIsDefault && !optionsDirty}>Mặc định</button>
+            <button type="button" class:save-ready={optionsDirty} on:click={() => saveConfig()}>Lưu cấu hình</button>
+          </div>
+        </div>
       </fieldset>
       <details>
         <summary>Mẫu 01-01 gồm những định dạng nào?</summary>
@@ -369,6 +454,9 @@
     {:else if step === 'select'}
       <span class="grow" role="status">{target.length ? `Đã chọn ${target.length} sheet · kiểm tra khoảng ${formatDuration(estimateSeconds(target.length, false, !liveSync))}` : 'Chưa chọn sheet nào'}</span>
       <button type="button" on:click={close}>Hủy</button>
+      {#if onquickformat}
+        <button type="button" on:click={runQuickFromDialog} disabled={!currentTab || loading} title="Lưu cấu hình hiện tại và chuẩn hóa ngay sheet đang mở (Ctrl+Alt+F)">Format nhanh sheet này</button>
+      {/if}
       <button type="button" class="main" on:click={startCheck} disabled={!target.length || loading}>Kiểm tra {target.length || ''} sheet</button>
     {:else if step === 'review'}
       <button type="button" on:click={back}>Quay lại</button>
@@ -383,3 +471,96 @@
     {/if}
   </div>
 </dialog>
+
+<style>
+  .color-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin: 2px 0;
+  }
+  .cf-label {
+    font-size: var(--fs);
+    font-weight: 600;
+    color: var(--ui-muted, #52667a);
+    margin-right: 2px;
+  }
+  .cf-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 25px;
+    padding: 0 9px;
+    border: 1px solid var(--ui-border-strong, #cdd4de);
+    border-radius: 999px;
+    background: var(--ui-surface, #fff);
+    color: var(--ui-text, #213444);
+    font-size: var(--fs-small);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cf-chip:hover {
+    background: var(--ui-hover, #e8ecf1);
+  }
+  .cf-chip small {
+    color: var(--ui-muted, #52667a);
+    font-variant-numeric: tabular-nums;
+  }
+  .cf-chip.active {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent, #107c41);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
+  }
+  .cf-chip.active small {
+    color: var(--ui-accent-hover, #0d6635);
+  }
+  .cf-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 1px solid #00000026;
+    box-sizing: border-box;
+  }
+  .cf-dot.empty {
+    background: transparent;
+    border: 1.5px dashed #8a99a8;
+  }
+  .opts-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--ui-border, #e1e5eb);
+  }
+  .opts-status {
+    font-size: var(--fs-small);
+    color: var(--ui-muted, #52667a);
+  }
+  .opts-status.dirty {
+    color: var(--ui-warm, #b45309);
+    font-weight: 600;
+  }
+  .opts-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .opts-actions button {
+    height: 26px;
+    padding: 0 10px;
+    font-size: var(--fs-small);
+  }
+  .opts-actions button.save-ready {
+    border-color: var(--ui-accent, #107c41);
+    background: var(--ui-accent-soft, #e6f4ec);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
+  }
+</style>

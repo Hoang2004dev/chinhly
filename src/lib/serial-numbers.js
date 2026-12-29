@@ -1,7 +1,31 @@
 import { serialBackups } from './serial-backups.js';
-import { createCatalogTask, fingerprint, outcome, tabRef } from './catalog-batch.js';
+import { createCatalogTask, fingerprint, isCatalogTab, outcome, tabRef } from './catalog-batch.js';
+import { tabColorKey } from './tab-color-filter.js';
 
 const FIRST = 5, MAX_ROW = 100000;
+
+function scopeSettings({ scope = 'all', fromId, toId, tabColors = null, tabIds } = {}) {
+  if (!['current', 'range', 'all', 'tabs'].includes(scope)) throw Error('Phạm vi quét không hợp lệ.');
+  if (tabColors !== null && (!Array.isArray(tabColors) || !tabColors.length ||
+      tabColors.some(c => c !== '' && !/^#[0-9A-F]{6}$/.test(c))))
+    throw Error('Hãy chọn ít nhất một màu tab hợp lệ.');
+  const selection = { scope, tabColors: tabColors && [...new Set(tabColors)] };
+  if (scope === 'range') return { ...selection, fromId, toId };
+  if (scope === 'tabs') {
+    if (!Array.isArray(tabIds) || !tabIds.length) throw Error('Hãy chọn ít nhất một tab.');
+    return { ...selection, tabIds: [...new Set(tabIds)] };
+  }
+  return selection;
+}
+
+function matchesTab(tab, options) {
+  if (options.scope === 'current') return true;
+  if (options.scope === 'tabs') return options.tabIds.includes(tab.id);
+  if (options.tabColors !== null) {
+    return isCatalogTab(tab) && options.tabColors.includes(tabColorKey(tab.color));
+  }
+  return true;
+}
 
 function serialValue(cell) {
   if (cell?.locked || cell?.formula) return undefined;
@@ -87,13 +111,17 @@ export async function planSerials(sheet, skipBlanks = false, backup = null) {
   return {...base, status:'ready', reason:'', beforeHash, afterHash, changes};
 }
 
-export function createSerialTask(book, key, storage = serialBackups) {
+export function createSerialTask(book, key, storage = serialBackups, activeSheetId = null) {
   return createCatalogTask(book, key, {
-    label:'STT', storage,
-    settings:(options, backup) => ({skipBlanks:backup ? backup.skipBlanks : !!options.skipBlanks}),
-    plan:(sheet, settings, original) => planSerials(sheet, settings.skipBlanks, original),
-    read:(source, tabs) => source.readSerials(tabs),
-    write:(source, batches, restore) => source.writeSerials(batches, restore),
-    serialize:({r,value}) => ({r,c:1,value})
+    label: 'STT', storage: storage || serialBackups,
+    get activeSheetId() { return typeof activeSheetId === 'function' ? activeSheetId() : activeSheetId; },
+    settings: (options, backup) => backup
+      ? { scope: 'all', tabColors: null, skipBlanks: !!backup.skipBlanks }
+      : { ...scopeSettings(options), skipBlanks: !!options?.skipBlanks },
+    acceptTab: matchesTab,
+    plan: (sheet, settings, original) => planSerials(sheet, settings.skipBlanks, original),
+    read: (source, tabs) => source.readSerials(tabs),
+    write: (source, batches, restore) => source.writeSerials(batches, restore),
+    serialize: ({ r, value }) => ({ r, c: 1, value })
   });
 }

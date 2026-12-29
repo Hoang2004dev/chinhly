@@ -65,6 +65,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 /// Scans direct child `.pdf` files of `dir` without opening file descriptors.
 pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
+    scan_folder(dir, &["pdf"])
+}
+
+/// Scans direct children of `dir` with one of the lowercase extensions, in natural name order.
+/// Office lock files (`~$name.xlsx`) are not documents.
+pub fn scan_folder(dir: &Path, extensions: &[&str]) -> io::Result<Vec<DiscoveredPdf>> {
     let canonical_dir = dir.canonicalize()?;
     let meta = fs::metadata(&canonical_dir)?;
     if !meta.is_dir() {
@@ -81,7 +87,7 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
         let Ok(file_meta) = fs::metadata(&path) else {
             continue;
         };
-        if !file_meta.is_file() || extension(&path) != "pdf" {
+        if !file_meta.is_file() || !extensions.contains(&extension(&path).as_str()) {
             continue;
         }
         let Ok(canonical_file) = path.canonicalize() else {
@@ -92,7 +98,7 @@ pub fn scan_pdf_folder(dir: &Path) -> io::Result<Vec<DiscoveredPdf>> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if name.is_empty() {
+        if name.is_empty() || name.starts_with("~$") {
             continue;
         }
         entries.push(DiscoveredPdf {
@@ -134,6 +140,17 @@ mod tests {
         let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["HS_1.pdf", "HS_2.PDF", "HS_10.pdf"]);
         assert_eq!(found[0].size, b"%PDF-1.4 one".len() as u64);
+    }
+
+    #[test]
+    fn excel_scan_skips_office_lock_files_and_keeps_natural_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["1-10.xlsx", "1-2.XLSX", "~$1-2.xlsx", "1-3.xls", "1-4.pdf"] {
+            File::create(dir.path().join(name)).unwrap();
+        }
+        let found = scan_folder(dir.path(), &["xlsx", "xlsm", "xls"]).unwrap();
+        let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["1-2.XLSX", "1-3.xls", "1-10.xlsx"]);
     }
 
     #[test]

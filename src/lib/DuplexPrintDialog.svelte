@@ -4,7 +4,7 @@
   import SelectMenu from './ui/SelectMenu.svelte';
   import {
     DUPLEX_FILTERS, DUPLEX_SPEED_MODES, DUPLEX_CONCURRENCY, DUPLEX_STOPPED,
-    isPrintableName, printableTabs, countByColor, filterTabs, verifySelection,
+    isPrintableName, printableTabs, countByColor, filterTabs, excludeColors, verifySelection,
     exportDuplexBatch, mergeDuplex, duplexFileName, duplexColorNotes, formatEta
   } from './duplex-print.js';
   import { toggleTab } from './catalog-format.js';
@@ -30,6 +30,7 @@
   // Bước 1
   let rawTabs = [], bookName = '', loading = false, loadError = '';
   let filter = 'red', query = '', digitsOnly = true, chosen = new Set(), anchor = '';
+  let excluded = new Set(); // nhóm màu không in
   let speed = DUPLEX_CONCURRENCY, clearRed = true;
 
   // Bước 2
@@ -44,8 +45,9 @@
   $: tabs = printableTabs(rawTabs, { includeNonNumeric: !digitsOnly });
   $: skippedCount = rawTabs.filter(t => !isPrintableName(t.name)).length;
   $: counts = countByColor(tabs);
-  $: shown = filterTabs(tabs, filter, query);
-  $: target = tabs.filter(t => chosen.has(t.id));
+  $: allowed = excludeColors(tabs, excluded);
+  $: shown = filterTabs(allowed, filter, query);
+  $: target = allowed.filter(t => chosen.has(t.id));
   $: allShownChosen = shown.length > 0 && shown.every(t => chosen.has(t.id));
   $: outside = target.length - shown.filter(t => chosen.has(t.id)).length;
   $: redChosen = target.filter(t => t.colorType === 'red').length;
@@ -56,7 +58,7 @@
     const key = `${liveSync ? 'gsheet' : 'local'}:${spreadsheetId}`;
     if (key !== sourceKey) {
       sourceKey = key;
-      rawTabs = []; bookName = ''; chosen = new Set(); digitsOnly = true;
+      rawTabs = []; bookName = ''; chosen = new Set(); excluded = new Set(); digitsOnly = true;
       discard();
     } else if (result?.bytes) {
       return; // PDF đã ghép nhưng chưa lưu: giữ nguyên để người dùng lưu hoặc bỏ.
@@ -113,7 +115,7 @@
   // Sheet đỏ là sheet chờ in nên được chọn sẵn; không có sheet đỏ thì để người dùng tự chọn.
   function pickDefault() {
     if (rawTabs.length && rawTabs.every(t => !isPrintableName(t.name))) digitsOnly = false;
-    const red = filterTabs(printableTabs(rawTabs, { includeNonNumeric: !digitsOnly }), 'red');
+    const red = filterTabs(excludeColors(printableTabs(rawTabs, { includeNonNumeric: !digitsOnly }), excluded), 'red');
     filter = red.length ? 'red' : 'all';
     chosen = new Set(red.map(t => t.id));
   }
@@ -129,9 +131,20 @@
     chosen = next;
   }
 
+  // Màu bị loại không bao giờ được in, kể cả sheet đã chọn trước đó; bỏ loại thì lựa chọn cũ trở lại.
+  function toggleExcluded(value) {
+    const next = new Set(excluded);
+    if (!next.delete(value)) next.add(value);
+    excluded = next;
+    if (next.has(filter)) filter = 'all';
+  }
+
+  function chooseRemaining() {
+    filter = 'all'; query = '';
+    chosen = new Set(allowed.map(t => t.id));
+  }
+
   function dotColor(t) {
-    if (t.colorType === 'red') return '#dc2626';
-    if (t.colorType === 'green') return '#16a34a';
     return t.colorType === 'white' ? 'transparent' : t.color;
   }
 
@@ -164,6 +177,8 @@
       const verified = new Map(verifySelection(queue, freshTabs, { includeNonNumeric }).map(t => [t.id, t]));
       // Giữ đúng thứ tự sheet hiện tại trong bảng tính.
       const selected = freshTabs.filter(t => verified.has(t.id));
+      const recolored = selected.find(t => excluded.has(t.colorType));
+      if (recolored) throw Error(`Sheet ${recolored.name} vừa đổi sang màu không in. Hãy quay lại để kiểm tra danh sách.`);
       queue = selected;
 
       busy = 'export';
@@ -258,13 +273,28 @@
 
       <div class="filters" role="group" aria-label="Lọc theo màu sheet">
         {#each DUPLEX_FILTERS as f (f.value)}
-          {#if f.value === 'all' || f.value === 'red' || counts[f.value]}
-            <button type="button" class:on={filter === f.value} aria-pressed={filter === f.value} title={f.fullLabel} on:click={() => (filter = f.value)}>
+          {#if f.value === 'all' || (counts[f.value] && !excluded.has(f.value))}
+            <button type="button" class:on={filter === f.value} aria-pressed={filter === f.value} on:click={() => (filter = f.value)}>
               {#if f.dot}<i class="dot" style:background={f.dot}></i>{/if}
+              {f.label} {f.value === 'all' ? allowed.length : counts[f.value]}
+            </button>
+          {/if}
+        {/each}
+      </div>
+
+      <div class="filters exclude" role="group" aria-label="Màu không in">
+        <span>Không in màu:</span>
+        {#each DUPLEX_FILTERS as f (f.value)}
+          {#if f.value !== 'all' && counts[f.value]}
+            <button type="button" class:off={excluded.has(f.value)} aria-pressed={excluded.has(f.value)} on:click={() => toggleExcluded(f.value)}>
+              <i class="dot" style:background={f.dot}></i>
               {f.label} {counts[f.value]}
             </button>
           {/if}
         {/each}
+        {#if allowed.length < tabs.length}
+          <button type="button" class="rest" on:click={chooseRemaining} disabled={!allowed.length}>Chọn tất cả màu còn lại ({allowed.length})</button>
+        {/if}
       </div>
 
       <div class="bar">
@@ -398,14 +428,17 @@
 
 <style>
   .filters button{display:inline-flex;align-items:center;gap:6px}
+  .exclude{align-items:center}
+  .exclude .off,.exclude .off:hover{background:var(--ui-danger-soft);border-color:var(--ui-border-strong);color:var(--ui-danger);text-decoration:line-through}
+  .exclude .rest{border-color:var(--ui-success);color:var(--ui-success);font-weight:600}
   .two{grid-template-columns:repeat(2,1fr)}
   .speed{align-items:center!important}
   .row .grow{width:auto}
   .path{margin-top:2px;overflow-wrap:anywhere;user-select:text}
-  .note.ok{background:#e6f4ea;color:#0d5626}
+  .note.ok{background:var(--ui-success-soft);color:var(--ui-success)}
   .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0}
-  .stats div{padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px}
-  .stats dt{font-size:12px;font-weight:400;color:#4a5b6b}
-  .stats dd{font-size:20px;font-weight:700}
+  .stats div{padding:9px 12px;border:1px solid var(--ui-border);border-radius:8px}
+  .stats dt{font-size:var(--fs);font-weight:400;color:var(--ui-muted)}
+  .stats dd{font-size:var(--fs-title);font-weight:700}
   @media (max-width:640px){.two{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
 </style>

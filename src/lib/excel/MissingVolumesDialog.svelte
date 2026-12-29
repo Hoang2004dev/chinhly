@@ -81,9 +81,9 @@
 
 <style>
   .result { display: grid; gap: 7px; padding: 14px 16px; }
-  .result label { font-weight: 600; color: #183e59; }
+  .result label { font-weight: 600; color: var(--ui-text); }
   .result textarea { box-sizing: border-box; width: 100%; min-height: 110px; resize: vertical; padding: 9px; font: inherit; }
-  .result span, .unrecognized { color: #52697b; font-size: 12px; }
+  .result span, .unrecognized { color: var(--ui-muted); font-size: var(--fs); }
   .unrecognized { padding: 0 16px; overflow-wrap: anywhere; }
-  .unrecognized summary { cursor: pointer; color: #9c4802; }
+  .unrecognized summary { cursor: pointer; color: var(--ui-warm); }
 </style>

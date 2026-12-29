@@ -8,12 +8,21 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const FIRST_ROW: u32 = 5;
 pub(super) const MAX_TABS: usize = 20;
+pub(super) const MAX_READ_TABS: usize = 40;
 pub(super) const MAX_CHANGES: usize = 50_000;
 
 #[derive(Deserialize)]
 pub struct CatalogTab {
     pub(super) id: String,
     pub(super) name: String,
+    #[serde(default)]
+    pub(super) detailed: bool,
+}
+
+impl CatalogTab {
+    fn first_row(&self) -> u32 {
+        if self.detailed { 3 } else { FIRST_ROW }
+    }
 }
 
 pub(super) fn sheet_number(id: &str) -> Result<i32, String> {
@@ -24,8 +33,8 @@ pub(super) fn sheet_number(id: &str) -> Result<i32, String> {
 }
 
 pub(super) fn read_filters(tabs: &[CatalogTab]) -> Result<Value, String> {
-    if !(1..=MAX_TABS).contains(&tabs.len()) {
-        return Err("Mỗi lượt đọc cần từ 1 đến 20 tab.".into());
+    if !(1..=MAX_READ_TABS).contains(&tabs.len()) {
+        return Err("Mỗi lượt đọc cần từ 1 đến 40 tab.".into());
     }
     let mut seen = HashSet::new();
     let mut filters = Vec::with_capacity(tabs.len());
@@ -35,7 +44,7 @@ pub(super) fn read_filters(tabs: &[CatalogTab]) -> Result<Value, String> {
             return Err("Tab bị trùng hoặc tên tab không bắt đầu bằng số.".into());
         }
         filters.push(json!({"gridRange": {
-            "sheetId": id, "startRowIndex": FIRST_ROW - 1, "endRowIndex": MAX_ROWS,
+            "sheetId": id, "startRowIndex": tab.first_row() - 1, "endRowIndex": MAX_ROWS,
             "startColumnIndex": 0, "endColumnIndex": 8
         }}));
     }
@@ -95,6 +104,7 @@ pub(super) fn locked_intervals(protection: &Value, col: u32, last: u32) -> Vec<(
 }
 
 pub(super) struct CatalogGrid<'a> {
+    pub(super) headers: &'a [Value],
     pub(super) data: &'a [Value],
     pub(super) max_col: u32,
     pub(super) merges: Vec<GSheetMerge>,
@@ -104,7 +114,7 @@ pub(super) struct CatalogGrid<'a> {
 }
 
 fn catalog_grid<'a>(tab: &CatalogTab, sheet: &'a mut Value) -> Result<CatalogGrid<'a>, String> {
-    sheet.sort_all_objects();
+    // serde_json uses BTreeMap (no preserve_order), so object keys are already canonically sorted.
     let props = &sheet["properties"];
     if props["title"].as_str() != Some(tab.name.as_str())
         || props["hidden"] == true
@@ -137,9 +147,9 @@ fn catalog_grid<'a>(tab: &CatalogTab, sheet: &'a mut Value) -> Result<CatalogGri
         [grid] => {
             let data = array(grid, "rowData");
             if !data.is_empty()
-                && (grid["startRow"].as_u64() != Some(u64::from(FIRST_ROW - 1))
+                && (grid["startRow"].as_u64() != Some(u64::from(tab.first_row() - 1))
                     || grid["startColumn"].as_u64().unwrap_or(0) != 0
-                    || data.len() > (MAX_ROWS - FIRST_ROW + 1) as usize)
+                    || data.len() > (MAX_ROWS - tab.first_row() + 1) as usize)
             {
                 return Err("Google trả về vùng đọc không đúng yêu cầu.".into());
             }
@@ -147,7 +157,10 @@ fn catalog_grid<'a>(tab: &CatalogTab, sheet: &'a mut Value) -> Result<CatalogGri
         }
         _ => return Err("Google trả về nhiều vùng cho một tab.".into()),
     };
+    // Keep record offsets relative to A5 even when the audit requests A3 and H4.
+    let (headers, data) = data.split_at(data.len().min((FIRST_ROW - tab.first_row()) as usize));
     Ok(CatalogGrid {
+        headers,
         data,
         max_col,
         merges,

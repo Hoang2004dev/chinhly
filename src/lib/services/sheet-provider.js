@@ -58,6 +58,7 @@ export class LocalWorkbookProvider {
   info() { return this.client.info(); }
   sheet(id) { return this.client.sheet(id); }
   edit(id, changes) { return this.client.edit(id, changes); }
+  markCell(id, change) { return this.client.markCell(id, change); }
   editMany(batches) { return this.client.editMany(batches); }
   readSerials(tabs) { return this.client.readSerials(tabs); }
   writeSerials(batches, restore = false) { return this.client.writeSerials(batches, restore); }
@@ -74,8 +75,10 @@ export class LocalWorkbookProvider {
   merge(id, range, mode = 'merge') { return this.client.merge(id, range, mode); }
   layout(id, options) { return this.client.layout(id, options); }
   sheetAction(id, action, value) { return this.client.sheetAction(id, action, value); }
+  sortTabs(before, after) { return this.client.sortTabs(before, after); }
   printTabs() { return this.client.printTabs(); }
   clearTabColors(items) { return this.client.clearTabColors(items); }
+  setTabColors(items, targetColor) { return this.client.setTabColors(items, targetColor); }
   undo() { return this.client.undo(); }
   redo() { return this.client.redo(); }
   markSaved(keepHistory = false) { return this.client.markSaved(keepHistory); }

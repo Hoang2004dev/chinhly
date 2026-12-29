@@ -117,6 +117,9 @@ pub struct GSheetCell {
     pub formula: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub date_value: bool,
+    /// Text that Google would read as a number, date or formula if written back unquoted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_value: bool,
     #[serde(default, skip_serializing_if = "is_empty_style")]
     pub style: GSheetCellStyle,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -342,6 +345,29 @@ pub struct PrintTabInfo {
     pub index: u64,
 }
 
+/// Thông tin tối giản của mỗi tab để kiểm tra trùng tên nhanh (không tải theme/màu/grid).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabNameInfo {
+    pub id: String,
+    pub name: String,
+    pub hidden: bool,
+}
+
+pub fn map_tab_names(json: &Value) -> Vec<TabNameInfo> {
+    json.get("sheets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("properties"))
+        .map(|props| TabNameInfo {
+            id: props.get("sheetId").and_then(Value::as_i64).unwrap_or(0).to_string(),
+            name: props.get("title").and_then(Value::as_str).unwrap_or("Sheet").to_string(),
+            hidden: props.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .collect()
+}
+
 pub fn map_print_tabs(json: &Value) -> Vec<PrintTabInfo> {
     let palette = theme_palette(json);
     let mut tabs: Vec<PrintTabInfo> = json
@@ -377,6 +403,92 @@ pub struct TabColorResult {
     pub cleared: Vec<String>,
     pub kept: Vec<String>,
     pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTabColorResult {
+    pub updated: Vec<String>,
+    pub unchanged: Vec<String>,
+    pub kept: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+fn validate_hex_color(color: &str) -> Result<(), String> {
+    if color.is_empty() {
+        return Ok(());
+    }
+    let b = color.as_bytes();
+    if b.len() != 7 || b[0] != b'#' || !b[1..].iter().all(u8::is_ascii_hexdigit) {
+        return Err("Màu tab không hợp lệ.".into());
+    }
+    Ok(())
+}
+
+fn build_tab_color_request(sheet_id: i64, target_color: &str) -> Value {
+    if target_color.is_empty() {
+        return serde_json::json!({
+            "updateSheetProperties": {
+                "properties": {"sheetId": sheet_id},
+                "fields": "tabColorStyle,tabColor"
+            }
+        });
+    }
+    let channel = |start| u8::from_str_radix(&target_color[start..start + 2], 16).unwrap() as f64 / 255.0;
+    serde_json::json!({
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": sheet_id,
+                "tabColorStyle": {
+                    "rgbColor": {
+                        "red": channel(1),
+                        "green": channel(3),
+                        "blue": channel(5)
+                    }
+                }
+            },
+            "fields": "tabColorStyle"
+        }
+    })
+}
+
+/// Đổi màu đồng loạt các tab khớp đúng tên và màu kỳ vọng lúc chọn.
+/// `target_color` rỗng để bỏ màu tab, hoặc mã hex `#RRGGBB` để đặt màu mới.
+pub fn plan_batch_tab_colors(
+    json: &Value,
+    items: &[TabColorExpectation],
+    target_color: &str,
+) -> Result<(Vec<Value>, BatchTabColorResult), String> {
+    let target = target_color.trim();
+    validate_hex_color(target)?;
+    let current = map_print_tabs(json);
+    let mut result = BatchTabColorResult::default();
+    let mut requests = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        if !seen.insert(item.id.as_str()) {
+            continue;
+        }
+        let Some(tab) = current.iter().find(|t| t.id == item.id && t.name == item.name) else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        if !tab.color.eq_ignore_ascii_case(item.color.trim()) {
+            result.kept.push(item.name.clone());
+            continue;
+        }
+        if tab.color.eq_ignore_ascii_case(target) {
+            result.unchanged.push(item.name.clone());
+            continue;
+        }
+        let Ok(sheet_id) = tab.id.parse::<i64>() else {
+            result.skipped.push(item.name.clone());
+            continue;
+        };
+        requests.push(build_tab_color_request(sheet_id, target));
+        result.updated.push(item.name.clone());
+    }
+    Ok((requests, result))
 }
 
 /// Chỉ xóa màu tab khi tab còn đúng tên và vẫn giữ đúng màu lúc xuất PDF.
@@ -639,6 +751,22 @@ fn map_comment_thread(val: &Value) -> Option<GSheetCommentThread> {
     })
 }
 
+fn is_ambiguous_text(cell: &Value) -> bool {
+    // Plain-text cells are never parsed, so they need no quote.
+    if cell.pointer("/effectiveFormat/numberFormat/type").and_then(Value::as_str) == Some("TEXT") {
+        return false;
+    }
+    cell.pointer("/userEnteredValue/stringValue")
+        .and_then(Value::as_str)
+        .is_some_and(|s| {
+            let s = s.trim();
+            s.starts_with(['+', '-'])
+                || s.chars().any(|c| c.is_ascii_digit())
+                || s.eq_ignore_ascii_case("true")
+                || s.eq_ignore_ascii_case("false")
+        })
+}
+
 pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String> {
     let raw_sheets = json
         .get("sheets")
@@ -823,6 +951,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                                 formula: is_formula,
                                 date_value: cell_obj.pointer("/userEnteredValue/numberValue").is_some()
                                     && cell_obj.pointer("/effectiveFormat/numberFormat/type").and_then(Value::as_str) == Some("DATE"),
+                                text_value: is_ambiguous_text(cell_obj),
                                 style,
                                 entered_format,
                                 note,
@@ -848,6 +977,7 @@ pub fn map_grid_sheet(json: &Value, sheet_id: &str) -> Result<GSheetData, String
                 text: String::new(),
                 formula: false,
                 date_value: false,
+                text_value: false,
                 style: GSheetCellStyle::default(),
                 entered_format: Map::new(),
                 note: None,
@@ -1036,6 +1166,24 @@ mod tests {
         assert!(sheet.cells["A1"].date_value);
         assert!(!sheet.cells["B1"].date_value);
         assert!(!sheet.cells["C1"].date_value);
+    }
+
+    #[test]
+    fn marks_text_that_google_would_parse_when_written_back() {
+        let payload = json!({"sheets":[{"properties":{"sheetId":20,"title":"A","gridProperties":{"rowCount":10,"columnCount":5}},
+            "data":[{"rowData":[{"values":[
+                {"userEnteredValue":{"stringValue":"1-2"},"formattedValue":"1-2"},
+                {"userEnteredValue":{"stringValue":"1-2"},"formattedValue":"1-2","effectiveFormat":{"numberFormat":{"type":"TEXT"}}},
+                {"userEnteredValue":{"stringValue":"Tờ trình"},"formattedValue":"Tờ trình"},
+                {"userEnteredValue":{"numberValue":12},"formattedValue":"12"},
+                {"userEnteredValue":{"formulaValue":"=A1"},"formattedValue":"1-2"}
+            ]}]}]}]});
+        let sheet = map_grid_sheet(&payload, "20").unwrap();
+        assert!(sheet.cells["A1"].text_value);
+        for key in ["B1", "C1", "D1", "E1"] {
+            assert!(!sheet.cells[key].text_value, "{key}");
+        }
+        assert_eq!(serde_json::to_value(&sheet.cells["A1"]).unwrap()["textValue"], true);
     }
 
     #[test]
@@ -1314,6 +1462,22 @@ mod print_tab_tests {
     }
 
     #[test]
+    fn tab_names_include_hidden_tabs_from_minimal_fields() {
+        let body = json!({
+            "spreadsheetId": "book-1",
+            "sheets": [
+                {"properties": {"title": "Sheet1"}},
+                {"properties": {"sheetId": 9, "title": "2-15", "hidden": true}}
+            ]
+        });
+        let tabs = map_tab_names(&body);
+        assert_eq!(tabs, vec![
+            TabNameInfo { id: "0".into(), name: "Sheet1".into(), hidden: false },
+            TabNameInfo { id: "9".into(), name: "2-15".into(), hidden: true },
+        ]);
+    }
+
+    #[test]
     fn clears_only_tabs_that_kept_their_name_and_export_color() {
         let body = json!({"sheets": [
             {"properties": {"sheetId": 1, "title": "1-01", "index": 0, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
@@ -1329,5 +1493,58 @@ mod print_tab_tests {
         assert_eq!(result.skipped, ["1-03"]);
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1], json!({"updateSheetProperties": {"properties": {"sheetId": 4}, "fields": "tabColorStyle,tabColor"}}));
+    }
+
+    #[test]
+    fn batches_tab_color_changes_with_expected_color_guards_and_uncolored_tabs() {
+        let body = json!({"sheets": [
+            {"properties": {"sheetId": 1, "title": "1-01", "index": 0, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 2, "title": "1-02", "index": 1}},
+            {"properties": {"sheetId": 3, "title": "1-03", "index": 2, "tabColorStyle": {"rgbColor": {"green": 1.0}}}},
+            {"properties": {"sheetId": 4, "title": "1-04 moi", "index": 3, "tabColorStyle": {"rgbColor": {"red": 1.0}}}},
+            {"properties": {"sheetId": 5, "title": "1-05", "index": 4, "hidden": true, "tabColorStyle": {"rgbColor": {"red": 1.0}}}}
+        ]});
+        let item = |id: &str, name: &str, color: &str| TabColorExpectation {
+            id: id.into(),
+            name: name.into(),
+            color: color.into(),
+        };
+        let items = [
+            item("1", "1-01", "#ff0000"),
+            item("1", "1-01", "#ff0000"),
+            item("2", "1-02", ""),
+            item("3", "1-03", "#00ff00"),
+            item("3", "1-03", "#ff0000"),
+            item("4", "1-04", "#ff0000"),
+            item("5", "1-05", "#FF0000"),
+        ];
+        let (requests, result) = plan_batch_tab_colors(&body, &items, "#00FF00").unwrap();
+        assert_eq!(result.updated, ["1-01", "1-02", "1-05"]);
+        assert_eq!(result.unchanged, ["1-03"]);
+        assert!(result.kept.is_empty());
+        assert_eq!(result.skipped, ["1-04"]);
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[0].pointer("/updateSheetProperties/properties/tabColorStyle/rgbColor/green"),
+            Some(&json!(1.0))
+        );
+        assert_eq!(
+            requests[2].pointer("/updateSheetProperties/properties/sheetId"),
+            Some(&json!(5))
+        );
+
+        let mismatch = [item("3", "1-03", "#ff0000")];
+        let (req_m, res_m) = plan_batch_tab_colors(&body, &mismatch, "#000000").unwrap();
+        assert!(req_m.is_empty());
+        assert_eq!(res_m.kept, ["1-03"]);
+
+        let clear_items = [item("1", "1-01", "#ff0000"), item("2", "1-02", "")];
+        let (req_c, res_c) = plan_batch_tab_colors(&body, &clear_items, "").unwrap();
+        assert_eq!(res_c.updated, ["1-01"]);
+        assert_eq!(res_c.unchanged, ["1-02"]);
+        assert_eq!(req_c, [json!({"updateSheetProperties": {"properties": {"sheetId": 1}, "fields": "tabColorStyle,tabColor"}})]);
+
+        assert!(plan_batch_tab_colors(&body, &items, "red").is_err());
+        assert!(plan_batch_tab_colors(&body, &items, "#12345").is_err());
     }
 }

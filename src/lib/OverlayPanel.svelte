@@ -29,13 +29,13 @@
   {:else}<p>{reason||'Trang này không có dòng Excel tương ứng.'}</p>{/each}
 </section>
 <style>
-.check-panel{flex:none;display:flex;flex-wrap:wrap;gap:1px;max-height:45%;overflow:auto;background:#d5dfe6;border-top:2px solid #9dbdad;font-family:"Segoe UI",Arial,sans-serif;line-height:1.35;color:#16232e}
-article{min-width:0;box-sizing:border-box;padding:5px 9px 7px;background:#fff}
-article.marked{background:#fff0ee;box-shadow:inset 3px 0 0 #d9362b}
-.head{display:flex;align-items:center;gap:3px;min-height:23px;font-size:11px;color:#52667a}
+.check-panel{flex:none;display:flex;flex-wrap:wrap;gap:1px;max-height:45%;overflow:auto;background:var(--ui-border-strong);border-top:2px solid var(--ui-accent-line);font-family:var(--ui-font);line-height:1.35;color:var(--ui-text)}
+article{min-width:0;box-sizing:border-box;padding:5px 9px 7px;background:var(--ui-surface)}
+article.marked{background:var(--ui-danger-soft);box-shadow:inset 3px 0 0 #d9362b}
+.head{display:flex;align-items:center;gap:3px;min-height:23px;font-size:var(--fs-small);color:var(--ui-muted)}
 .head span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-.head button{flex:none;width:24px;height:22px;padding:0;font-size:13px;line-height:1;color:#36566d}
-.head .mark[aria-pressed="true"]{background:#fbdcd8;border-color:#e0938b;color:#8f231a}
-.text{font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}.text.blank{color:#8a98a4;font-weight:400;font-style:italic}
-p{margin:0;flex:1;padding:10px;background:#fff;font-size:13px;color:#6b4b16}
+.head button{flex:none;width:24px;height:22px;padding:0;font-size:var(--fs);line-height:1;color:var(--ui-text)}
+.head .mark[aria-pressed="true"]{background:var(--ui-danger-soft);border-color:var(--ui-border-strong);color:var(--ui-danger)}
+.text{font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}.text.blank{color:var(--ui-muted);font-weight:400;font-style:italic}
+p{margin:0;flex:1;padding:10px;background:var(--ui-surface);font-size:var(--fs);color:var(--ui-warm)}
 </style>

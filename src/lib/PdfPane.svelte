@@ -1,4 +1,6 @@
 <script>
+  import {PdfIcon} from './ui/icons.js';
+  export let onopenpdf;
   import {tick, onDestroy} from 'svelte';
   import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
   import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
@@ -15,7 +17,7 @@
   import ColumnPicker from './pdf/ColumnPicker.svelte';
   import PdfFileTabs from './pdf/PdfFileTabs.svelte';
   import { resolvePdfEntryStatus } from './pdf/pdf-folder.js';
-  import { shouldAlignRight } from './ui/popover.js';
+  import ToolPopover from './ui/ToolPopover.svelte';
   import { defaultKeys } from './keys.js';
   import {
     LOUPE_WIDTH, LOUPE_HEIGHT, LOUPE_ZOOMS,
@@ -39,22 +41,10 @@
   export let onopenfolder=()=>{}, onselectentry=()=>{}, onrefreshfolder=()=>{}, ontoggleautomatch=()=>{}, ontoggledone=()=>{};
   let fileTabs;
   $: openPdfStatus=title?resolvePdfEntryStatus({name:title},sheets):{sheetDone:false,matchedSheet:null};
-  export function findPdfFile(){return fileTabs?.openFinder?.();}
+  export function findPdfFile(initialQuery=''){return fileTabs?.openFinder?.(initialQuery);}
   $: columnHeadings=Array.from({length:Math.min(26,overlayMaxCol)},(_,i)=>overlayHeading(overlaySnapshot?.model,overlaySettings.firstRow,i+1));
-  let settingsOpen=false, settingsRight=false, colorMenu=false, colorMenuRight=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
+  let settingsOpen=false, colorMenu=false, colMenu=false, zoomMenu=false, wheelTime=-Infinity, resizeSerial=0;
   const zoomPresets=[25,50,75,100,125,150,200,300];
-  function toggleSettings(e){
-    if(settingsOpen){settingsOpen=false;return;}
-    zoomMenu=false;colorMenu=false;colMenu=false;
-    settingsRight=shouldAlignRight(e.currentTarget.closest('.opacity-pop-wrap'),'.pdf-pane',300);
-    settingsOpen=true;
-  }
-  function toggleColorMenu(e){
-    if(colorMenu){colorMenu=false;return;}
-    settingsOpen=false;zoomMenu=false;colMenu=false;
-    colorMenuRight=shouldAlignRight(e.currentTarget.closest('.color-picker-wrap'),'.pdf-pane',216);
-    colorMenu=true;
-  }
   $: panelView=overlaySettings.view==='panel';
   $: scanOpacity=overlayOn&&!panelView?overlaySettings.imageOpacity/100:1;
   $: canMatch=overlayOn&&!!pdf&&!!overlaySnapshot?.model&&currentPage>0;
@@ -445,7 +435,7 @@
   onDestroy(()=>{serial++;clearLoupeState();cache.clear();cancelAnimationFrame(sizeFrame);pdf=null;destroyTask(docTask,docAbort,docWorker);docTask=null;docAbort=null;docWorker=null;});
 </script>
 
-<svelte:window on:pointerdown={e=>{if(settingsOpen&&!e.target.closest('.opacity-pop-wrap'))settingsOpen=false;if(colorMenu&&!e.target.closest('.color-picker-wrap'))colorMenu=false;}} on:keydown={e=>{if(e.key==='Escape'){if(loupeOn||loupePeek){loupeOn=false;loupePeek=false;clearLoupeState();e.stopPropagation();return;}if(settingsOpen||colorMenu){settingsOpen=false;colorMenu=false;e.stopPropagation();}}}} on:blur={()=>{settingsOpen=false;colorMenu=false;loupePeek=false;if(!loupeOn)clearLoupeState();}}/>
+<svelte:window on:keydown={e=>{if(e.key==='Escape'&&!e.defaultPrevented&&(loupeOn||loupePeek)){loupeOn=false;loupePeek=false;clearLoupeState();e.stopPropagation();}}} on:blur={()=>{loupePeek=false;if(!loupeOn)clearLoupeState();}}/>
 <section class="pdf-pane" aria-label="Khung PDF">
   <header inert={!!editTarget||overlayBusy}>
     <strong title={title}>{title||'PDF'}</strong>
@@ -490,6 +480,7 @@
       />
     </div>
   </header>
+  {#if pdf}
   <div class="overlay-bar" aria-label="Cấu hình chữ nổi PDF" inert={!!editTarget||overlayBusy}>
     <div class="bar-group" role="group" aria-label="Nguồn chữ nổi">
       <button type="button" class="overlay-toggle-btn" aria-pressed={overlayOn} disabled={overlayBusy||!canOverlay} title={canOverlay?'Hiện/ẩn nội dung Excel cạnh bản scan ('+keyText('overlayToggle')+')':'Mở cả Excel và PDF để bật chữ nổi'} on:click={ontoggleoverlay}>
@@ -510,21 +501,18 @@
     <div class="bar-group" role="group" aria-label="Hiển thị chữ nổi">
       <SelectMenu size="sm" width="124px" ariaLabel="Kiểu hiện chữ" title="Nổi trên trang: chữ nằm trên bản scan. Bảng dò: chữ nằm dưới, không che bản scan." value={overlaySettings.view} options={VIEWS} onchange={view=>onoverlaychange({view})}/>
       {#if !panelView}
-      <div class="color-picker-wrap">
-        <button type="button" class="color-tool" class:pressed={colorMenu} title="Màu chữ nổi" aria-label="Màu chữ nổi" aria-expanded={colorMenu} aria-haspopup="dialog" on:click={toggleColorMenu}>
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <ToolPopover boxed label="Màu chữ nổi" bind:open={colorMenu}>
+        {#snippet trigger()}
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.8 10.5L8 2.3L11.2 10.5M5.9 7.8H10.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
             <rect x="2" y="12.5" width="12" height="2.5" rx="0.5" fill={overlaySettings.color}/>
           </svg>
-        </button>
-        {#if colorMenu}
-          <ColorMenu activeColor={overlaySettings.color} alignRight={colorMenuRight} ariaLabel="Chọn màu chữ nổi" resetLabel="Màu mặc định (Đỏ)" resetColor={defaultOverlay.color} onpick={pickOverlayColor}/>
-        {/if}
-      </div>
+        {/snippet}
+        <ColorMenu activeColor={overlaySettings.color} ariaLabel="Chọn màu chữ nổi" resetLabel="Màu mặc định (Đỏ)" resetColor={defaultOverlay.color} onpick={pickOverlayColor}/>
+      </ToolPopover>
       {/if}
-      <div class="opacity-pop-wrap">
-        <button type="button" class:pressed={settingsOpen} aria-expanded={settingsOpen} aria-haspopup="dialog" on:click={toggleSettings}>Tùy chỉnh {settingsOpen?'▴':'▾'}</button>
-        {#if settingsOpen}<div class="overlay-settings" class:align-right={settingsRight} role="dialog" aria-label="Tùy chỉnh chữ nổi" inert={!!editTarget||overlayBusy}>
+      <ToolPopover boxed text="Tùy chỉnh" caret label="Tùy chỉnh chữ nổi" bind:open={settingsOpen}>
+        <div class="overlay-settings" inert={!!editTarget||overlayBusy}>
           <h3>Hiển thị</h3>
           {#each panelView?SLIDERS.slice(0,1):SLIDERS as [key,label,min,max,unit]}
             <label class="pop-slider"><span>{label}</span><input aria-label={label} type="range" {min} {max} value={overlaySettings[key]} on:input={e=>onoverlaychange({[key]:Number(e.currentTarget.value)})}/><output>{overlaySettings[key]}{unit}</output></label>
@@ -544,12 +532,13 @@
           </div>
           {/if}
           <button type="button" class="pop-reset" title="Giữ nguyên cột, hàng và vị trí chữ" on:click={()=>onoverlaychange(DISPLAY_DEFAULTS)}>Hiển thị mặc định</button>
-        </div>{/if}
-      </div>
+        </div>
+      </ToolPopover>
     </div>
     {/if}
   </div>
-  {#if overlayOn}
+  {/if}
+  {#if pdf && overlayOn}
     <div class="overlay-status" class:warn={!overlay.ready}>
       {#if editTarget}
         <strong>Đang sửa {editTarget.address} · trang {editTarget.page}</strong>
@@ -588,15 +577,18 @@
         {/each}
       </div>
     {:else}
-      <div class="empty">
-        <b>PDF</b>
+      <div class="doc-start">
+        <PdfIcon aria-hidden="true" />
+        <b>Bản scan PDF</b>
         {#if folderEntries.length}
           <p>Đã liệt kê {folderEntries.length} file PDF trong “{folderName}”</p>
           <small>Chọn một tab PDF ở thanh dưới để tải và đối chiếu</small>
         {:else}
-          <p>Mở bản scan để đối chiếu</p>
-          <small>Chọn “Mở PDF” trên thanh công cụ hoặc mở cả thư mục PDF</small>
-          <button type="button" class="empty-folder-cta" disabled={overlayBusy} on:click={onopenfolder}>Chọn thư mục PDF</button>
+          <p>Chọn một bản scan hoặc mở cả thư mục để chuyển giữa các hồ sơ.</p>
+          <div class="actions">
+            <button type="button" disabled={overlayBusy} on:click={onopenpdf}>Mở PDF</button>
+            <button type="button" disabled={overlayBusy} on:click={onopenfolder}>Chọn thư mục PDF</button>
+          </div>
         {/if}
       </div>
     {/if}
@@ -648,68 +640,65 @@
   </footer>
 </section>
 <style>
-.pdf-pane{display:flex;flex-direction:column;height:100%;min-width:0;position:relative;background:#eef1f3}
-header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:6px 8px;background:#f7f9fa;border-bottom:1px solid #cfd8dd;min-height:36px;box-sizing:border-box}
-strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#225b83;flex:1;min-width:0}
-.sheet-done-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#e5e7eb;border:1px solid #9ca3af;color:#111827;font-size:11px;font-weight:600;white-space:nowrap}
+.pdf-pane{display:flex;flex-direction:column;height:100%;min-width:0;position:relative;background:var(--ui-canvas)}
+header{position:relative;z-index:7;display:flex;gap:7px;align-items:center;padding:5px 8px;background:var(--ui-ribbon,#f3f4f6);border-bottom:1px solid var(--ui-border,#e1e5eb);min-height:38px;box-sizing:border-box;flex-wrap:wrap}
+strong{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-muted);font-size:var(--fs);flex:1;min-width:0}
+.sheet-done-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:var(--ui-hover);border:1px solid var(--ui-border-strong);color:var(--ui-text);font-size:var(--fs-small);font-weight:600;white-space:nowrap}
 .pdf-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
 .loupe-btn{display:inline-flex;align-items:center;gap:4px}
-.loupe-btn.pressed{background:#dbeafe;border-color:#60a5fa;color:#1d4ed8;font-weight:600}
-.loupe-zooms{display:inline-flex;align-items:center;border:1px solid #cbd5de;border-radius:4px;overflow:hidden;background:#fff}
-.loupe-zoom-chip{border:0;border-right:1px solid #dce3ea;border-radius:0;height:25px;padding:0 6px;font-size:11px;font-weight:600;color:#425666;background:transparent}
+.loupe-btn.pressed{background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent);font-weight:600}
+.loupe-zooms{display:inline-flex;align-items:center;border:1px solid var(--ui-border-strong);border-radius:4px;overflow:hidden;background:var(--ui-surface)}
+.loupe-zoom-chip{border:0;border-right:1px solid var(--ui-border);border-radius:0;height:25px;padding:0 6px;font-size:var(--fs-small);font-weight:600;color:var(--ui-text);background:transparent}
 .loupe-zoom-chip:last-child{border-right:0}
-.loupe-zoom-chip.active{background:#1d4ed8;color:#fff}
+.loupe-zoom-chip.active{background:var(--ui-action);color:#fff}
 .rotate-btn{display:inline-flex;align-items:center;gap:4px}
-.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:#f7f9fa;border-top:1px solid #cfd8dd;min-height:34px;min-width:0;box-sizing:border-box;flex:none;font-size:13px;color:inherit}
+.pdf-foot{display:flex;gap:6px;align-items:center;justify-content:flex-start;padding:3px 6px;background:var(--ui-ribbon,#f3f4f6);border-top:1px solid var(--ui-border,#e1e5eb);min-height:32px;min-width:0;box-sizing:border-box;flex:none;font-size:var(--fs);color:var(--ui-text)}
 .pdf-pager{display:inline-flex;gap:4px;align-items:center;flex:none}
 .pdf-pager button{height:26px;width:22px;padding:0}
-.pdf-pager input{width:3.4em;height:26px;text-align:center;box-sizing:border-box}
-.pdf-pager span{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:#4a6070}
-.foot-sep{display:block;width:1px;height:20px;background:#cfd8dd;flex:none}
-.pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#eef1f3}.pdf-stage.overlay-active{background:#fff}
+.pdf-pager input,.pdf-pager span{font-family:var(--mono-font);font-size:var(--fs-mono)}
+.pdf-pager input{width:4.3em;height:26px;text-align:center;box-sizing:border-box}
+.pdf-pager span{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--ui-muted)}
+.foot-sep{display:block;width:1px;height:20px;background:var(--ui-border);flex:none}
+.pdf-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--ui-canvas)}.pdf-stage.overlay-active{background:#fff}
 .viewport{overflow-anchor:none;overflow:auto;flex:1;min-height:0;position:relative;overscroll-behavior:contain;scrollbar-gutter:stable}
 .viewport.loupe-active{cursor:crosshair}
-.loupe-lens{position:absolute;z-index:8;pointer-events:none;border-radius:10px;border:2px solid #2563eb;box-shadow:0 14px 32px #0f172a47,0 0 0 1px #ffffffaa;overflow:hidden;background:#eef1f3}
+.loupe-lens{position:absolute;z-index:8;pointer-events:none;border-radius:10px;border:2px solid #2563eb;box-shadow:0 14px 32px #0f172a47,0 0 0 1px #ffffffaa;overflow:hidden;background:var(--ui-canvas)}
 .loupe-lens canvas{width:100%;height:100%;display:block}
 .loupe-cross{position:absolute;left:50%;top:50%;width:18px;height:18px;transform:translate(-50%,-50%);pointer-events:none}
 .loupe-cross::before,.loupe-cross::after{content:"";position:absolute;background:#2563eb99}
 .loupe-cross::before{left:0;right:0;top:50%;height:1px;transform:translateY(-50%)}
 .loupe-cross::after{top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%)}
-.loupe-badge{position:absolute;left:6px;bottom:6px;padding:2px 7px;border-radius:999px;background:#0f172acc;color:#f8fafc;font:600 10.5px/1.3 system-ui,sans-serif;letter-spacing:.01em;white-space:nowrap}
-.surface{position:relative;margin:0 auto}.paper{position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
-.empty{display:grid;place-content:center;justify-items:center;text-align:center;height:100%;color:#536979}.empty b{font-size:20px;letter-spacing:.06em;color:#325b75}.empty p{font-size:16px;margin:.8em 0 .4em}
-.empty-folder-cta{margin-top:12px;padding:5px 12px;color:#24577c}
-aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;background:#fff8da;border:1px solid #dfce9c;border-radius:4px}
-.overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:#f8fafc;border-bottom:1px solid #dce3ea;flex:none}
-.bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:#f2f6f9;border:1px solid #dde5ec;border-radius:5px}
-.bar-group label{display:flex;align-items:center;gap:4px;font-size:12px;color:#425666}
-.overlay-bar button,.overlay-bar input.row-input{height:26px;box-sizing:border-box;font-size:12px}
+.loupe-badge{position:absolute;left:6px;bottom:6px;padding:2px 7px;border-radius:999px;background:#0f172acc;color:white;font-weight:600;font-size:var(--fs-small);line-height:1.3;letter-spacing:.01em;white-space:nowrap}
+.surface{position:relative;margin:0 auto}.paper{font-size-adjust:none;color-scheme:light;position:absolute;background:white;box-shadow:0 1px 4px #41546735;overflow:hidden}
+.viewport:has(.doc-start){scrollbar-gutter:auto}
+.pdf-tools{max-width:100%;overflow-x:auto;scrollbar-width:thin}
+aside{position:absolute;bottom:8px;left:8px;z-index:4;padding:5px 10px;background:var(--ui-warm-soft);color:var(--ui-warm);border:1px solid var(--ui-border-strong);border-radius:4px}
+.overlay-bar{position:relative;z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:4px 7px;background:var(--ui-ribbon);border-bottom:1px solid var(--ui-border);flex:none}
+.bar-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:2px 4px;background:var(--ui-ribbon);border:1px solid var(--ui-border);border-radius:5px}
+.bar-group label{display:flex;align-items:center;gap:4px;font-size:var(--fs);color:var(--ui-muted)}
+.overlay-bar button,.overlay-bar input.row-input{height:26px;box-sizing:border-box;font-size:var(--fs)}
 .overlay-bar button{padding:0 8px}
 .overlay-bar input.row-input{width:48px;text-align:center;padding:0 4px}
 .overlay-toggle-btn{display:inline-flex;align-items:center;gap:5px}
 .toggle-dot{width:7px;height:7px;border-radius:50%;background:#96a8b6;flex:none}
-.overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:#248a5b}
-.overlay-toggle-btn[aria-pressed="true"],.opacity-pop-wrap button.pressed,.color-tool.pressed{background:#e2f0e8;border-color:#9dbdad;color:#235d49;font-weight:600}
-.color-picker-wrap{position:relative;display:inline-flex;align-items:center}
-.overlay-bar .color-tool{width:27px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-.opacity-pop-wrap{position:relative;display:inline-flex;align-items:center}
-.overlay-settings{position:absolute;top:calc(100% + 5px);left:0;z-index:25;display:grid;gap:8px;width:min(300px,86vw);padding:10px 12px;background:#fff;border:1px solid #bbcbd8;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
-.overlay-settings.align-right{left:auto;right:0}
-.overlay-settings label.pop-slider{display:grid;grid-template-columns:96px 1fr 40px;align-items:center;gap:8px;font-size:12px}
-.overlay-settings input[type=range]{width:100%;accent-color:#467b65;padding:0;border:0;background:transparent}
-.overlay-settings output{text-align:right;color:#466052;font-variant-numeric:tabular-nums}
+.overlay-toggle-btn[aria-pressed="true"] .toggle-dot{background:var(--ui-success)}
+.overlay-toggle-btn[aria-pressed="true"]{background:var(--ui-accent-soft);border-color:var(--ui-accent-line);color:var(--ui-accent-hover);font-weight:600}
+.overlay-settings{display:grid;gap:8px;box-sizing:border-box;width:min(300px,86vw);padding:10px 12px}
+.overlay-settings label.pop-slider{display:grid;grid-template-columns:96px 1fr 40px;align-items:center;gap:8px;font-size:var(--fs)}
+.overlay-settings input[type=range]{width:100%;accent-color:var(--ui-accent);padding:0;border:0;background:transparent}
+.overlay-settings output{text-align:right;color:var(--ui-accent);font-variant-numeric:tabular-nums}
 .pop-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;}
-.overlay-settings .check{display:flex;align-items:center;gap:4px;font-size:12px}
+.overlay-settings .check{display:flex;align-items:center;gap:4px;font-size:var(--fs)}
 .overlay-settings .check input{width:auto;margin:0}
 .pop-actions button{flex:1}.pop-reset{justify-self:start}
-.overlay-settings h3{margin:2px 0 0;font-size:11px;font-weight:650;color:#52667a}.overlay-settings h3:not(:first-child){padding-top:8px;border-top:1px solid #e6edf2}
-.pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#425666}
+.overlay-settings h3{margin:2px 0 0;font-size:var(--fs-small);font-weight:650;color:var(--ui-muted)}.overlay-settings h3:not(:first-child){padding-top:8px;border-top:1px solid var(--ui-border)}
+.pop-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:var(--fs);color:var(--ui-muted)}
 .with-check{display:flex;align-items:center;gap:4px}.with-check input{width:auto;margin:0}
-.overlay-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:#edf5f0;color:#2f5140;padding:3px 7px;font-size:12px;line-height:1.35;border-bottom:1px solid #d3e3d9;flex:none}.overlay-status strong{flex:none;color:inherit}.overlay-status.warn{background:#fff3df;color:#7a4c14}
-.overlay-status button{height:24px;padding:0 8px;font-size:12px}
-.row-match{display:inline-flex;align-items:center;gap:3px}.row-match span{margin-right:3px;white-space:nowrap}.row-match b{display:inline-block;min-width:1.4em;text-align:center}.row-match button{width:24px;padding:0;font-size:15px;line-height:1}
-.row-match .row-input{width:46px;height:24px;box-sizing:border-box;padding:0 3px;text-align:center;font-size:13px;font-weight:650}
-.overlay-status .note{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#7a4c14}
+.overlay-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--ui-success-soft);color:var(--ui-success);padding:3px 7px;font-size:var(--fs);line-height:1.35;border-bottom:1px solid var(--ui-border-strong);flex:none}.overlay-status strong{flex:none;color:inherit}.overlay-status.warn{background:var(--ui-warm-soft);color:var(--ui-warm)}
+.overlay-status button{height:24px;padding:0 8px;font-size:var(--fs)}
+.row-match{display:inline-flex;align-items:center;gap:3px}.row-match span{margin-right:3px;white-space:nowrap}.row-match b{display:inline-block;min-width:1.4em;text-align:center}.row-match button{width:24px;padding:0;font-size:var(--fs-head);line-height:1}
+.row-match .row-input{width:46px;height:24px;box-sizing:border-box;padding:0 3px;text-align:center;font-size:var(--fs);font-weight:650}
+.overlay-status .note{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-warm)}
 .page-layer{position:absolute;pointer-events:none;z-index:2;overflow:hidden}
 .viewport.editing{overflow:hidden}.screen-layer{position:absolute;inset:0 14px 0 0;pointer-events:none;z-index:3;overflow:hidden}
 </style>

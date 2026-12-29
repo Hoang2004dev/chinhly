@@ -79,9 +79,24 @@ function groupedDimensions(axis, sizes, kind) {
   return operations;
 }
 
+function groupedHidden(axis, indices, hidden) {
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  const operations = [];
+  for (const index of sorted) {
+    const last = operations[operations.length - 1];
+    if (last && last.start + last.count === index) {
+      last.count++;
+    } else {
+      operations.push({ kind: 'hidden', axis, start: index, count: 1, hidden });
+    }
+  }
+  return operations;
+}
+
 export function layoutPlan(sheet, options) {
   const operations = [], inverse = [];
   let reversible = true;
+  let hasVisibilityRequest = false;
   for (const axis of ['rows', 'cols']) {
     const sizes = new Map(), automatic = new Map(), before = new Map();
     const stored = axis === 'rows' ? sheet.pixelHeights ?? sheet.heights : sheet.pixelWidths ?? sheet.widths;
@@ -97,23 +112,70 @@ export function layoutPlan(sheet, options) {
       if (!Number.isFinite(value) || value < 1) throw Error('Kích thước hàng/cột không hợp lệ.');
       sizes.set(index, Math.round(value));
     }
-    if (axis === 'rows') {
-      for (const index of options?.autoRows ?? []) {
-        remember(index);
-        automatic.set(index, undefined);
-      }
+    const autoList = axis === 'rows' ? options?.autoRows : options?.autoCols;
+    for (const index of autoList ?? []) {
+      remember(index);
+      automatic.set(index, undefined);
     }
     operations.push(...groupedDimensions(axis, sizes, 'resize'), ...groupedDimensions(axis, automatic, 'autofit'));
     inverse.push(...groupedDimensions(axis, before, 'resize'));
   }
-  if (!operations.length) throw Error('Chưa chọn hàng hoặc cột Google Sheet để chỉnh kích thước.');
+  const colMax = gridSize(sheet, 'cols');
+  if (Array.isArray(options?.hideCols)) {
+    hasVisibilityRequest = true;
+    const target = [...new Set(options.hideCols.map(Number))];
+    for (const index of target) checkIndex(index, colMax);
+    const toHide = target.filter(index => sheet.widths?.[index] !== 0);
+    if (toHide.length) {
+      const hiddenSet = new Set(toHide);
+      let visible = 0;
+      for (let c = 1; c <= colMax; c++) {
+        if (sheet.widths?.[c] !== 0 && !hiddenSet.has(c)) visible++;
+      }
+      if (visible < 1) throw Error('Phải giữ lại ít nhất một cột hiển thị.');
+      operations.push(...groupedHidden('cols', toHide, true));
+      inverse.push(...groupedHidden('cols', toHide, false));
+    }
+  }
+  if (Array.isArray(options?.showCols)) {
+    hasVisibilityRequest = true;
+    const target = [...new Set(options.showCols.map(Number))];
+    for (const index of target) checkIndex(index, colMax);
+    const toShow = target.filter(index => sheet.widths?.[index] === 0);
+    if (toShow.length) {
+      operations.push(...groupedHidden('cols', toShow, false));
+      inverse.push(...groupedHidden('cols', toShow, true));
+    }
+  }
+  if (!operations.length) {
+    if (hasVisibilityRequest) return { operations: [], inverse: null };
+    throw Error('Chưa chọn hàng hoặc cột Google Sheet để chỉnh kích thước.');
+  }
   return { operations, inverse: reversible ? inverse : null };
 }
 
 export function dimensionPlan(sheet, axis, options) {
   const size = gridSize(sheet, axis);
-  const { action, start, count } = options ?? {};
+  const { action, start, count, dest } = options ?? {};
   checkIndex(count, size);
+  if (action === 'move') {
+    checkIndex(start, size - count + 1);
+    checkIndex(dest, size + 1);
+    if (dest >= start && dest <= start + count) return { operations: [] };
+    const end = start + count - 1;
+    for (const m of sheet.merges || []) {
+      const lo = axis === 'cols' ? m.c1 : m.r1;
+      const hi = axis === 'cols' ? m.c2 : m.r2;
+      const splitsSource = (lo < start && hi >= start) || (lo <= end && hi > end);
+      const splitsDest = lo < dest && hi >= dest;
+      if (splitsSource || splitsDest) {
+        throw Error(axis === 'cols'
+          ? 'Không thể di chuyển cột vì có ô gộp cắt ngang vị trí nguồn hoặc đích.'
+          : 'Không thể di chuyển hàng vì có ô gộp cắt ngang vị trí nguồn hoặc đích.');
+      }
+    }
+    return { operations: [{ kind: 'move', axis, start, count, dest }] };
+  }
   if (action === 'delete') {
     checkIndex(start, size - count + 1);
     if (count === size) throw Error('Google Sheet phải có ít nhất một hàng và một cột.');
@@ -224,13 +286,15 @@ function isEmptyCell(cell) {
 export function canApplyOptimisticGrid(operations) {
   return Array.isArray(operations)
     && operations.length > 0
-    && operations.every(op => op.kind === 'format' || op.kind === 'resize' || op.kind === 'note');
+    && operations.every(op => op.kind === 'format' || op.kind === 'resize' || op.kind === 'hidden' || op.kind === 'note');
 }
 
 // Applies format, resize, and note operations directly to the local sheet snapshot so the UI
 // updates in <16ms without waiting for a full sheet reload. Returns a rollback function on error.
 export function applyOptimisticGrid(sheet, operations) {
   const prevCells = new Map();
+  const formatKeys = new Set();
+  const noteKeys = new Set();
   const patch = {};
   const changedKeys = [];
   let prevWidths = null, prevPixelWidths = null, prevHeights = null, prevPixelHeights = null;
@@ -249,6 +313,7 @@ export function applyOptimisticGrid(sheet, operations) {
         for (let c = c1; c <= c2; c++) {
           const key = addr(r, c);
           saveCell(key);
+          formatKeys.add(key);
           const prev = sheet.cells[key];
           const nextStyle = { ...(prev?.style || {}) };
           const nextEntered = { ...(prev?.enteredFormat || {}) };
@@ -309,6 +374,7 @@ export function applyOptimisticGrid(sheet, operations) {
         for (let c = c1; c <= c2; c++) {
           const key = addr(r, c);
           saveCell(key);
+          noteKeys.add(key);
           const prev = sheet.cells[key];
           if (op.note) {
             sheet.cells[key] = { raw: '', text: '', formula: false, style: {}, ...prev, note: op.note };
@@ -352,6 +418,39 @@ export function applyOptimisticGrid(sheet, operations) {
           sheet.pixelHeights[i] = op.pixels;
         }
       }
+    } else if (op.kind === 'hidden') {
+      dimensionsChanged = true;
+      if (op.axis === 'cols') {
+        if (!prevWidths) {
+          prevWidths = { ...(sheet.widths || {}) };
+          prevPixelWidths = sheet.pixelWidths ? { ...sheet.pixelWidths } : null;
+          sheet.widths = { ...(sheet.widths || {}) };
+          sheet.pixelWidths = { ...(sheet.pixelWidths || sheet.widths) };
+        }
+        for (let i = op.start; i < op.start + op.count; i++) {
+          if (op.hidden) {
+            if (sheet.widths[i] > 0 && !sheet.pixelWidths[i]) sheet.pixelWidths[i] = sheet.widths[i];
+            sheet.widths[i] = 0;
+          } else {
+            sheet.widths[i] = sheet.pixelWidths?.[i] || sheet.defaultColWidth || 100;
+          }
+        }
+      } else if (op.axis === 'rows') {
+        if (!prevHeights) {
+          prevHeights = { ...(sheet.heights || {}) };
+          prevPixelHeights = sheet.pixelHeights ? { ...sheet.pixelHeights } : null;
+          sheet.heights = { ...(sheet.heights || {}) };
+          sheet.pixelHeights = { ...(sheet.pixelHeights || sheet.heights) };
+        }
+        for (let i = op.start; i < op.start + op.count; i++) {
+          if (op.hidden) {
+            if (sheet.heights[i] > 0 && !sheet.pixelHeights[i]) sheet.pixelHeights[i] = sheet.heights[i];
+            sheet.heights[i] = 0;
+          } else {
+            sheet.heights[i] = sheet.pixelHeights?.[i] || sheet.defaultRowHeight || 21;
+          }
+        }
+      }
     }
   }
 
@@ -360,12 +459,30 @@ export function applyOptimisticGrid(sheet, operations) {
   function rollback(currentSheet) {
     const revertPatch = {};
     for (const [key, prev] of prevCells.entries()) {
-      if (prev) {
-        currentSheet.cells[key] = prev;
-        revertPatch[key] = prev;
+      const cur = currentSheet.cells[key];
+      const next = cur
+        ? { ...cur }
+        : { raw: '', text: '', formula: false, style: {} };
+      if (formatKeys.has(key)) {
+        next.style = prev?.style ? structuredClone(prev.style) : {};
+        if (prev?.enteredFormat && Object.keys(prev.enteredFormat).length) {
+          next.enteredFormat = structuredClone(prev.enteredFormat);
+        } else {
+          delete next.enteredFormat;
+        }
+      }
+      if (noteKeys.has(key)) {
+        if (prev?.note !== undefined) next.note = prev.note;
+        else delete next.note;
+      }
+      if (isEmptyCell(next)) {
+        if (cur !== undefined) {
+          delete currentSheet.cells[key];
+          revertPatch[key] = null;
+        }
       } else {
-        delete currentSheet.cells[key];
-        revertPatch[key] = null;
+        currentSheet.cells[key] = next;
+        revertPatch[key] = next;
       }
     }
     if (prevWidths) {

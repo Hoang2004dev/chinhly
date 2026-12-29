@@ -53,7 +53,7 @@ fn exchange(path: &str, first: &'static str) -> Result<Value, String> {
                 api.http.post(url).json(&json!({}))
             };
             let req = req.timeout(Duration::from_millis(500));
-            let result = api.send_with_retry(req, "mock".into()).await;
+            let result = api.send_with_retry(req, "mock".into(), true).await;
             server.abort();
             result
         })
@@ -89,4 +89,14 @@ fn uncertain_writes_and_rejected_reads_are_not_replayed() {
     assert!(exchange(":getByDataFilter", denied)
         .unwrap_err()
         .starts_with("PERMISSION:"));
+}
+
+#[test]
+fn idempotent_cell_value_writes_recover_after_transient_server_errors() {
+    for response in [UNAVAILABLE, TRUNCATED] {
+        assert_eq!(
+            exchange("/values:batchUpdate", response).unwrap(),
+            json!({"ok": true})
+        );
+    }
 }

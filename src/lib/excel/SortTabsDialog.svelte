@@ -4,6 +4,7 @@
   import { formatOpenedAt } from '../gsheet-url.js';
 
   export let fileName = '';
+  export let liveSync = true;
   export let onscan;
   export let onapply;
   /** Xem trước việc đưa tab về thứ tự trước lần xếp gần nhất. */
@@ -71,7 +72,7 @@
 <dialog class="catalog-batch" bind:this={dialog} aria-label="Sắp xếp tất cả tab" on:cancel|preventDefault={close}>
   <header>
     <h2>Sắp xếp tất cả tab</h2>
-    <span class="source live">Google Sheets</span>
+    <span class="source" class:live={liveSync}>{liveSync ? 'Google Sheets' : 'Excel cục bộ'}</span>
     <span class="file" title={fileName}>{fileName}</span>
     <button type="button" class="close" aria-label="Đóng hộp thoại" disabled={!!phase} on:click={close}>×</button>
   </header>
@@ -90,7 +91,7 @@
     <div class="summary" role="status">
       <strong>
         {#if completed}
-          Đã xác minh thứ tự mới trên Google Sheets
+          {liveSync ? 'Đã xác minh thứ tự mới trên Google Sheets' : 'Đã đổi thứ tự tab. Nhấn Ctrl+S / ⌘S để lưu vào tệp Excel'}
         {:else if report.restoreAt}
           {report.changed ? `Khôi phục thứ tự cũ: ${fmt(report.changed)} tab sẽ đổi vị trí` : 'Các tab đang ở đúng thứ tự cũ'}
         {:else if report.changed}
@@ -134,7 +135,7 @@
     </div>
   {/if}
   <footer>
-    <p>Chỉ đổi vị trí tab hiển thị trên Google Sheets. Tab ẩn giữ nguyên vị trí.</p>
+    <p>Chỉ đổi vị trí tab hiển thị{liveSync ? ' trên Google Sheets' : ''}. Tab ẩn giữ nguyên vị trí.{liveSync ? '' : ' Có thể hoàn tác bằng Ctrl+Z / ⌘Z.'}</p>
     <div class="buttons">
       {#if !completed}
         <button type="button" disabled={!!phase} on:click={() => run('scan')}>{report?.restoreAt ? 'Quay lại sắp xếp' : 'Đọc lại danh sách'}</button>
@@ -153,10 +154,10 @@
 
 <style>
   table { width: 100%; border-spacing: 0; table-layout: fixed; text-align: left; }
-  th, td { padding: 7px 12px; border-bottom: 1px solid #e6edf2; }
-  th { position: sticky; top: 0; background: #f2f6fa; color: #455d72; font-size: 12px; }
-  th:is(:first-child, :nth-child(4)), td:is(:first-child, :nth-child(4)) { width: 76px; text-align: right; color: #52697b; }
-  th:last-child, td:last-child { width: 190px; font-size: 12px; }
+  th, td { padding: 7px 12px; border-bottom: 1px solid var(--ui-border); }
+  th { position: sticky; top: 0; background: var(--ui-ribbon); color: var(--ui-muted); font-size: var(--fs); }
+  th:is(:first-child, :nth-child(4)), td:is(:first-child, :nth-child(4)) { width: 76px; text-align: right; color: var(--ui-muted); }
+  th:last-child, td:last-child { width: 190px; font-size: var(--fs); }
   td { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
-  .changed td:nth-child(3) { background: #eef8f4; color: #146347; font-weight: 600; }
+  .changed td:nth-child(3) { background: var(--ui-success-soft); color: var(--ui-success); font-weight: 600; }
 </style>

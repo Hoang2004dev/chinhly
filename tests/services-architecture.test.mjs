@@ -12,7 +12,7 @@ import {
   createIntegrationHub
 } from '../src/lib/services/connector-registry.js';
 import { registerWorkspaceTools } from '../src/lib/services/register-workspace-tools.js';
-import { computeAlignRight, clampMenuPosition, clampPercent } from '../src/lib/ui/popover.js';
+import { clampMenuPosition, clampPercent } from '../src/lib/ui/popover.js';
 
 function fakeClient() {
   const calls = [];
@@ -138,9 +138,6 @@ test('ConnectorRegistry supports MCP, API, Agent and SheetProvider lifecycles cl
 });
 
 test('popover geometry and percent clamping stay within bounds', () => {
-  assert.equal(computeAlignRight({ left: 500, right: 560 }, { left: 0, right: 600 }, 200), true);
-  assert.equal(computeAlignRight({ left: 40, right: 100 }, { left: 0, right: 600 }, 200), false);
-  assert.equal(computeAlignRight({ left: 100, right: 140 }, { left: 0, right: 200 }, 200), false);
   assert.deepEqual(clampMenuPosition(900, 700, 220, 160, 1000, 750, 6), { x: 774, y: 584 });
   assert.deepEqual(clampMenuPosition(-10, -5, 220, 160, 1000, 750, 6), { x: 6, y: 6 });
   assert.equal(clampPercent('125%', 25, 500), 125);

@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  CATALOG_COLUMN_WIDTHS, CATALOG_STANDARD, catalogFormatBrief, catalogFormatChanges, eligibleTabs, groupCounts, resultGroup, toggleTab
+  CATALOG_COLUMN_WIDTHS, CATALOG_FORMAT_DEFAULTS, CATALOG_FORMAT_STORAGE_KEY, CATALOG_STANDARD,
+  catalogFormatBrief, catalogFormatChanges, catalogFormatOptionsSummary, eligibleTabs, groupCounts,
+  loadCatalogFormatOptions, normalizeCatalogFormatOptions, quickCatalogFormatStatus, resultGroup,
+  sameCatalogFormatOptions, saveCatalogFormatOptions, toggleTab
 } from '../src/lib/catalog-format.js';
+import { reservedKeys, validScroll } from '../src/lib/keys.js';
 import { GoogleSheetClient } from '../src/lib/gsheet-client.js';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -38,7 +42,7 @@ test('catalog format describes the shared template once and lists changes per sh
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{clearNotes\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{hideExtraCols\}/);
   assert.match(read('src/lib/CatalogFormatDialog.svelte'), /bind:checked=\{showExtraCols\}/);
-  assert.match(read('src-tauri/src/google_sheets.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);
+  assert.match(read('src-tauri/src/gsheet_catalog.rs'), /merges,data\(startRow,startColumn,columnMetadata\(hiddenByUser\),rowData/);
   assert.equal(catalogFormatBrief(report), '36 dòng · 3 ô sửa về chữ · xóa 1 hàng trống');
   assert.equal(catalogFormatBrief({ dataRows: 5, fixedCount: 0, removedRows: [] }), '5 dòng · chỉ chỉnh định dạng');
 });
@@ -63,6 +67,16 @@ test('sheet picker filters tabs and shift-click applies to the whole visible run
   assert.deepEqual(ids(toggleTab(new Set(['a', 'c', 'd']), visible, 'a', false, { shift: true, anchor: 'c' })), ['d']);
   // Mốc cũ đã bị bộ lọc ẩn đi: chỉ đổi đúng tab vừa bấm.
   assert.deepEqual(ids(toggleTab(new Set(), visible, 'd', true, { shift: true, anchor: 'b' })), ['d']);
+  // Lọc theo màu tab: rỗng / #FFFFFF là chưa có màu.
+  const coloredTabs = [
+    { id: '1', name: '1-1', color: '#000000' },
+    { id: '2', name: '1-2', color: '#FF0000' },
+    { id: '3', name: '1-3', color: '' },
+    { id: '4', name: '1-4', color: '#FFFFFF' },
+  ];
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: ['#000000'] })), ['1']);
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: [''] })), ['3', '4']);
+  assert.deepEqual(ids(eligibleTabs(coloredTabs, { tabColors: ['#000000', '#ff0000'] })), ['1', '2']);
 });
 
 test('formatCatalog previews without writing, then applies and reloads the tab', async () => {
@@ -97,10 +111,10 @@ test('catalog format command is registered and wired into the toolbar', () => {
   assert.match(read('src/lib/gsheet-api.js'), /invoke\('gsheet_format_catalog',\s*\{ spreadsheetId, sheetId, sheetTitle, options, apply \}\)/);
   assert.match(read('src-tauri/src/desktop.rs'), /tauri::generate_handler!\[[^\]]*\bgsheet_format_catalog\b/);
   const pane = read('src/lib/ExcelPane.svelte');
-  assert.ok(pane.includes('onformatcatalog={openCatalogFormat}'));
+  assert.match(pane, /if\(kind==='catalogFormat'\)\{\s*openCatalogFormat\(\);/);
   assert.ok(pane.includes('<CatalogFormatDialog'));
   assert.ok(pane.includes("class:gsheet={!!info.liveSync}"));
-  assert.ok(read('src/lib/excel/ExcelFormatBar.svelte').includes('on:click={onformatcatalog}'));
+  assert.ok(read('src/App.svelte').includes("onclick={()=>openCatalogTool('catalogFormat')}"));
 });
 
 test('ExcelPane accepts every tool offered by the catalog menu', () => {
@@ -114,4 +128,77 @@ test('ExcelPane accepts every tool offered by the catalog menu', () => {
   for (const tool of tools) {
     assert.ok(allowed?.includes(`'${tool}'`), `ExcelPane rejects menu tool ${tool}`);
   }
+});
+
+test('Ctrl+Alt+F quick catalog format uses safe defaults, formats clear status messages, and is wired', () => {
+  assert.deepEqual(CATALOG_FORMAT_DEFAULTS, {
+    removeEmptyRows: true,
+    trimGrid: true,
+    blackText: true,
+    whiteBackground: false,
+    hideExtraCols: false,
+    showExtraCols: false,
+    clearNotes: false,
+  });
+  assert.equal(reservedKeys.has('Mod+Alt+F'), true);
+  assert.equal(validScroll('Mod+Alt+F'), false);
+
+  const gsOk = quickCatalogFormatStatus('12-34', { status: 'ok', report: { ...report, warnings: [] } }, true);
+  assert.equal(gsOk.ok, true);
+  assert.match(gsOk.text, /Đã format nhanh sheet “12-34”: 36 dòng · 3 ô sửa về chữ · xóa 1 hàng trống\./);
+  assert.doesNotMatch(gsOk.text, /Ctrl\+S/);
+
+  const localWarn = quickCatalogFormatStatus('12-34', { status: 'ok', report }, false);
+  assert.equal(localWarn.ok, true);
+  assert.match(localWarn.text, /1 lưu ý:/);
+  assert.match(localWarn.text, /Ctrl\+S để lưu, Ctrl\+Z để hoàn tác/);
+
+  const skipped = quickCatalogFormatStatus('DANH MỤC', { status: 'skipped', message: 'Thiếu tiêu đề STT ở ô A4.' }, true);
+  assert.equal(skipped.ok, false);
+  assert.match(skipped.text, /Không format nhanh được sheet “DANH MỤC”.*STT/);
+
+  const failed = quickCatalogFormatStatus('12-34', { status: 'error', message: 'Mất kết nối.' }, true);
+  assert.equal(failed.ok, false);
+  assert.match(failed.text, /Lỗi format nhanh sheet “12-34”: Mất kết nối\./);
+
+  const empty = quickCatalogFormatStatus('12-34', null, true);
+  assert.equal(empty.ok, false);
+
+  assert.match(read('src/App.svelte'), /code==='Mod\+Alt\+F'/);
+  assert.doesNotMatch(read('src/App.svelte'), /onclick=\{quickFormatCatalog\}/);
+  assert.match(read('src/App.svelte'), /text="Chuẩn hóa…" shortcut=\{mod\+'\+Alt\+F'\}/);
+  assert.match(read('src/lib/ExcelPane.svelte'), /export async function quickFormatCatalog\(customOptions=null\)/);
+  assert.match(read('src/lib/ExcelPane.svelte'), /onquickformat=\{opts=>fire\(quickFormatCatalog\(opts\)\)\}/);
+  assert.match(read('src/lib/CatalogFormatDialog.svelte'), /Lưu cấu hình/);
+  assert.match(read('src/lib/CatalogFormatDialog.svelte'), /Format nhanh sheet này/);
+});
+
+test('saved catalog format options persist, normalize mutual exclusions, and fall back safely', () => {
+  const store = new Map();
+  const storage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  assert.deepEqual(loadCatalogFormatOptions(storage), CATALOG_FORMAT_DEFAULTS);
+
+  const saved = saveCatalogFormatOptions({
+    removeEmptyRows: false,
+    trimGrid: true,
+    blackText: false,
+    whiteBackground: true,
+    hideExtraCols: true,
+    showExtraCols: true, // conflict: hideExtraCols wins
+    clearNotes: true,
+  }, storage);
+  assert.equal(saved.hideExtraCols, true);
+  assert.equal(saved.showExtraCols, false);
+  assert.equal(saved.whiteBackground, true);
+  assert.equal(saved.clearNotes, true);
+  assert.equal(store.has(CATALOG_FORMAT_STORAGE_KEY), true);
+  assert.equal(sameCatalogFormatOptions(loadCatalogFormatOptions(storage), saved), true);
+  assert.match(catalogFormatOptionsSummary(saved), /cắt thừa · ẩn cột H\+ · nền trắng · xóa ghi chú/);
+
+  storage.setItem(CATALOG_FORMAT_STORAGE_KEY, '{bad-json');
+  assert.deepEqual(loadCatalogFormatOptions(storage), CATALOG_FORMAT_DEFAULTS);
+  assert.deepEqual(normalizeCatalogFormatOptions(null), CATALOG_FORMAT_DEFAULTS);
 });

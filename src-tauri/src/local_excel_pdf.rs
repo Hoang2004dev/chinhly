@@ -168,6 +168,17 @@ $rawJson = [System.IO.File]::ReadAllText($SheetsJson, [System.Text.Encoding]::UT
 $parsed = $rawJson | ConvertFrom-Json
 if ($parsed -is [System.Array]) { $jobs = $parsed } else { $jobs = @($parsed) }
 
+function Set-ColWidthPt($colObj, [double]$targetPt) {
+  for ($k = 0; $k -lt 6; $k++) {
+    $curPt = [double]$colObj.Width
+    if ($curPt -le 0 -or [math]::Abs($curPt - $targetPt) -lt 0.5) { break }
+    $delta = ($targetPt - $curPt) / 5.25
+    $nextW = [math]::Max(0.5, [math]::Min(255.0, [double]$colObj.ColumnWidth + $delta))
+    if ([math]::Abs($nextW - [double]$colObj.ColumnWidth) -lt 0.01) { break }
+    $colObj.ColumnWidth = $nextW
+  }
+}
+
 $excel = $null
 $wb = $null
 try {
@@ -278,21 +289,37 @@ try {
     $firstCol = [int]$targetRange.Column
     $colCount = [int]$targetRange.Columns.Count
 
-    # Ghi nhận dòng nào đang ở chế độ "tự động cao theo nội dung" (AutoFit không làm đổi chiều cao) để AutoFit lại
-    # sau khi đổi độ rộng cột; dòng có chiều cao đặt tay (> 16.5pt) được giữ nguyên tuyệt đối.
-    $autoRows = New-Object System.Collections.ArrayList
+    # Ghi nhận hàng ẩn và chiều cao gốc của các hàng hiển thị trước khi đổi độ rộng cột.
+    # Chỉ giữ chiều cao đặt tay khi nó CAO HƠN nhu cầu thực tế (như hàng trống/chữ ký);
+    # hàng đặt tay thấp hơn nội dung sẽ luôn được mở rộng để viền bảng không bao giờ che chữ.
+    $visibleRows = New-Object System.Collections.ArrayList
+    $hiddenRows = New-Object System.Collections.ArrayList
+    $origHeights = @{}
     for ($r = $firstRow; $r -lt ($firstRow + $rowCount); $r++) {
       try {
         $rowObj = $ws.Rows.Item($r)
-        if ($rowObj.Hidden -eq $true) { continue }
+        if ($rowObj.Hidden -eq $true) {
+          [void]$hiddenRows.Add($r)
+          continue
+        }
         $rh = [double]$rowObj.RowHeight
         if ($rh -le 0) { continue }
-        $rowObj.AutoFit() | Out-Null
-        $fitted = [double]$rowObj.RowHeight
-        if ($rh -le 16.5 -or [math]::Abs($fitted - $rh) -lt 0.1) {
-          [void]$autoRows.Add($r)
-        } elseif ([math]::Abs($fitted - $rh) -ge 0.1) {
-          $rowObj.RowHeight = $rh
+        [void]$visibleRows.Add($r)
+        $origHeights[$r] = $rh
+      } catch {}
+    }
+
+    $manualMinHeights = @{}
+    try { $targetRange.Rows.AutoFit() | Out-Null } catch {}
+    foreach ($r in $hiddenRows) {
+      try { $ws.Rows.Item($r).Hidden = $true } catch {}
+    }
+    foreach ($r in $visibleRows) {
+      try {
+        $fittedBefore = [double]$ws.Rows.Item($r).RowHeight
+        $origH = [double]$origHeights[$r]
+        if ($origH -gt 16.5 -and $origH -gt ($fittedBefore + 0.5)) {
+          $manualMinHeights[$r] = $origH
         }
       } catch {}
     }
@@ -318,6 +345,35 @@ try {
       }
     }
 
+    # Bật tự ngắt dòng cho ô chữ nằm trong bảng có kẻ viền nhưng đang tắt WrapText để tránh bị ô/viền bên cạnh
+    # che mất chữ. Chạy TRƯỚC khi tắt WrapText ở ô số để bảng đã định dạng chuẩn thoát ngay sau 1 lần kiểm tra.
+    try {
+      if ($targetRange.WrapText -ne $true) {
+        $lastC = $firstCol + $colCount - 1
+        foreach ($r in $visibleRows) {
+          try {
+            $rowSpan = $ws.Range($ws.Cells.Item($r, $firstCol), $ws.Cells.Item($r, $lastC))
+            if ($rowSpan.WrapText -eq $true) { continue }
+            for ($c = $firstCol; $c -le $lastC; $c++) {
+              $cell = $ws.Cells.Item($r, $c)
+              if ($cell.WrapText -eq $true -or $cell.ShrinkToFit -eq $true) { continue }
+              $val = $cell.Value2
+              if ($null -eq $val -or ($val -isnot [string]) -or $val.Trim().Length -eq 0) { continue }
+              $hasBorder = $false
+              try {
+                if ([int]$cell.Borders.Item(7).LineStyle -ne -4142 -or [int]$cell.Borders.Item(10).LineStyle -ne -4142 -or [int]$cell.Borders.Item(9).LineStyle -ne -4142) {
+                  $hasBorder = $true
+                }
+              } catch {}
+              if ($hasBorder -or $cell.MergeCells -eq $true) {
+                $cell.WrapText = $true
+              }
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+
     # Ô số/ngày không bao giờ xuống dòng: tắt ngắt dòng và bật "thu nhỏ cho vừa ô" để khi in thu nhỏ vừa trang
     # không bị hiện ######## mà vẫn giữ nguyên độ rộng cột (bố cục giống Google Sheets/Excel).
     # SpecialCells: 2 = hằng số, -4123 = công thức; 1 = kiểu số (gồm cả ngày tháng).
@@ -333,20 +389,143 @@ try {
       }
     }
 
-    # AutoFit lại các dòng tự động theo độ rộng cột mới, rồi cộng thêm ~6% chiều cao (tối đa 6pt): khi in thu nhỏ
-    # vừa trang, chữ in ra hơi to hơn trên màn hình nên dòng chữ cuối của ô nhiều dòng dễ bị cắt nửa.
-    # Tỷ lệ theo chiều cao để ô 1 dòng gần như giữ nguyên, ô nhiều dòng có đủ chỗ.
-    $singleLine = [double]$ws.StandardHeight
-    foreach ($r in $autoRows) {
+    # Hai lượt AutoFit khắc phục lệch độ rộng/chiều cao phông giữa màn hình (GDI 100%) và bản in PDF (FitToPagesWide):
+    # - Lượt A: AutoFit theo độ rộng cột thật.
+    # - Lượt B: Thu hẹp tạm cột 6% rồi AutoFit để phát hiện ô sát mép sẽ xuống thêm dòng khi xuất PDF, sau đó trả lại độ rộng thật.
+    # Cuối cùng cộng đệm trên/dưới theo chiều cao (không bị giới hạn cứng 6pt) và giữ chiều cao đặt tay nếu cao hơn.
+    $normalHeights = @{}
+    try { $targetRange.Rows.AutoFit() | Out-Null } catch {}
+    foreach ($r in $hiddenRows) {
+      try { $ws.Rows.Item($r).Hidden = $true } catch {}
+    }
+    foreach ($r in $visibleRows) {
+      try { $normalHeights[$r] = [double]$ws.Rows.Item($r).RowHeight } catch {}
+    }
+
+    $savedCols = @{}
+    for ($c = $firstCol; $c -lt ($firstCol + $colCount); $c++) {
       try {
-        $rowObj = $ws.Rows.Item($r)
-        $rowObj.AutoFit() | Out-Null
-        $fitted = [double]$rowObj.RowHeight
-        if ($fitted -gt ($singleLine + 0.5)) {
-          $rowObj.RowHeight = [math]::Min(409.0, $fitted + [math]::Min(6.0, [math]::Round($fitted * 0.06, 2)))
+        $colObj = $ws.Columns.Item($c)
+        if ($colObj.Hidden -eq $true) { continue }
+        $cw = [double]$colObj.ColumnWidth
+        if ($cw -gt 0.6) {
+          $savedCols[$c] = $cw
+          $colObj.ColumnWidth = [math]::Max(0.5, [math]::Round($cw * 0.94, 2))
         }
       } catch {}
     }
+
+    $narrowHeights = @{}
+    if ($savedCols.Count -gt 0) {
+      try { $targetRange.Rows.AutoFit() | Out-Null } catch {}
+      foreach ($r in $hiddenRows) {
+        try { $ws.Rows.Item($r).Hidden = $true } catch {}
+      }
+      foreach ($r in $visibleRows) {
+        try { $narrowHeights[$r] = [double]$ws.Rows.Item($r).RowHeight } catch {}
+      }
+      foreach ($c in $savedCols.Keys) {
+        try { $ws.Columns.Item([int]$c).ColumnWidth = [double]$savedCols[$c] } catch {}
+      }
+    }
+
+    foreach ($r in $visibleRows) {
+      try {
+        $normH = [double]$normalHeights[$r]
+        $narH = if ($narrowHeights.ContainsKey($r)) { [double]$narrowHeights[$r] } else { $normH }
+        if ($narH -gt ($normH + 2.0)) {
+          $safeH = $narH + [math]::Max(4.0, [math]::Round($narH * 0.04, 2))
+        } else {
+          $safeH = $normH + [math]::Max(4.0, [math]::Round($normH * 0.08, 2))
+        }
+        if ($manualMinHeights.ContainsKey($r)) {
+          $safeH = [math]::Max([double]$manualMinHeights[$r], $safeH)
+        }
+        $ws.Rows.Item($r).RowHeight = [math]::Min(409.0, $safeH)
+      } catch {}
+    }
+
+    # Excel AutoFit bỏ qua ô gộp (như tiêu đề A1:G1, A2:G2, A3:G3 hoặc ô gộp trong bảng):
+    # đo chiều cao thật bằng 1 ô nháp ngoài PrintArea có đúng độ rộng tổng (nhân 0.94 dự phòng bản in) và đúng phông.
+    try {
+      if ($targetRange.MergeCells -ne $false) {
+        $lastC = $firstCol + $colCount - 1
+        $scratchCol = [math]::Min(16380, $lastC + 5)
+        $scratchRow = [math]::Min(1048570, $firstRow + $rowCount + 5)
+        $scratchColObj = $ws.Columns.Item($scratchCol)
+        $scratchRowObj = $ws.Rows.Item($scratchRow)
+        $scratchCell = $ws.Cells.Item($scratchRow, $scratchCol)
+        $seenMerges = @{}
+        foreach ($r in $visibleRows) {
+          try {
+            $rowSpan = $ws.Range($ws.Cells.Item($r, $firstCol), $ws.Cells.Item($r, $lastC))
+            if ($rowSpan.MergeCells -eq $false) { continue }
+            for ($c = $firstCol; $c -le $lastC; $c++) {
+              $cell = $ws.Cells.Item($r, $c)
+              if ($cell.MergeCells -ne $true) { continue }
+              $ma = $cell.MergeArea
+              $addr = [string]$ma.Address($true, $true, 1)
+              if ($seenMerges.ContainsKey($addr)) { continue }
+              $seenMerges[$addr] = $true
+              $topLeft = $ma.Cells.Item(1, 1)
+              if ($topLeft.ShrinkToFit -eq $true) { continue }
+              $rawVal = $topLeft.Value2
+              $txt = if ($rawVal -is [string]) { $rawVal } else { [string]$topLeft.Text }
+              if ([string]::IsNullOrWhiteSpace($txt)) { continue }
+              if ($topLeft.WrapText -ne $true) {
+                try { $topLeft.WrapText = $true } catch {}
+              }
+              $spanPt = 0.0
+              $mcStart = [int]$ma.Column
+              $mcEnd = $mcStart + [int]$ma.Columns.Count - 1
+              for ($mc = $mcStart; $mc -le $mcEnd; $mc++) {
+                $colM = $ws.Columns.Item($mc)
+                if ($colM.Hidden -ne $true) { $spanPt += [double]$colM.Width }
+              }
+              if ($spanPt -le 0) { continue }
+              Set-ColWidthPt $scratchColObj ([math]::Max(12.0, $spanPt * 0.94))
+              $scratchCell.Clear() | Out-Null
+              $scratchCell.NumberFormat = '@'
+              $scratchCell.Value2 = $txt
+              try { $scratchCell.Font.Name = $topLeft.Font.Name } catch {}
+              try { $scratchCell.Font.Size = $topLeft.Font.Size } catch {}
+              try { $scratchCell.Font.Bold = $topLeft.Font.Bold } catch {}
+              try { $scratchCell.Font.Italic = $topLeft.Font.Italic } catch {}
+              $scratchCell.WrapText = $true
+              $scratchRowObj.AutoFit() | Out-Null
+              $mergedH = [double]$scratchRowObj.RowHeight
+              $mergedNeeded = $mergedH + [math]::Max(4.0, [math]::Round($mergedH * 0.06, 2))
+              $mrStart = [int]$ma.Row
+              $mrEnd = $mrStart + [int]$ma.Rows.Count - 1
+              if ($mrStart -eq $mrEnd) {
+                $curH = [double]$ws.Rows.Item($mrStart).RowHeight
+                if ($mergedNeeded -gt $curH) {
+                  $ws.Rows.Item($mrStart).RowHeight = [math]::Min(409.0, $mergedNeeded)
+                }
+              } else {
+                $curTotal = 0.0
+                $lastVisMr = -1
+                for ($mr = $mrStart; $mr -le $mrEnd; $mr++) {
+                  $mrObj = $ws.Rows.Item($mr)
+                  if ($mrObj.Hidden -ne $true) {
+                    $curTotal += [double]$mrObj.RowHeight
+                    $lastVisMr = $mr
+                  }
+                }
+                if ($lastVisMr -gt 0 -and $mergedNeeded -gt $curTotal) {
+                  $deficit = $mergedNeeded - $curTotal
+                  $lastMrObj = $ws.Rows.Item($lastVisMr)
+                  $lastMrObj.RowHeight = [math]::Min(409.0, [double]$lastMrObj.RowHeight + $deficit)
+                }
+              }
+              $scratchCell.Clear() | Out-Null
+            }
+          } catch {}
+        }
+        try { $scratchRowObj.Clear() | Out-Null } catch {}
+        try { $scratchColObj.ColumnWidth = $ws.StandardWidth } catch {}
+      }
+    } catch {}
 
     # Cấu hình in 2 mặt: A4, khổ dọc, vừa chiều rộng (1 trang ngang, tự động trang dọc), lề trên/trái/phải 1 cm (28.35pt), dưới 0.5 cm (14.17pt), không lưới/đầu-chân trang.
     $ps = $ws.PageSetup
@@ -702,7 +881,15 @@ mod tests {
         assert!(EXCEL_COM_SCRIPT.contains("$ps.BottomMargin = 14.17"));
         assert!(EXCEL_COM_SCRIPT.contains("$ps.LeftMargin = 28.35"));
         assert!(EXCEL_COM_SCRIPT.contains("$ps.RightMargin = 28.35"));
-        assert!(EXCEL_COM_SCRIPT.contains("if ($rh -le 16.5 -or [math]::Abs($fitted - $rh) -lt 0.1)"));
+        assert!(EXCEL_COM_SCRIPT.contains("if ($origH -gt 16.5 -and $origH -gt ($fittedBefore + 0.5))"));
+        assert!(EXCEL_COM_SCRIPT.contains("[math]::Round($cw * 0.94, 2)"));
+        assert!(EXCEL_COM_SCRIPT.contains("$scratchCell.NumberFormat = '@'"));
+        assert!(EXCEL_COM_SCRIPT.contains("Set-ColWidthPt $scratchColObj"));
+        assert!(EXCEL_COM_SCRIPT.contains("if ($hasBorder -or $cell.MergeCells -eq $true)"));
+        // Bật WrapText ô chữ trong bảng phải chạy trước khi tắt WrapText ở ô số.
+        let wrap_idx = EXCEL_COM_SCRIPT.find("$cell.WrapText = $true").unwrap();
+        let num_idx = EXCEL_COM_SCRIPT.find("$numCells.ShrinkToFit = $true").unwrap();
+        assert!(wrap_idx < num_idx);
         // Range không được gán qua biểu thức if (PowerShell sẽ unroll thành mảng từng ô).
         assert!(!EXCEL_COM_SCRIPT.contains("$targetRange = if"));
         assert!(EXCEL_COM_SCRIPT.contains("$targetRange.SpecialCells($cellType, 1)"));

@@ -144,3 +144,69 @@ test('column guards reject invalid ranges and exceeding 512 columns',async()=>{
     'SUM($B$2:F5)+SUM(1:5)+"C9"');
   assert.equal(rowFormula('B:D','S1','S1',{axis:'col',action:'delete',start:2,count:3}),'#REF!');
 });
+
+test('hide and unhide columns preserve custom widths, support undo/redo, guard last visible column and roundtrip',async()=>{
+  const sheet1Xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<dimension ref="A1:D2"/>'+
+    '<cols><col min="2" max="2" width="20" customWidth="1"/><col min="3" max="3" width="15" hidden="1" customWidth="1"/></cols>'+
+    '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" t="inlineStr"><is><t>C</t></is></c><c r="D1" t="inlineStr"><is><t>D</t></is></c></row></sheetData>'+
+    '</worksheet>';
+  const [m,id]=await openBook(await buildBook({sheet1Xml}));
+  const initial=await m.sheet(id);
+  assert.equal(initial.widths[3],0);
+  await m.layout(id,{cols:{2:162}});
+  await m.layout(id,{hideCols:[2]});
+  assert.equal((await m.sheet(id)).widths[2],0);
+  await assert.rejects(()=>m.layout(id,{hideCols:[1,4]}),/ít nhất một cột hiển thị/);
+
+  // Export while hidden, reopen, then unhide: both resized B and originally hidden C restore their widths.
+  const bytes=await m.exportBytes(), [re,id2]=await openBook(bytes);
+  assert.equal((await re.sheet(id2)).widths[2],0);
+  assert.equal((await re.sheet(id2)).widths[3],0);
+  await re.layout(id2,{showCols:[2,3]});
+  const shown=await re.sheet(id2);
+  assert.equal(shown.widths[2],162);
+  assert.ok(shown.widths[3]>50);
+
+  // Undo/redo in-session hide/show.
+  await m.layout(id,{showCols:[2]});
+  assert.equal((await m.sheet(id)).widths[2],162);
+  m.undo();
+  assert.equal((await m.sheet(id)).widths[2],0);
+  m.undo();
+  assert.equal((await m.sheet(id)).widths[2],162);
+});
+
+test('move columns reorders cells, widths, hidden flags, intact merges and formulas, blocks split merges, and roundtrips',async()=>{
+  const sheet1Xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<dimension ref="A1:E3"/>'+
+    '<cols><col min="2" max="2" width="22" customWidth="1"/><col min="3" max="3" width="14" hidden="1" customWidth="1"/></cols>'+
+    '<sheetData>'+
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" t="inlineStr"><is><t>C</t></is></c><c r="D1" t="inlineStr"><is><t>D</t></is></c><c r="E1" t="inlineStr"><is><t>E</t></is></c></row>'+
+    '<row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c><c r="C2"><v>3</v></c><c r="D2"><v>4</v></c><c r="E2"><f>B2+SUM(A2:D2)</f><v>12</v></c></row>'+
+    '</sheetData>'+
+    '<mergeCells count="1"><mergeCell ref="B3:C3"/></mergeCells>'+
+    '</worksheet>';
+  const [m,id]=await openBook(await buildBook({sheet1Xml}));
+  // Splitting B3:C3 by moving only B is rejected cleanly.
+  await assert.rejects(()=>m.cols(id,{action:'move',start:2,count:1,dest:5}),/ô gộp/);
+  // Moving B:C together before E keeps the merge, widths, hidden state, and formulas consistent.
+  await m.cols(id,{action:'move',start:2,count:2,dest:5});
+  const after=await m.sheet(id);
+  assert.deepEqual([after.cells.A1.text,after.cells.B1.text,after.cells.C1.text,after.cells.D1.text,after.cells.E1.text],['A','D','B','C','E']);
+  assert.equal(after.widths[4],0); // C (hidden) moved to D (col 4)
+  assert.ok(after.widths[3]>100); // B (width 22) moved to C (col 3)
+  assert.deepEqual(after.merges,[{r1:3,r2:3,c1:3,c2:4}]);
+  assert.equal(after.cells.E2.raw,'=C2+SUM(A2:D2)');
+
+  const bytes=await m.exportBytes(), [re,id2]=await openBook(bytes), reopened=await re.sheet(id2);
+  assert.deepEqual([reopened.cells.A1.text,reopened.cells.B1.text,reopened.cells.C1.text,reopened.cells.D1.text],['A','D','B','C']);
+  assert.equal(reopened.widths[4],0);
+
+  m.undo();
+  assert.equal((await m.sheet(id)).cells.B1.text,'B');
+  m.redo();
+  assert.equal((await m.sheet(id)).cells.C1.text,'B');
+});

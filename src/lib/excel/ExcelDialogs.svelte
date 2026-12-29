@@ -3,6 +3,15 @@
   import { tick } from 'svelte';
   import ColorMenu from '../ColorMenu.svelte';
   import { isSheetDone } from '../sheet-done.js';
+  import { tabColorKey, tabColorName } from '../tab-color-filter.js';
+
+  import { indexFolios, matchingFolios, parseFolioRange } from '../folio-lookup.js';
+  export let model = null;
+  export let onfolio = () => {};
+  let folioText = '', folioLimit = 40;
+  $: folioIndex = modal === 'folio' ? indexFolios(model?.cells || {}) : [];
+  $: folioQuery = modal === 'folio' ? parseFolioRange(folioText) : null;
+  $: folioMatches = matchingFolios(folioIndex, folioQuery);
 
   const FIND_SCOPES = [
     { value: 'sheet', label: 'Sheet hiện tại' },
@@ -15,6 +24,7 @@
   export let info = { sheets: [] };
   export let sheetOptions = [];
   export let doneSheetCount = 0;
+  export let sheetColorStats = { total: 0, uncoloredCount: 0, coloredCount: 0, colors: [] };
   export let sheetStatusFilter = 'all';
   export let matchSheet = 0;
   export let query = '';
@@ -25,6 +35,9 @@
   export let findInfo = '';
 
   export let menuSheet = null;
+  export let menuSheetPdf = null;
+  export let hasPdfFolder = false;
+  export let onfindpdf = () => {};
   export let tabForm = '';
   export let tabValue = '';
   export let tabError = '';
@@ -41,6 +54,7 @@
   export let onselecttabform = () => {};
   export let onsubmittab = () => {};
   export let oncleartabcolor = () => {};
+  export let onbatchcolor = () => {};
   export let ontogglesheetdone = () => {};
   export let onbacktab = () => {};
   export let oninvalidate = () => {};
@@ -58,6 +72,8 @@
   }
 
   export async function showLookup(focusSearch = false) {
+    folioText = '';
+    folioLimit = 40;
     if (lookup && !lookup.open) lookup.showModal();
     if (focusSearch) {
       await tick();
@@ -95,7 +111,8 @@
 
 <dialog
   bind:this={lookup}
-  class:find-dialog={modal === 'find' || modal === 'replace'}
+  class:sheets-dialog={modal === 'sheets'}
+  class:find-dialog={modal === 'find' || modal === 'replace' || modal === 'folio'}
   class:tab-color-dialog={modal === 'tab' && tabForm === 'color'}
   on:cancel={(e) => {
     e.preventDefault();
@@ -107,33 +124,86 @@
   {#if modal === 'sheets'}
     <div class="sheet-head">
       <h3>Tìm và đến sheet</h3>
-      {#if doneSheetCount > 0}<span class="sheet-progress">{doneSheetCount}/{info.sheets.length} xong</span>{/if}
+      <span class="sheet-progress" data-done-count={doneSheetCount}>{sheetColorStats.coloredCount}/{sheetColorStats.total} có màu · {sheetColorStats.uncoloredCount} chưa xong</span>
     </div>
+    {#if sheetColorStats.total > 0}
+      <div class="color-bar" role="img" aria-label={`Phân bố màu tab: ${sheetColorStats.coloredCount} có màu, ${sheetColorStats.uncoloredCount} chưa xong`}>
+        {#each sheetColorStats.colors as c (c.key)}
+          <span
+            class="color-seg"
+            style:width={`${(c.count / sheetColorStats.total) * 100}%`}
+            style:background={c.color}
+            title={`${c.name} (${c.color}): ${c.count} tab (${c.percent}%)`}
+          ></span>
+        {/each}
+        {#if sheetColorStats.uncoloredCount > 0}
+          <span
+            class="color-seg uncolored"
+            style:width={`${(sheetColorStats.uncoloredCount / sheetColorStats.total) * 100}%`}
+            title={`Chưa xong (không màu): ${sheetColorStats.uncoloredCount} tab`}
+          ></span>
+        {/if}
+      </div>
+    {/if}
     <div class="sheet-filters" role="group" aria-label="Lọc tab theo trạng thái">
-      <button type="button" class:active={sheetStatusFilter === 'all'} on:click={() => { sheetStatusFilter = 'all'; matchSheet = 0; }}>Tất cả ({info.sheets.length})</button>
-      <button type="button" class:active={sheetStatusFilter === 'pending'} on:click={() => { sheetStatusFilter = 'pending'; matchSheet = 0; }}>Chưa xong ({info.sheets.length - doneSheetCount})</button>
-      <button type="button" class:active={sheetStatusFilter === 'done'} on:click={() => { sheetStatusFilter = 'done'; matchSheet = 0; }}>Đã xong ({doneSheetCount})</button>
+      <button type="button" class:active={sheetStatusFilter === 'all'} on:click={() => { sheetStatusFilter = 'all'; matchSheet = 0; }}>Tất cả ({sheetColorStats.total})</button>
+      <button type="button" class:active={sheetStatusFilter === 'uncolored'} on:click={() => { sheetStatusFilter = 'uncolored'; matchSheet = 0; }}>
+        <span class="sheet-color-dot empty" aria-hidden="true"></span>Chưa xong ({sheetColorStats.uncoloredCount})
+      </button>
+      <button type="button" class:active={sheetStatusFilter === 'colored'} on:click={() => { sheetStatusFilter = 'colored'; matchSheet = 0; }}>Có màu ({sheetColorStats.coloredCount})</button>
     </div>
-    <input
-      class="search"
-      placeholder="Nhập tên sheet…"
-      aria-label="Tìm tên sheet"
-      bind:this={lookupInput}
-      bind:value={query}
-      on:input={() => (matchSheet = 0)}
-    />
+    {#if sheetColorStats.colors.length > 0}
+      <div class="color-filters" role="group" aria-label="Lọc tab theo màu">
+        {#each sheetColorStats.colors as c (c.key)}
+          {@const filterValue = 'color:' + c.key}
+          <button
+            type="button"
+            class="color-chip"
+            class:active={sheetStatusFilter === filterValue}
+            title={`${c.name} (${c.color}) · ${c.count} tab`}
+            on:click={() => { sheetStatusFilter = sheetStatusFilter === filterValue ? 'all' : filterValue; matchSheet = 0; }}
+          >
+            <span class="sheet-color-dot" style:background={c.color} aria-hidden="true"></span>
+            <span>{c.name}</span>
+            <small>{c.count}</small>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <div class="sheet-search-wrap">
+      <input
+        class="search"
+        placeholder="Nhập tên sheet…"
+        aria-label="Tìm tên sheet"
+        bind:this={lookupInput}
+        bind:value={query}
+        on:input={() => (matchSheet = 0)}
+      />
+      <span class="search-count">{sheetOptions.length}</span>
+    </div>
     <div class="sheetlist">
       {#each sheetOptions as s, i (s.id)}
-        {@const done = isSheetDone(s)}
-        <button class:picked={matchSheet === i} class:done on:click={() => onselectsheet(s.id)}>
+        {@const colorKey = tabColorKey(s.color)}
+        {@const colorName = tabColorName(colorKey)}
+        <button class:picked={matchSheet === i} class:uncolored={!colorKey} on:click={() => onselectsheet(s.id)}>
           <span class="sheet-row-name">
-            {#if s.color}<span class="sheet-color-dot" style:background={s.color} aria-hidden="true"></span>{/if}
+            {#if colorKey}
+              <span class="sheet-color-dot" style:background={colorKey} aria-hidden="true"></span>
+            {:else}
+              <span class="sheet-color-dot empty" aria-hidden="true"></span>
+            {/if}
             <span>{s.name}</span>
           </span>
-          {#if done}<em class="sheet-done-pill">✓ Đã xong</em>{/if}
+          {#if !colorKey}
+            <em class="sheet-status-pill pending">Chưa xong</em>
+          {:else}
+            <em class="sheet-status-pill colored" title={`${colorName} (${colorKey})`}>
+              <span class="mini-dot" style:background={colorKey} aria-hidden="true"></span>{colorName}
+            </em>
+          {/if}
         </button>
       {:else}
-        <p>Không tìm thấy sheet.</p>
+        <p class="sheet-empty">Không tìm thấy sheet.</p>
       {/each}
     </div>
   {:else if modal === 'tab' && menuSheet}
@@ -143,10 +213,13 @@
     </div>
     {#if !tabForm}
       <div class="menu-items">
+        <button disabled={working} on:click={() => onfindpdf(menuSheet.name)}>{menuSheetPdf ? 'Mở PDF khớp (' + menuSheetPdf.name + ')' : hasPdfFolder ? 'Tìm PDF trong thư mục…' : 'Chọn thư mục PDF để tìm…'}</button>
         <button disabled={working || !!tabReason} on:click={ontogglesheetdone}>{isSheetDone(menuSheet) ? 'Bỏ đánh dấu xong (bỏ màu đen)' : 'Đánh dấu xong (tô đen)'}</button>
-        {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab'], ['delete', 'Xóa sheet']] as act}
+        {#each [['rename', 'Đổi tên'], ['clone', 'Nhân bản'], ['move', 'Di chuyển'], ['color', 'Đổi màu tab']] as act}
           <button disabled={working || !!tabReason} on:click={() => onselecttabform(act[0])}>{act[1]}</button>
         {/each}
+        <button disabled={working || !!tabReason} on:click={() => onbatchcolor({ initialFilter: tabColorKey(menuSheet.color) ? 'color:' + tabColorKey(menuSheet.color) : 'uncolored' })}>Đổi màu nhiều tab…</button>
+        <button disabled={working || !!tabReason} on:click={() => onselecttabform('delete')}>Xóa sheet</button>
       </div>
     {:else}
       <form class="tab-form" on:submit|preventDefault={onsubmittab}>
@@ -188,7 +261,7 @@
         {/if}
         <div class="tab-actions" class:tab-color-actions={tabForm === 'color'}>
           <button type="button" disabled={working} on:click={onbacktab}>Quay lại</button>
-          <button type="submit" disabled={working || !!tabReason}>{tabForm === 'delete' ? 'Xóa sheet' : 'Áp dụng'}</button>
+          <button type="submit" class:delete={tabForm === 'delete'} disabled={working || !!tabReason}>{tabForm === 'delete' ? 'Xóa sheet' : 'Áp dụng'}</button>
         </div>
       </form>
     {/if}
@@ -196,6 +269,32 @@
       <p class="row-error" role="alert">{tabError || tabReason}</p>
     {:else if working}
       <p role="status">Đang cập nhật sheet…</p>
+    {/if}
+  {:else if modal === 'folio'}
+    <div class="find-heading">
+      <h3>Dò số tờ</h3>
+      <p>Sheet {model?.name} · Tìm các dòng có tờ hoặc khoảng tờ giao với số bạn nhập.</p>
+    </div>
+    <form class="find-form" on:submit|preventDefault={() => { if (folioMatches.length) onfolio(folioMatches[0].row); }}>
+      <label class="find-field">
+        <span>Số tờ hoặc khoảng tờ</span>
+        <input class="find-input" placeholder="Ví dụ 12, 12a hoặc 10–14" bind:this={lookupInput} bind:value={folioText} on:input={() => folioLimit = 40} />
+      </label>
+    </form>
+    {#if folioText.trim()}
+      <p class="find-status" role="status">{!folioQuery ? 'Nhập số tờ dương hoặc khoảng tờ theo thứ tự tăng.' : folioMatches.length ? folioMatches.length + ' dòng khớp. Enter để đến dòng đầu tiên.' : 'Không tìm thấy tờ trong sheet này.'}</p>
+      {#if folioMatches.length}
+        <div class="sheetlist">
+          {#each folioMatches.slice(0, folioLimit) as item (item.row)}
+            <button class="folio-result" title={item.title} on:click={() => onfolio(item.row)}>
+              <b>F{item.row}</b><span>Tờ {item.label}</span><span>{item.title}</span>
+            </button>
+          {/each}
+          {#if folioMatches.length > folioLimit}
+            <button on:click={() => folioLimit += 40}>Hiện thêm dòng</button>
+          {/if}
+        </div>
+      {/if}
     {/if}
   {:else if modal === 'find' || modal === 'replace'}
     <div class="find-heading">
@@ -223,7 +322,7 @@
       </div>
       <div class="find-actions">
         <button type="button" disabled={working || !query} on:click={() => onsearch('prev')}>← Trước</button>
-        <button class="find-primary" type="submit" disabled={working || !query}>Tìm tiếp →</button>
+        <button type="submit" disabled={working || !query}>Tìm tiếp →</button>
         {#if modal === 'replace'}
           <button type="button" disabled={working || !query || info.readOnly} on:click={() => onsearch('one')}>Thay ô này</button>
           <button type="button" disabled={working || !query || info.readOnly} on:click={() => onsearch('all')}>Thay tất cả</button>
@@ -235,7 +334,15 @@
     </p>
   {/if}
   {#if modal !== 'tab' || !tabForm}
-    <footer><button disabled={working} on:click={oncloselookup}>Đóng</button></footer>
+    <footer class:sheet-foot={modal === 'sheets'}>
+      {#if modal === 'sheets'}<small class="sheet-legend">Không màu: chưa xong · Có màu: đã sửa / đang làm</small>{/if}
+      <div class="foot-actions">
+        {#if modal === 'sheets'}
+          <button type="button" disabled={working || !!tabReason || !info.sheets.length} on:click={() => onbatchcolor({ initialFilter: sheetStatusFilter })}>Đổi màu hàng loạt…</button>
+        {/if}
+        <button disabled={working} on:click={oncloselookup}>Đóng</button>
+      </div>
+    </footer>
   {/if}
 </dialog>
 
@@ -273,11 +380,11 @@
   button,
   .search {
     min-width: 0;
-    background: #fff;
-    border: 1px solid #cbd5de;
-    border-radius: 4px;
-    padding: 3px 7px;
-    height: 27px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius);
+    padding: 3px 8px;
+    height: 28px;
   }
 
   button {
@@ -287,8 +394,8 @@
 
   button:hover:not(:disabled),
   .picked {
-    background: #e6f0f7;
-    border-color: #8aa8bf;
+    background: var(--ui-hover);
+    border-color: var(--ui-accent-line);
   }
 
   button:disabled {
@@ -297,7 +404,7 @@
   }
 
   .row-error {
-    color: #91291a;
+    color: var(--ui-danger);
     max-width: 42ch;
     white-space: normal;
   }
@@ -337,16 +444,16 @@
     width: min(430px, 90vw);
     box-sizing: border-box;
     padding: 18px;
-    border: 1px solid #bbcbd8;
-    border-radius: 9px;
-    color: #23364a;
-    background: #fff;
-    box-shadow: 0 12px 55px #23364a33;
-    font: 13px system-ui, sans-serif;
+    border: 1px solid var(--ui-border-strong);
+    border-radius: var(--ui-radius-popup);
+    color: var(--ui-text);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow);
+    font: inherit;
   }
 
   dialog::backdrop {
-    background: #1c283e33;
+    background: var(--ui-backdrop);
   }
 
   dialog.tab-color-dialog {
@@ -373,7 +480,7 @@
 
   dialog h3 {
     margin: 0 0 13px;
-    font-size: 16px;
+    font-size: var(--fs-head);
   }
 
   .ask-detail {
@@ -383,9 +490,9 @@
     overflow: auto;
     white-space: pre-line;
     overflow-wrap: anywhere;
-    font-size: 12.5px;
+    font-size: var(--fs);
     line-height: 1.5;
-    color: #34495e;
+    color: var(--ui-text);
   }
 
   .search {
@@ -413,31 +520,123 @@
   }
 
   .sheet-progress {
-    font-size: 12px;
-    color: #5e7282;
+    font-size: var(--fs);
+    color: var(--ui-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
+  dialog.sheets-dialog {
+    width: min(520px, 94vw);
+  }
+
+  .color-bar {
+    display: flex;
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--ui-ribbon);
+    border: 1px solid var(--ui-border, #e1e5eb);
+    margin-bottom: 10px;
+  }
+
+  .color-seg {
+    height: 100%;
+    min-width: 3px;
+  }
+
+  .color-seg.uncolored {
+    background: var(--ui-hover);
+  }
+
   .sheet-filters {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 8px;
   }
 
   .sheet-filters button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     height: auto;
-    padding: 3px 9px;
+    padding: 3px 10px;
     border-radius: 999px;
-    font-size: 11.5px;
-    color: #465b6c;
+    font-size: var(--fs-small);
+    color: var(--ui-muted);
   }
 
   .sheet-filters button.active {
-    background: #e2effa;
-    border-color: #8fbbe0;
-    color: #165685;
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent-line, #a7d4ba);
+    color: var(--ui-accent, #107c41);
     font-weight: 600;
+  }
+
+  .color-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+
+  .color-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: var(--fs-small);
+    color: var(--ui-text);
+    background: var(--ui-ribbon);
+    border-color: var(--ui-border);
+  }
+
+  .color-chip small {
+    color: var(--ui-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .color-chip.active {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent, #107c41);
+    color: var(--ui-accent-hover, #0d6635);
+    font-weight: 600;
+  }
+
+  .color-chip.active small {
+    color: var(--ui-accent-hover, #0d6635);
+  }
+
+  .sheet-search-wrap {
+    position: relative;
+    margin: 2px 0 8px;
+  }
+
+  .sheet-search-wrap .search {
+    margin: 0;
+    padding-right: 42px;
+    height: 30px;
+  }
+
+  .search-count {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+    color: var(--ui-muted);
+    pointer-events: none;
+  }
+
+  .sheetlist {
+    border: 1px solid var(--ui-border, #e1e5eb);
+    border-radius: 6px;
+    padding: 2px;
   }
 
   .sheetlist button {
@@ -446,17 +645,32 @@
     justify-content: space-between;
     gap: 8px;
     text-align: left;
-    border: 0;
+    border: 1px solid transparent;
   }
 
-  .sheetlist button.done {
-    color: #27303a;
+  .sheetlist .folio-result { justify-content: flex-start; flex-shrink: 0; }
+  .folio-result span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-muted); }
+  .sheetlist button.picked {
+    background: var(--ui-accent-soft, #e6f4ec);
+    border-color: var(--ui-accent-line, #a7d4ba);
+    color: var(--ui-accent-hover, #0d6635);
+  }
+
+  .sheetlist button.uncolored {
+    color: var(--ui-text);
+  }
+
+  .sheet-empty {
+    margin: 12px;
+    text-align: center;
+    color: var(--ui-muted);
+    font-size: var(--fs);
   }
 
   .sheet-row-name {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -464,21 +678,75 @@
 
   .sheet-color-dot {
     flex: none;
-    width: 8px;
-    height: 8px;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    border: 1px solid #94a3b8;
+    border: 1px solid #00000026;
+    box-sizing: border-box;
+  }
+
+  .sheet-color-dot.empty {
+    background: transparent;
+    border: 1.5px dashed #8a99a8;
+  }
+
+  .sheet-status-pill {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-style: normal;
+    font-size: var(--fs-small);
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .sheet-status-pill.pending {
+    background: var(--ui-warm-soft);
+    color: var(--ui-warm);
+    border: 1px solid var(--ui-border-strong);
+  }
+
+  .sheet-status-pill.colored {
+    background: var(--ui-ribbon);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-border);
+  }
+
+  .mini-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid #00000026;
   }
 
   .sheet-done-pill {
     flex: none;
     font-style: normal;
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 1px 6px;
     border-radius: 10px;
-    background: #e5e7eb;
-    color: #111827;
+    background: var(--ui-hover);
+    color: var(--ui-text);
+  }
+
+  footer.sheet-foot {
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .foot-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sheet-legend {
+    color: var(--ui-muted);
+    font-size: var(--fs-small);
   }
 
   .menu-items {
@@ -505,20 +773,19 @@
     max-width: 92vw;
     max-height: 90vh;
     overflow: auto;
-    padding: 22px 24px;
-    border-radius: 12px;
+    padding: 18px;
   }
 
   .find-heading h3 {
-    font-size: 19px;
+    font-size: var(--fs-head);
     margin: 0 0 4px;
-    color: #233e52;
+    color: var(--ui-text);
   }
 
   .find-heading p {
     margin: 0;
-    color: #647585;
-    font-size: 12px;
+    color: var(--ui-muted);
+    font-size: var(--fs);
   }
 
   .find-form {
@@ -534,17 +801,17 @@
     gap: 5px;
     min-width: 0;
     font-weight: 600;
-    color: #344c5e;
+    color: var(--ui-text);
   }
 
   .find-field input {
     width: 100%;
     min-width: 0;
-    min-height: 36px;
+    min-height: 32px;
     padding: 7px 10px;
     border-radius: 6px;
     font-weight: 400;
-    background: #fff;
+    background: var(--ui-surface);
   }
 
   .find-options {
@@ -552,8 +819,8 @@
     flex-wrap: wrap;
     gap: 8px 20px;
     padding: 10px 12px;
-    background: #f5f8fa;
-    border: 1px solid #e1e8ed;
+    background: var(--ui-ribbon);
+    border: 1px solid var(--ui-border);
     border-radius: 7px;
   }
 
@@ -567,7 +834,7 @@
 
   .find-options input {
     margin: 0;
-    accent-color: #286d57;
+    accent-color: var(--ui-accent);
   }
 
   .find-actions {
@@ -577,38 +844,48 @@
   }
 
   .find-actions button {
-    min-height: 35px;
+    min-height: 32px;
     border-radius: 6px;
     padding: 6px 10px;
     white-space: normal;
   }
 
-  .find-actions .find-primary {
-    background: #286d57;
+  dialog button[type="submit"] {
+    background: var(--ui-action);
     color: #fff;
-    border-color: #286d57;
+    border-color: var(--ui-action);
     font-weight: 600;
   }
 
-  .find-actions .find-primary:hover:enabled {
-    background: #215a49;
-    border-color: #215a49;
+  dialog button[type="submit"]:hover:enabled {
+    background: var(--ui-action-hover);
+    border-color: var(--ui-action-hover);
+  }
+
+  dialog button.delete[type="submit"] {
+    background: var(--ui-danger-action);
+    border-color: var(--ui-danger-action);
+  }
+
+  dialog button.delete[type="submit"]:hover:enabled {
+    background: var(--ui-danger-action-hover);
+    border-color: var(--ui-danger-action-hover);
   }
 
   .find-status {
     min-height: 38px;
     margin: 14px 0 0;
     padding: 10px 12px;
-    background: #f0f5f6;
+    background: var(--ui-ribbon);
     border-radius: 6px;
-    color: #455f70;
+    color: var(--ui-muted);
     overflow-wrap: anywhere;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .find-dialog footer {
     padding: 12px 0 0;
-    border-top: 1px solid #e2e8ed;
+    border-top: 1px solid var(--ui-border);
     margin-top: 15px;
   }
 

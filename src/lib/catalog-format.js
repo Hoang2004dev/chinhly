@@ -1,5 +1,67 @@
+import { tabColorKey } from './tab-color-filter.js';
+
 // Văn bản và logic hiển thị cho tính năng "Chuẩn hóa định dạng mục lục" (mẫu 01-01).
 export const CATALOG_COLUMN_WIDTHS = Object.freeze([46, 140, 100, 310, 110, 75, 70]);
+
+export const CATALOG_FORMAT_STORAGE_KEY = 'doi-chieu.catalogFormatOptions.v1';
+
+export const CATALOG_FORMAT_DEFAULTS = Object.freeze({
+  removeEmptyRows: true,
+  trimGrid: true,
+  blackText: true,
+  whiteBackground: false,
+  hideExtraCols: false,
+  showExtraCols: false,
+  clearNotes: false,
+});
+
+const OPTION_KEYS = Object.keys(CATALOG_FORMAT_DEFAULTS);
+
+export function normalizeCatalogFormatOptions(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const key of OPTION_KEYS) {
+    out[key] = typeof src[key] === 'boolean' ? src[key] : CATALOG_FORMAT_DEFAULTS[key];
+  }
+  if (out.hideExtraCols && out.showExtraCols) out.showExtraCols = false;
+  return out;
+}
+
+export function sameCatalogFormatOptions(a, b) {
+  const left = normalizeCatalogFormatOptions(a);
+  const right = normalizeCatalogFormatOptions(b);
+  return OPTION_KEYS.every(key => left[key] === right[key]);
+}
+
+export function loadCatalogFormatOptions(storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem?.(CATALOG_FORMAT_STORAGE_KEY);
+    return raw ? normalizeCatalogFormatOptions(JSON.parse(raw)) : { ...CATALOG_FORMAT_DEFAULTS };
+  } catch {
+    return { ...CATALOG_FORMAT_DEFAULTS };
+  }
+}
+
+export function saveCatalogFormatOptions(options, storage = globalThis.localStorage) {
+  const normalized = normalizeCatalogFormatOptions(options);
+  try {
+    storage?.setItem?.(CATALOG_FORMAT_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {}
+  return normalized;
+}
+
+export function catalogFormatOptionsSummary(options) {
+  const o = normalizeCatalogFormatOptions(options);
+  const parts = [];
+  if (o.removeEmptyRows) parts.push('xóa hàng trống');
+  if (o.trimGrid) parts.push('cắt thừa');
+  if (o.hideExtraCols) parts.push('ẩn cột H+');
+  else if (o.showExtraCols) parts.push('hiện cột H+');
+  if (o.blackText) parts.push('chữ đen');
+  if (o.whiteBackground) parts.push('nền trắng');
+  if (o.clearNotes) parts.push('xóa ghi chú');
+  return parts.length ? parts.join(' · ') : 'chỉ định dạng mẫu 01-01';
+}
 
 /** Phần định dạng giống nhau ở mọi sheet: chỉ giải thích một lần, không lặp lại theo từng sheet. */
 export const CATALOG_STANDARD = Object.freeze([
@@ -42,6 +104,23 @@ export function catalogFormatBrief(r) {
   return parts.join(' · ');
 }
 
+/** Thông báo ngắn gọn cho lệnh format nhanh 1 sheet (Ctrl+Alt+F). */
+export function quickCatalogFormatStatus(sheetName, result, liveSync = false) {
+  const label = sheetName ? `“${sheetName}”` : 'hiện tại';
+  if (!result) return { ok: false, text: `Không nhận được kết quả chuẩn hóa cho sheet ${label}.` };
+  if (result.status === 'ok') {
+    const brief = result.report ? catalogFormatBrief(result.report) : 'đã cập nhật định dạng';
+    const warnings = result.report?.warnings || [];
+    const warnNote = warnings.length ? ` (${warnings.length} lưu ý: ${warnings[0]})` : '';
+    const saveNote = liveSync ? '' : ' Nhấn Ctrl+S để lưu, Ctrl+Z để hoàn tác.';
+    return { ok: true, text: `Đã format nhanh sheet ${label}: ${brief}.${warnNote}${saveNote}` };
+  }
+  if (result.status === 'skipped') {
+    return { ok: false, text: `Không format nhanh được sheet ${label}: ${result.message || 'Sheet không đúng mẫu 01-01.'}` };
+  }
+  return { ok: false, text: `Lỗi format nhanh sheet ${label}: ${result.message || 'Không xác định.'}` };
+}
+
 /** ready | warn | skipped | error | pending */
 export function resultGroup(result) {
   if (!result) return 'pending';
@@ -56,11 +135,13 @@ export function groupCounts(tabs, results) {
   return count;
 }
 
-/** Tab được phép chọn; ô tìm kiếm chỉ lọc phần hiển thị nên được truyền riêng. */
-export function eligibleTabs(tabs, { digitsOnly = true, skipHidden = false, query = '' } = {}) {
+/** Tab được phép chọn; ô tìm kiếm và bộ lọc màu chỉ lọc phần hiển thị nên được truyền riêng. */
+export function eligibleTabs(tabs, { digitsOnly = true, skipHidden = false, query = '', tabColors = null } = {}) {
   const q = query.trim().toLocaleLowerCase('vi');
+  const colorSet = tabColors == null ? null : new Set([...tabColors].map(tabColorKey));
   return tabs.filter(t => (!digitsOnly || /^\d/.test(t.name)) && (!skipHidden || !t.hidden)
-    && (!q || t.name.toLocaleLowerCase('vi').includes(q)));
+    && (!q || t.name.toLocaleLowerCase('vi').includes(q))
+    && (!colorSet || colorSet.has(tabColorKey(t.color))));
 }
 
 /** Bấm chọn một tab; giữ Shift để áp dụng cho cả dãy từ lần bấm trước. */

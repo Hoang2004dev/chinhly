@@ -7,8 +7,22 @@ const threaded='http://schemas.microsoft.com/office/2017/10/relationships/thread
 const taskType='http://schemas.microsoft.com/office/2019/04/relationships/documenttask';
 const noteTypes=new Set([office+'comments',strict+'comments',threaded,taskType]);
 const elements=node=>node.children.filter(n=>n?.name);
-function unsupported(reason,op){throw Error('Chưa thể chèn/xóa '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');}
-function moved(n,{start,count,action}){
+function unsupported(reason,op){
+  const verb=op?.action==='move'?'di chuyển':'chèn/xóa';
+  throw Error('Chưa thể '+verb+' '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');
+}
+function moved(n,{start,count,action,dest}){
+  if(action==='move'){
+    const end=start+count-1;
+    if(dest>end){
+      if(n>=start&&n<=end)return n+(dest-1-end);
+      if(n>end&&n<dest)return n-count;
+      return n;
+    }
+    if(n>=dest&&n<start)return n+count;
+    if(n>=start&&n<=end)return n-(start-dest);
+    return n;
+  }
   if(n<start)return n;
   if(action==='insert')return n+count;
   return n>=start+count?n-count:null;
@@ -21,7 +35,7 @@ function relationshipPath(sheet,rel){
   if(rel.attrs.TargetMode && rel.attrs.TargetMode!=='Internal')unsupported('ghi chú có liên kết bên ngoài');
   return resolvePart(sheet.path,rel.attrs.Target);
 }
-async function partsArePrivate(model,sheet,paths){
+export async function partsArePrivate(model,sheet,paths){
   // A comment part belongs to one worksheet. Never move/remove it for two owners.
   if(sheet.path!==sheet.source){
     if(paths.some(p=>!sheet.noteParts?.has(p)))unsupported('ghi chú của bản sao có liên kết dùng chung');
@@ -41,7 +55,8 @@ async function partsArePrivate(model,sheet,paths){
     }
     model.noteOwners=owners;
   }
-  for(const path of paths)if(model.noteOwners.get(path)!==sheet.source||model.zip.file(relFile(path)))
+  // Parts added in this session exist only in this sheet's overlay.
+  for(const path of paths.filter(p=>model.zip.file(p)||!sheet.noteParts?.has(p)))if(model.noteOwners.get(path)!==sheet.source||model.zip.file(relFile(path)))
     unsupported('ghi chú có quan hệ dùng chung hoặc có dữ liệu đính kèm');
 }
 function moveRecords(doc,kind,op,refs){

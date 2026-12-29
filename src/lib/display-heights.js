@@ -2,15 +2,11 @@ import { offsets } from './grid-model.js';
 
 export const GOOGLE_DEFAULT_ROW_HEIGHT = 21;
 
-export function fixedDisplayRows(heights, manualHeights, googleSheet) {
+// Only rows explicitly resized by the user stay locked. Stored row heights from
+// Excel or Google Sheets (e.g. 20px from imported .xlsx or server autoResize)
+// act as minima so wrapped text and larger fonts are never clipped vertically.
+export function fixedDisplayRows(heights, manualHeights) {
   const fixed = new Set();
-  if (googleSheet) {
-    // Sheets returns 21px for automatically sized rows even when wrapped text
-    // makes the web grid display three or more lines.
-    for (const [row, pixels] of Object.entries(heights || {})) {
-      if (pixels !== GOOGLE_DEFAULT_ROW_HEIGHT) fixed.add(Number(row));
-    }
-  }
   for (const [row, pixels] of manualHeights || []) {
     if (Math.abs((heights?.[row] ?? -1) - pixels) < 1) fixed.add(row);
   }

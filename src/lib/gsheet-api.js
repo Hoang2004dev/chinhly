@@ -5,6 +5,18 @@ export async function googleAuthStatus() {
   return invoke('google_auth_status');
 }
 
+export async function googleOAuthSignIn() {
+  return invoke('google_oauth_sign_in');
+}
+
+export async function googleOAuthCancel() {
+  return invoke('google_oauth_cancel');
+}
+
+export async function googleOAuthSignOut() {
+  return invoke('google_oauth_sign_out');
+}
+
 export async function googleSaveServiceAccountConfig(rawInput) {
   return invoke('google_save_service_account_config', { rawInput });
 }
@@ -69,6 +81,21 @@ export async function gsheetFormatCatalog(spreadsheetId, sheetId, sheetTitle, op
   return invoke('gsheet_format_catalog', { spreadsheetId, sheetId, sheetTitle, options, apply });
 }
 
+// Cả nhóm tab chỉ tốn 1 yêu cầu đọc và 1 yêu cầu ghi.
+export async function gsheetFormatCatalogs(spreadsheetId, tabs, options, apply) {
+  return invoke('gsheet_format_catalogs', { spreadsheetId, tabs, options, apply });
+}
+
+// Tạo một tab mới từ một file Excel. Rust từ chối nếu đã có tab cùng tên.
+export function gsheetUploadExcel(spreadsheetId, upload) {
+  return invoke('gsheet_upload_excel', { spreadsheetId, upload });
+}
+
+// Danh sách tên tab tối giản (gồm cả tab ẩn) để kiểm tra trùng tên nhanh khi đẩy Excel.
+export async function gsheetTabNames(spreadsheetId) {
+  return invoke('gsheet_tab_names', { spreadsheetId });
+}
+
 // In 2 mặt: tất cả tab (kể cả tab ẩn), xuất PDF từng tab, xóa màu tab đỏ đã in, lưu PDF đã ghép.
 export async function gsheetPrintTabs(spreadsheetId) {
   return invoke('gsheet_print_tabs', { spreadsheetId });
@@ -81,6 +108,10 @@ export async function gsheetExportPdf(spreadsheetId, sheetId) {
 
 export async function gsheetClearTabColors(spreadsheetId, items) {
   return invoke('gsheet_clear_tab_colors', { spreadsheetId, items });
+}
+
+export async function gsheetBatchTabColors(spreadsheetId, items, targetColor) {
+  return invoke('gsheet_batch_tab_colors', { spreadsheetId, items, targetColor });
 }
 
 export async function savePdfFile(bytes, fileName) {

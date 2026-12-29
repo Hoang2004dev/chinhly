@@ -712,7 +712,7 @@
     padding: 0;
     background: #fff;
     color: #1e293b;
-    font: 13px system-ui, -apple-system, sans-serif;
+    font: inherit;
     box-shadow: 0 24px 60px #0f172a42;
   }
 
@@ -750,13 +750,13 @@
 
   h3 {
     margin: 0;
-    font-size: 16px;
+    font-size: var(--fs-head);
     font-weight: 700;
     color: #0f172a;
   }
 
   .env-badge {
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 2px 8px;
     border-radius: 999px;
@@ -772,7 +772,7 @@
   }
 
   .saved-ignore-badge {
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 2px 8px;
     border-radius: 999px;
@@ -783,7 +783,7 @@
 
   .audit-sub {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: var(--fs);
     color: #64748b;
   }
 
@@ -832,7 +832,7 @@
     border-radius: 5px;
     background: transparent;
     color: #475569;
-    font-size: 12.5px;
+    font-size: var(--fs);
     font-weight: 500;
   }
 
@@ -876,7 +876,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs);
     font-weight: 600;
     color: #475569;
   }
@@ -887,13 +887,13 @@
   }
 
   .range-err {
-    font-size: 12px;
+    font-size: var(--fs);
     font-weight: 600;
     color: #b91c1c;
   }
 
   .range-count {
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 2px 8px;
     border-radius: 999px;
@@ -910,7 +910,7 @@
   }
 
   .col-label {
-    font-size: 12px;
+    font-size: var(--fs);
     font-weight: 600;
     color: #475569;
     margin-right: 2px;
@@ -920,7 +920,7 @@
     height: 24px;
     padding: 0 9px;
     border-radius: 999px;
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     color: #334155;
     background: #fff;
     border: 1px solid #cbd5e1;
@@ -956,7 +956,7 @@
   }
 
   .progress-label {
-    font-size: 12px;
+    font-size: var(--fs);
     color: #1e40af;
     white-space: nowrap;
     overflow: hidden;
@@ -973,7 +973,7 @@
     margin: 0;
     padding: 6px 10px;
     border-radius: 6px;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .audit-error {
@@ -1018,12 +1018,12 @@
   }
 
   .kpi-label {
-    font-size: 11px;
+    font-size: var(--fs-small);
     color: #64748b;
   }
 
   .kpi-val {
-    font-size: 15px;
+    font-size: var(--fs-head);
     font-variant-numeric: tabular-nums;
     color: #0f172a;
   }
@@ -1062,7 +1062,7 @@
     background: #e0f2fe;
     border: 1px solid #7dd3fc;
     color: #0369a1;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .results-toolbar {
@@ -1084,7 +1084,7 @@
     height: 26px;
     padding: 0 10px;
     border-radius: 999px;
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     color: #475569;
   }
 
@@ -1112,13 +1112,13 @@
     border: 1px solid #cbd5e1;
     border-radius: 6px;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs);
   }
 
   .tool-mini {
     height: 28px;
     padding: 0 9px;
-    font-size: 11.5px;
+    font-size: var(--fs-small);
   }
 
   .restore-all-btn {
@@ -1151,12 +1151,12 @@
   }
 
   .empty-state strong {
-    font-size: 14px;
+    font-size: var(--fs-head);
     color: #334155;
   }
 
   .empty-state span {
-    font-size: 12.5px;
+    font-size: var(--fs);
     line-height: 1.45;
   }
 
@@ -1204,12 +1204,12 @@
   }
 
   .sheet-title {
-    font-size: 13px;
+    font-size: var(--fs);
     color: #0f172a;
   }
 
   .chip {
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 600;
     padding: 1px 8px;
     border-radius: 999px;
@@ -1304,7 +1304,7 @@
     flex: none;
     min-width: 40px;
     text-align: center;
-    font-size: 11px;
+    font-size: var(--fs-small);
     font-weight: 700;
     padding: 2px 6px;
     border-radius: 4px;
@@ -1336,20 +1336,20 @@
   }
 
   .issue-msg {
-    font-size: 12.5px;
+    font-size: var(--fs);
     font-weight: 600;
     color: #0f172a;
     white-space: normal;
   }
 
   .issue-cat {
-    font-size: 11px;
+    font-size: var(--fs-small);
     color: #64748b;
   }
 
   .issue-sample {
     margin-top: 2px;
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     color: #64748b;
     white-space: nowrap;
     overflow: hidden;
@@ -1360,7 +1360,7 @@
     flex: none;
     height: 25px;
     padding: 0 9px;
-    font-size: 11.5px;
+    font-size: var(--fs-small);
     border-radius: 5px;
   }
 
@@ -1389,7 +1389,7 @@
     background: #fff5f5;
     border-top: 1px solid #fecaca;
     color: #7f1d1d;
-    font-size: 12px;
+    font-size: var(--fs);
     flex: none;
   }
 
@@ -1421,7 +1421,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs);
     color: #334155;
     cursor: pointer;
   }

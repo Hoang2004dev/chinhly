@@ -18,8 +18,8 @@
   <div class="actions"><small>Enter: nhận · Shift+Enter: xuống dòng · Esc: hủy</small><button type="button" disabled={saving} on:click={oncancel}>Hủy</button><button type="button" class="primary" disabled={saving} on:click={onapply}>{saving?'Đang ghi…':'Nhận sửa'}</button></div>
 </div>
 <style>
-.inline-editor{background:#fff;border:1px solid #92aca1;border-radius:6px;padding:7px 8px;color:#213444;font:12px/1.4 "Segoe UI",sans-serif;white-space:normal;box-shadow:0 2px 9px #0003}
-textarea{display:block;width:100%;min-width:0;box-sizing:border-box;resize:vertical;font:inherit;font-size:15px;margin:5px 0;padding:5px 6px}
-.editor-caption{font-weight:600;overflow-wrap:anywhere}.error{color:#9e261c}
-.actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px}.actions small{flex:1;min-width:130px;color:#5c6e7d;font-size:11px}
+.inline-editor{background:var(--ui-surface);border:1px solid var(--ui-accent-line);border-radius:6px;padding:7px 8px;color:var(--ui-text);font: inherit;white-space:normal;box-shadow:0 2px 9px #0003}
+textarea{display:block;width:100%;min-width:0;box-sizing:border-box;resize:vertical;font:inherit;font-size:var(--fs-head);margin:5px 0;padding:5px 6px}
+.editor-caption{font-weight:600;overflow-wrap:anywhere}.error{color:var(--ui-danger)}
+.actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px}.actions small{flex:1;min-width:130px;color:var(--ui-muted);font-size:var(--fs-small)}
 </style>
