@@ -15,6 +15,7 @@
     countFolderPdfMarks
   } from '../pdf/pdf-folder.js';
   import { clampMenuPosition } from '../ui/popover.js';
+  import { formatShortcut as fmtKey } from '../keys.js';
 
   export let folderName = '';
   export let entries = [];
@@ -30,8 +31,6 @@
   export let onrefresh = () => {};
   export let onselect = () => {};
   export let onmarkchange = () => {};
-
-  const fmtKey = (k) => String(k || '').replace('Mod', 'Ctrl');
 
   let strip;
   let lastReveal = '';

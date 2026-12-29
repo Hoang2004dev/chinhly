@@ -1,10 +1,15 @@
 <script>
   import { tick } from 'svelte';
+  import {cancelableOpen} from './cancelable-open.js';
   import {
     gsheetAuthStatus,
     gsheetSelectServiceAccount,
-    gsheetRecentList
+    gsheetRecentList,
+    gsheetListTargetTabs
   } from './files.js';
+  import {
+    classifyFiles
+  } from './excel-upload.js';
   import {
     suggestPushTabName,
     extractSpreadsheetIdFromInput,
@@ -47,17 +52,59 @@
   let overwrite = false;
   let catalogFormat = false;
   let busy = false;
+  let openingController=null, openCanCancel=false, openProgress='';
   let pushProgressText = '';
   let issue = '';
   let notice = '';
   let copiedEmail = false;
   let copiedLink = false;
   let lastPushResult = null;
+  let recentQuery = '';
+  let targetTabsState = { urlKey: '', title: '', tabs: null, loading: false, error: '' };
+  const RECENT_PIN_KEY = 'doi-chieu.pinnedRecentSheets.v1';
+  let pinnedRecentIds = loadPinnedRecentIds();
+
+  function loadPinnedRecentIds() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RECENT_PIN_KEY) || '[]');
+      return Array.isArray(raw) ? raw.filter(Boolean) : [];
+    } catch { return []; }
+  }
+  function togglePinRecent(id) {
+    pinnedRecentIds = pinnedRecentIds.includes(id)
+      ? pinnedRecentIds.filter(x => x !== id)
+      : [id, ...pinnedRecentIds];
+    try { localStorage.setItem(RECENT_PIN_KEY, JSON.stringify(pinnedRecentIds)); } catch {}
+  }
 
   $: visibleSheets = (Array.isArray(sheets) ? sheets : []).filter(s => s && s.visible !== false);
   $: canPush = hasWorkbook || (Array.isArray(folderEntries) && folderEntries.length > 0);
   $: selectedSheetSet = new Set(selectedSheetIds);
   $: selectedFolderSet = new Set(selectedFolderIds);
+  $: filteredRecent = (() => {
+    const q = String(recentQuery || '').trim().toLocaleLowerCase('vi');
+    const pinSet = new Set(pinnedRecentIds);
+    const list = recent.filter(item =>
+      !q ||
+      String(item.title || '').toLocaleLowerCase('vi').includes(q) ||
+      String(item.spreadsheetId || '').toLowerCase().includes(q)
+    );
+    return [...list].sort((a, b) => Number(pinSet.has(b.spreadsheetId)) - Number(pinSet.has(a.spreadsheetId)));
+  })();
+  $: pushTargetId = extractSpreadsheetIdFromInput(pushUrl) || String(pushUrl || '').trim();
+  $: matchingTargetTabs = targetTabsState.urlKey && targetTabsState.urlKey === pushTargetId ? targetTabsState.tabs : null;
+  $: sheetStatusById = new Map(
+    classifyFiles(
+      visibleSheets.map(s => ({ id: s.id, name: s.name, tabName: s.name, checkExt: false })),
+      matchingTargetTabs
+    ).map(x => [x.id, x])
+  );
+  $: folderStatusById = new Map(
+    classifyFiles(
+      (folderEntries || []).map(e => ({ id: e.id, name: e.name })),
+      matchingTargetTabs
+    ).map(x => [x.id, x])
+  );
 
   export async function showDialog(initialMode = 'open') {
     mode = initialMode === 'push' && canPush ? 'push' : 'open';
@@ -159,12 +206,20 @@
     busy = true;
     issue = '';
     notice = '';
+    const controller=new AbortController();
+    openingController=controller;openCanCancel=true;openProgress='Đang chuẩn bị mở Google Sheets…';
     try {
-      await onopen(link);
-      dialog.close();
+      const opened=await cancelableOpen(controller.signal,()=>onopen(link,{
+        signal:controller.signal,
+        onProgress:text=>{if(!controller.signal.aborted)openProgress=text;},
+        onReady:()=>{openCanCancel=false;openProgress='Đang hiển thị bảng…';}
+      }));
+      if(opened!==false)dialog.close();
     } catch (e) {
-      issue = String(e?.message || e);
+      if(controller.signal.aborted)notice='Đã hủy mở Google Sheets. Bạn có thể thử lại hoặc đóng cửa sổ này.';
+      else issue = String(e?.message || e);
     } finally {
+      if(openingController===controller){openingController=null;openCanCancel=false;openProgress='';}
       busy = false;
     }
   }
@@ -202,6 +257,35 @@
 
   function removePinnedLink(idOrUrl) {
     savedLinks = removeSavedPushLink(idOrUrl);
+  }
+
+  async function checkTargetTabs() {
+    const link = String(pushUrl || '').trim();
+    if (!link) {
+      issue = 'Hãy nhập hoặc dán link Google Sheets đích trước khi kiểm tra tab.';
+      return;
+    }
+    if (!auth.configured) {
+      issue = 'Chưa có tệp khóa Service Account (.json).';
+      return;
+    }
+    const urlKey = extractSpreadsheetIdFromInput(link) || link;
+    targetTabsState = { urlKey, title: '', tabs: null, loading: true, error: '' };
+    issue = '';
+    try {
+      const res = await gsheetListTargetTabs(link);
+      targetTabsState = {
+        urlKey,
+        title: res.title || '',
+        tabs: Array.isArray(res.tabs) ? res.tabs : [],
+        loading: false,
+        error: ''
+      };
+      notice = `Đã đọc nhanh ${res.tabs?.length || 0} tab trên “${res.title || urlKey}”.`;
+    } catch (e) {
+      targetTabsState = { urlKey, title: '', tabs: null, loading: false, error: String(e?.message || e) };
+      issue = targetTabsState.error;
+    }
   }
 
   async function submitPush() {
@@ -260,7 +344,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="gsheets-dialog" aria-labelledby="gsheets-dialog-title">
+<dialog bind:this={dialog} class="gsheets-dialog" aria-labelledby="gsheets-dialog-title" on:cancel={e=>{if(busy){e.preventDefault();if(openingController&&openCanCancel)openingController.abort();}}}>
   <div class="dlg-head">
     <h2 id="gsheets-dialog-title">Google Sheets</h2>
     <button type="button" class="close-x" disabled={busy} aria-label="Đóng hộp thoại" on:click={() => dialog.close()}>✕</button>
@@ -328,7 +412,11 @@
         <button type="submit" class="primary" disabled={busy}>
           {busy ? 'Đang mở…' : 'Mở bảng tính'}
         </button>
+        {#if openingController}
+          <button type="button" disabled={!openCanCancel} on:click={()=>openingController?.abort()}>Hủy mở</button>
+        {/if}
       </div>
+      {#if openProgress}<p class="hint" role="status">{openProgress}</p>{/if}
       <small class="hint">Nếu liên kết có <code>#gid=...</code>, ứng dụng sẽ tự động mở đúng tab đó. Sửa ô trên bảng hoặc bằng <b>Chữ nổi</b> rồi nhấn <kbd>Ctrl+S</kbd> để lưu trực tiếp lên Google Sheets.</small>
 
       {#if activeSourceKind === 'google' && currentGoogleUrl}
@@ -342,18 +430,26 @@
 
       {#if recent.length}
         <div class="recent-section">
-          <div class="recent-title">Bảng tính Google Sheets gần đây</div>
+          <div class="recent-head">
+            <span class="recent-title">Bảng tính Google Sheets gần đây ({recent.length})</span>
+            <input type="search" class="recent-search" bind:value={recentQuery} placeholder="Tìm theo tên hoặc ID…" aria-label="Tìm bảng tính gần đây" />
+          </div>
           <div class="recent-list">
-            {#each recent as item (item.spreadsheetId)}
-              <div class="recent-item">
+            {#each filteredRecent as item (item.spreadsheetId)}
+              {@const pinned = pinnedRecentIds.includes(item.spreadsheetId)}
+              <div class="recent-item" class:pinned>
+                <button type="button" class="mini pin-btn" class:pinned title={pinned ? 'Bỏ ghim' : 'Ghim lên đầu'} aria-pressed={pinned} on:click={() => togglePinRecent(item.spreadsheetId)}>★</button>
                 <div class="recent-meta">
                   <strong title={item.title}>{item.title || item.spreadsheetId}</strong>
                   <small title={item.url}>{item.spreadsheetId}{item.gid !== null && item.gid !== undefined ? ` · gid=${item.gid}` : ''}</small>
                 </div>
+                <button type="button" class="mini" disabled={busy} title="Sao chép link" on:click={() => copyText(item.url || item.spreadsheetId, 'link')}>Chép</button>
                 <button type="button" disabled={busy} on:click={() => { openUrl = item.url || item.spreadsheetId; submitOpen(openUrl); }}>
                   Mở
                 </button>
               </div>
+            {:else}
+              <p class="hint" style="padding:8px 10px;margin:0">Không có bảng tính khớp từ khóa.</p>
             {/each}
           </div>
         </div>
@@ -370,6 +466,9 @@
       <div class="field-head">
         <label class="field-label" for="gsheet-push-url">Liên kết hoặc mã ID Google Sheets đích</label>
         <div class="url-mini-actions">
+          <button type="button" class="mini" disabled={busy || targetTabsState.loading || !pushUrl} on:click={checkTargetTabs} title="Đọc nhanh tên tab trên bảng tính đích để kiểm tra trùng trước khi đẩy">
+            {targetTabsState.loading ? 'Đang kiểm tra…' : 'Kiểm tra tab đích'}
+          </button>
           <button type="button" class="mini" disabled={busy} on:click={pastePushUrl} title="Dán link từ bộ nhớ tạm">Dán link</button>
           {#if pushUrl}
             <button type="button" class="mini" disabled={busy} on:click={() => { pushUrl = ''; targetInput?.focus(); }} title="Xóa để nhập link khác">Xóa</button>
@@ -471,9 +570,15 @@
                 </div>
                 <div class="picker-list">
                   {#each visibleSheets as s (s.id)}
-                    <label class="picker-item">
+                    {@const st = sheetStatusById.get(s.id)}
+                    <label class="picker-item" title={st?.reason || s.name}>
                       <input type="checkbox" checked={selectedSheetSet.has(s.id)} on:change={() => { selectedSheetIds = toggleChoice(selectedSheetIds, s.id); }} />
                       <span>{s.name}</span>
+                      {#if st && st.status !== 'unknown'}
+                        <em class="tab-badge" class:exists={st.status === 'exists'} class:new={st.status === 'new'} class:bad={st.status === 'invalid' || st.status === 'repeat'}>
+                          {st.status === 'new' ? 'Mới' : st.status === 'exists' ? 'Đã có' : 'Lỗi'}
+                        </em>
+                      {/if}
                     </label>
                   {/each}
                 </div>
@@ -499,9 +604,15 @@
               </div>
               <div class="picker-list">
                 {#each folderEntries as entry (entry.id)}
-                  <label class="picker-item">
+                  {@const st = folderStatusById.get(entry.id)}
+                  <label class="picker-item" title={st?.reason || entry.name}>
                     <input type="checkbox" checked={selectedFolderSet.has(entry.id)} on:change={() => { selectedFolderIds = toggleChoice(selectedFolderIds, entry.id); }} />
                     <span>{entry.name}</span>
+                    {#if st && st.status !== 'unknown'}
+                      <em class="tab-badge" class:exists={st.status === 'exists'} class:new={st.status === 'new'} class:bad={st.status === 'invalid' || st.status === 'repeat'}>
+                        {st.status === 'new' ? 'Mới' : st.status === 'exists' ? 'Đã có' : st.status === 'repeat' ? 'Trùng' : 'Lỗi'}
+                      </em>
+                    {/if}
                   </label>
                 {/each}
               </div>
@@ -955,6 +1066,39 @@
     font-size: 12.5px;
     line-height: 1.4;
   }
+  .recent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+  .recent-search {
+    width: 190px;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .pin-btn {
+    padding: 0 5px;
+    color: #94a3b8;
+    border-color: transparent;
+    background: transparent;
+  }
+  .pin-btn.pinned {
+    color: #d97706;
+  }
+  .tab-badge {
+    font-style: normal;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    flex: none;
+  }
+  .tab-badge.new { background: #dcfce7; color: #166534; }
+  .tab-badge.exists { background: #fef3c7; color: #92400e; }
+  .tab-badge.bad { background: #fee2e2; color: #991b1b; }
   .dlg-foot {
     display: flex;
     justify-content: flex-end;

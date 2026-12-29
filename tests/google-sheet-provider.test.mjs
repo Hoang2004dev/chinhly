@@ -117,14 +117,18 @@ test('catalog formatting preserves Google values and queues a single format-only
   assert.equal(changed.cells.B5.raw, '0007');
   assert.equal(changed.cells.F5.raw, '1-2');
   assert.equal(changed.cells.D5.style.font, 'Times New Roman');
-  assert.deepEqual(changed.merges, before.merges);
+  assert.deepEqual(changed.merges, [
+    ...before.merges,
+    { r1: 2, c1: 1, r2: 2, c2: 7 },
+    { r1: 3, c1: 1, r2: 3, c2: 7 }
+  ]);
   assert.equal(changed.widths[3], 100);
   assert.ok(result.warnings.length);
   provider.undo();
   assert.deepEqual(await provider.sheet(id), before);
   provider.redo();
   await provider.flushRemote();
-  assert.deepEqual(api.calls.save[0][1], [{ op: 'formatCatalog', sheetId: id, lastRow: 6 }]);
+  assert.deepEqual(api.calls.save[0][1], [{ op: 'formatCatalog', sheetId: id, lastRow: 6, mergeRows: [2, 3] }]);
   assert.equal(provider.status().canUndo, false);
 });
 
@@ -246,6 +250,29 @@ test('loadRememberedDocuments restores remembered Google Sheet or warns without 
   assert.match(offlineRes.warnings[0], /Mục lục LBT.*Mất kết nối mạng/);
 });
 
+test('closing a Google session while its tab loads does not remember the late tab', async () => {
+  const api=createMockGoogleApi(), read=api.readSheet.bind(api);
+  let release;
+  api.readSheet=async (...args)=>{await new Promise(resolve=>{release=resolve;});return read(...args);};
+  const provider=new GoogleSheetProvider(api);
+  await provider.open('test');
+  const pending=provider.sheet('gid:101');
+  provider.close();
+  release();
+  await pending;
+  assert.deepEqual(api.calls.rememberTab,[]);
+});
+
+test('printing reads fresh metadata including hidden tabs and refuses pending changes',async()=>{
+  const api=createMockGoogleApi();
+  api.refreshMeta=async()=>[{id:'gid:101',gid:101,name:'1-1',visible:true},{id:'gid:202',gid:202,name:'1-2',visible:false}];
+  const provider=new GoogleSheetProvider(api);await provider.open('test');
+  const tabs=await provider.printTabs();
+  assert.deepEqual(tabs.map(t=>[t.id,t.visible]),[['gid:101',true],['gid:202',false]]);
+  await provider.edit('gid:101',[{r:5,c:1,value:'changed'}]);
+  await assert.rejects(provider.printTabs(),/đồng bộ/);
+});
+
 test('refreshSheetFromRemote syncs tab colors across all sheets even when active sheet cells are unchanged', async () => {
   let remoteMeta = [
     { id: 'gid:0', gid: 0, name: '1-1', color: '', visible: true },
@@ -333,8 +360,8 @@ test('formatCatalogMany formats all target Google tabs in batches and preserves 
   assert.equal(res.formattedCount, 2);
   assert.equal(res.dirty, false);
   assert.deepEqual(savedOps, [[
-    { op: 'formatCatalog', sheetId: 'gid:1', lastRow: 6 },
-    { op: 'formatCatalog', sheetId: 'gid:2', lastRow: 6 }
+    { op: 'formatCatalog', sheetId: 'gid:1', lastRow: 6, mergeRows: [1, 2, 3] },
+    { op: 'formatCatalog', sheetId: 'gid:2', lastRow: 6, mergeRows: [1, 2, 3] }
   ]]);
   const s1 = await provider.sheet('gid:1');
   assert.equal(s1.cells.F6.raw, '1-2');
@@ -409,8 +436,8 @@ test('GoogleSheetProvider uses native batched formatCatalogMany when available a
         protected: false
       };
     },
-    formatCatalogMany: async (sid, ids) => {
-      batchCalls.push([sid, ids]);
+    formatCatalogMany: async (sid, ids, blackText) => {
+      batchCalls.push([sid, ids, blackText]);
       return {
         formattedCount: 2,
         formattedSheets: [
@@ -427,12 +454,15 @@ test('GoogleSheetProvider uses native batched formatCatalogMany when available a
   await provider.sheet('gid:1'); // only gid:1 loaded locally; gid:2 remains unloaded
   const res = await provider.formatCatalogMany(['gid:1', 'gid:2']);
   assert.equal(readCalls, 1);
-  assert.deepEqual(batchCalls, [['s1', ['gid:1', 'gid:2']]]);
+  assert.deepEqual(batchCalls, [['s1', ['gid:1', 'gid:2'], false]]);
   assert.equal(res.formattedCount, 2);
   assert.equal(res.dirty, false);
   const s1 = await provider.sheet('gid:1');
   assert.equal(s1.cells.F6.style.font, 'Times New Roman');
   assert.equal(s1.widths[4], 310);
+  await provider.formatCatalogMany(['gid:1'], null, { blackText: true });
+  assert.deepEqual(batchCalls.at(-1), ['s1', ['gid:1'], true]);
+  assert.equal((await provider.sheet('gid:1')).cells.F6.style.color, '#000000');
 });
 
 test('GoogleSheetProvider fallback formatCatalogMany retries HTTP 429 rate-limit errors', async () => {
@@ -573,4 +603,179 @@ test('GoogleSheetProvider.renumberSttMany uses native batch API when present and
   assert.equal(reads, 2);
   assert.equal(saves, 2);
   assert.equal((await fallbackProvider.sheet('gid:1')).cells.A6.raw, '2');
+});
+
+test('GoogleSheetProvider.setColumnsVisibleMany updates native batch endpoint and local width cache cleanly', async () => {
+  const calls = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [
+        { id: 'gid:1', gid: 1, name: '11', visible: true },
+        { id: 'gid:2', gid: 2, name: '12', visible: true }
+      ]
+    }),
+    readSheet: async (_sid, gid) => ({
+      gid,
+      name: gid === 1 ? '11' : '12',
+      maxRow: 5,
+      maxCol: 8,
+      cells: {},
+      widths: { 7: 70, 8: 124 },
+      heights: {},
+      merges: [],
+      protected: false
+    }),
+    setColumnsVisibleMany: async (sessionId, sheetIds, cols, visible) => {
+      calls.push({ sessionId, sheetIds, cols, visible });
+      return {
+        updatedSheetCount: 2,
+        updatedColumnCount: 4,
+        updatedSheets: ['gid:1', 'gid:2'],
+        warnings: []
+      };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  await provider.sheet('gid:1');
+
+  const hideRes = await provider.setColumnsVisibleMany(['gid:1', 'gid:2'], [7, 8], false);
+  assert.equal(hideRes.updatedSheetCount, 2);
+  assert.deepEqual(calls[0], { sessionId: 's1', sheetIds: ['gid:1', 'gid:2'], cols: [7, 8], visible: false });
+  assert.equal((await provider.sheet('gid:1')).widths[7], 0);
+  assert.equal((await provider.sheet('gid:1')).widths[8], 0);
+
+  const showRes = await provider.setColumnsVisibleMany(['gid:1', 'gid:2'], [7, 8], true);
+  assert.equal(showRes.updatedSheetCount, 2);
+  assert.equal((await provider.sheet('gid:1')).widths[7], 70);
+  assert.equal((await provider.sheet('gid:1')).widths[8], 124);
+});
+
+test('GoogleSheetProvider skips merging title row when B1:G3 holds values or overlapping merges and warns', async () => {
+  const savedOps = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [{ id: 'gid:1', gid: 1, name: '4-57-1', visible: true }]
+    }),
+    readSheet: async () => ({
+      gid: 1,
+      name: '4-57-1',
+      maxRow: 6,
+      maxCol: 7,
+      cells: {
+        A1: { text: 'MỤC LỤC', raw: 'MỤC LỤC', style: {} },
+        C1: { text: 'Không đè', raw: 'Không đè', style: {} },
+        A2: { text: 'Số HS: 4-57-1', raw: 'Số HS: 4-57-1', style: {} },
+        A3: { text: 'Năm: 2016', raw: 'Năm: 2016', style: {} },
+        A6: { text: '2', raw: '2', style: {} }
+      },
+      widths: { 1: 46 },
+      heights: { 2: 180 },
+      merges: [],
+      protected: false
+    }),
+    save: async (_sid, ops) => {
+      savedOps.push(ops);
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+  const res = await provider.formatCatalog('gid:1', {});
+  assert.ok(res.warnings.some(w => w.includes('C1')));
+  const s1 = await provider.sheet('gid:1');
+  assert.deepEqual(s1.merges, [
+    { r1: 2, c1: 1, r2: 2, c2: 7 },
+    { r1: 3, c1: 1, r2: 3, c2: 7 }
+  ]);
+  assert.equal(s1.heights[2], undefined);
+  await provider.flushRemote();
+  assert.deepEqual(savedOps, [[
+    { op: 'formatCatalog', sheetId: 'gid:1', lastRow: 6, mergeRows: [2, 3] }
+  ]]);
+});
+
+test('GoogleSheetProvider supports row/col move, setTabColorsMany, and extended formatCatalog options', async () => {
+  const savedOps = [];
+  const batchColorCalls = [];
+  const provider = new GoogleSheetProvider({
+    open: async () => ({
+      sessionId: 's1',
+      spreadsheetId: 'sp1',
+      title: 'Test',
+      sheets: [
+        { id: 'gid:1', gid: 1, name: '4-57-1', color: '', visible: true },
+        { id: 'gid:2', gid: 2, name: '4-57-2', color: '#FF0000', visible: true }
+      ]
+    }),
+    readSheet: async (_sid, gid) => ({
+      gid,
+      name: gid === 1 ? '4-57-1' : '4-57-2',
+      maxRow: 6,
+      maxCol: 8,
+      cells: {
+        A1: { text: 'MỤC LỤC', raw: 'MỤC LỤC', style: {} },
+        A5: { text: '1', raw: '1', style: {} },
+        B5: { text: '01/QĐ', raw: '01/QĐ', style: {} },
+        A6: { text: '2', raw: '2', style: {} },
+        B6: { text: '02/QĐ', raw: '02/QĐ', style: {} },
+        G5: { text: 'Ghi chú cũ', raw: 'Ghi chú cũ', style: {} }
+      },
+      widths: { 1: 46, 2: 140 },
+      heights: {},
+      merges: [],
+      protected: false
+    }),
+    setTabColorsMany: async (sessionId, sheetIds, color) => {
+      batchColorCalls.push({ sessionId, sheetIds, color });
+      return { updatedIds: ['gid:1'], unchangedIds: [] };
+    },
+    formatCatalogMany: async (_sid, sheetIds, opts) => {
+      savedOps.push({ formatCatalogMany: sheetIds, opts });
+      return { formattedSheets: [{ id: 'gid:1', lastRow: 6 }], formattedCount: 1, warnings: [] };
+    },
+    save: async (_sid, ops) => {
+      savedOps.push(ops);
+      return { appliedRequests: ops.length };
+    },
+    close: async () => {},
+    rememberTab: async () => {}
+  });
+  await provider.open('sp1');
+
+  await provider.rows('gid:1', { action: 'move', start: 5, count: 1, dest: 7 });
+  let s1 = await provider.sheet('gid:1');
+  assert.equal(s1.cells.B5.text, '02/QĐ');
+  assert.equal(s1.cells.B6.text, '01/QĐ');
+  provider.undo();
+  s1 = await provider.sheet('gid:1');
+  assert.equal(s1.cells.B5.text, '01/QĐ');
+
+  await provider.cols('gid:1', { action: 'move', start: 1, count: 1, dest: 3 });
+  assert.equal((await provider.sheet('gid:1')).cells.A5.text, '01/QĐ');
+  provider.undo();
+
+  const colorRes = await provider.setTabColorsMany(['gid:1'], '#000000');
+  assert.deepEqual(colorRes.updatedIds, ['gid:1']);
+  assert.equal(batchColorCalls[0].color, '#000000');
+  assert.equal(provider.info().sheets[0].color, '#000000');
+
+  await provider.formatCatalogMany(['gid:1'], null, {
+    blackText: true,
+    whiteBackground: true,
+    clearNotes: true,
+    extraCols: 'hide'
+  });
+  const afterFmt = await provider.sheet('gid:1');
+  assert.equal(afterFmt.cells.G5.text, '');
+  assert.equal(afterFmt.cells.G5.style.color, '#000000');
+  assert.equal(afterFmt.widths[8], 0);
 });

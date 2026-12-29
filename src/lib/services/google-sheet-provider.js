@@ -4,6 +4,8 @@ import { buildXlsxFromSheets } from './xlsx-export.js';
 import {reorderVisibleSheets, planSheetMoves} from '../sheet-sort.js';
 import {catalogFormatPlan} from '../catalog-format-plan.js';
 import {buildSttRenumberChanges} from '../catalog-audit.js';
+import {createSheetsRecovery, listSheetsRecovery} from './sheets-recovery.js';
+import { moveAxisIndex } from '../interaction.js';
 import {
   gsheetOpen,
   gsheetReadSheet,
@@ -11,6 +13,8 @@ import {
   gsheetSave,
   gsheetFormatCatalogMany,
   gsheetRenumberSttMany,
+  gsheetSetColumnsVisibleMany,
+  gsheetSetTabColorsMany,
   gsheetClose,
   gsheetRememberTab,
   gsheetListComments,
@@ -59,11 +63,18 @@ function cloneSheetData(data) {
     if (v.note) entry.note = String(v.note);
     cells[k] = entry;
   }
+  const widths = { ...(data.widths || {}) };
+  const rawWidths = { ...(data.rawWidths || {}) };
+  for (const [ck, w] of Object.entries(widths)) {
+    const px = Number(w);
+    if (Number.isFinite(px) && px > 0) rawWidths[ck] = px;
+  }
   return {
     maxRow: Math.max(1, data.maxRow || 1),
     maxCol: Math.max(1, data.maxCol || 1),
     cells,
-    widths: { ...(data.widths || {}) },
+    widths,
+    rawWidths,
     heights: { ...(data.heights || {}) },
     merges: (data.merges || []).map(m => ({ ...m })),
     protected: Boolean(data.protected)
@@ -78,6 +89,8 @@ function defaultApi() {
     save: gsheetSave,
     formatCatalogMany: gsheetFormatCatalogMany,
     renumberSttMany: gsheetRenumberSttMany,
+    setColumnsVisibleMany: gsheetSetColumnsVisibleMany,
+    setTabColorsMany: gsheetSetTabColorsMany,
     close: gsheetClose,
     rememberTab: gsheetRememberTab,
     listComments: gsheetListComments,
@@ -105,15 +118,50 @@ async function withRateLimitRetry(fn, delays = [1500, 3500, 7000]) {
   }
 }
 
-function applyCatalogStyleSnapshot(sheetData, plan, lastRow) {
+function applyCatalogStyleSnapshot(sheetData, plan, lastRow, options = false) {
+  const opts = typeof options === 'boolean' ? { blackText: options } : (options || {});
+  const blackText = opts.blackText === true;
+  const whiteBackground = opts.whiteBackground === true;
+  const clearNotes = opts.clearNotes === true;
+  const extraCols = opts.extraCols === 'hide' || opts.extraCols === 'show' ? opts.extraCols : '';
   for (let r = 1; r <= lastRow; r++) {
     for (let c = 1; c <= 7; c++) {
       const key = addr(r, c);
       const old = sheetData.cells[key] || { text: '', raw: '', formula: false, style: {} };
-      sheetData.cells[key] = { ...old, style: { ...old.style, ...(r <= 4 ? plan.header : plan.body), wrap: true } };
+      const nextStyle = { ...old.style, ...(r <= 4 ? plan.header : plan.body), wrap: true };
+      if (blackText) nextStyle.color = '#000000';
+      if (whiteBackground) delete nextStyle.fill;
+      const cleared = clearNotes && r >= 5 && c === 7;
+      sheetData.cells[key] = {
+        ...old,
+        ...(cleared ? { text: '', raw: '', formula: false } : {}),
+        style: nextStyle
+      };
     }
   }
   for (let c = 1; c <= 7; c++) sheetData.widths[c] = plan.widths[c - 1];
+  if (extraCols && sheetData.maxCol >= 8) {
+    const show = extraCols === 'show';
+    for (let c = 8; c <= sheetData.maxCol; c++) {
+      if (show) {
+        if (sheetData.widths[c] === 0) {
+          sheetData.widths[c] = sheetData.rawWidths?.[c] || (c === 8 ? 96 : 75);
+        }
+      } else {
+        const cur = sheetData.widths[c];
+        if (Number.isFinite(cur) && cur > 0) {
+          sheetData.rawWidths = { ...(sheetData.rawWidths || {}), [c]: cur };
+        }
+        sheetData.widths[c] = 0;
+      }
+    }
+  }
+  for (const m of plan.merges || []) {
+    if (!sheetData.merges.some(x => x.r1 === m.r1 && x.c1 === m.c1 && x.r2 === m.r2 && x.c2 === m.c2)) {
+      sheetData.merges.push({ ...m });
+    }
+    if (m.r1 <= 3 && sheetData.heights) delete sheetData.heights[m.r1];
+  }
 }
 
 /**
@@ -148,6 +196,10 @@ export class GoogleSheetProvider {
     this.clock = 0;
     this.tempSeq = 1;
     this.exported = null;
+    this.recovery = null;
+    this.recoveryWarning = '';
+    this.saveInFlight = false;
+    this.uncertainSave = false;
   }
 
   async open(source) {
@@ -161,6 +213,15 @@ export class GoogleSheetProvider {
     this.sessionId = meta.sessionId;
     this.spreadsheetId = meta.spreadsheetId;
     this.title = meta.title || 'Google Sheets';
+    if (typeof window !== 'undefined') {
+      try {
+        const storage = window.localStorage;
+        this.previousRecovery = listSheetsRecovery(storage, this.spreadsheetId);
+        this.recovery = createSheetsRecovery(storage, this.spreadsheetId, this.title, crypto.randomUUID());
+      } catch (error) {
+        throw Error('Không thể truy cập bộ nhớ khôi phục trên máy: ' + (error?.message || error));
+      }
+    }
     this.url = meta.url || `https://docs.google.com/spreadsheets/d/${meta.spreadsheetId}/edit`;
     this.sheets = (meta.sheets || []).map(s => ({
       id: s.id || `gid:${s.gid}`,
@@ -219,6 +280,14 @@ export class GoogleSheetProvider {
     };
   }
 
+  async printTabs() {
+    if(!this.sessionId)throw Error('Phiên Google Sheets đã đóng.');
+    if(this.pendingOps.length)throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi in.');
+    const sheets=await this.api.refreshMeta(this.sessionId);
+    if(this.pendingOps.length)throw Error('Bảng vừa thay đổi. Hãy đồng bộ rồi thử lại.');
+    return sheets.map(s=>({id:s.id||`gid:${s.gid}`,name:s.name,color:s.color||'',visible:s.visible!==false,gid:s.gid}));
+  }
+
   _getEntry(id) {
     const entry = this.sheets.find(s => s.id === id && s.visible);
     if (!entry) throw Error('Không tìm thấy sheet đã chọn.');
@@ -254,7 +323,7 @@ export class GoogleSheetProvider {
   async sheet(id) {
     const entry = this._getEntry(id);
     const data = await this._ensureLoaded(entry);
-    if (entry.gid !== null && this.api.rememberTab) {
+    if (this.sessionId && entry.gid !== null && this.api.rememberTab) {
       Promise.resolve(this.api.rememberTab(this.spreadsheetId, entry.gid)).catch(() => {});
     }
     const view = cloneSheetData(data);
@@ -273,9 +342,12 @@ export class GoogleSheetProvider {
   }
 
   _txn(forward, backward, ops, reverseOps = null) {
+    if (this.uncertainSave) throw Error('Kết quả lần lưu trước chưa rõ. Hãy mở lại bảng và đối chiếu bản khôi phục trước khi sửa tiếp.');
     let baseLen = 0;
     let flushed = false;
     const apply = () => {
+      const nextOps = [...this.pendingOps, ...(ops || []).map(op => structuredClone(op))];
+      this._saveRecoveryOps(nextOps);
       forward();
       baseLen = this.pendingOps.length;
       flushed = false;
@@ -284,6 +356,10 @@ export class GoogleSheetProvider {
       }
     };
     const revert = () => {
+      const nextOps = !flushed && baseLen <= this.pendingOps.length
+        ? this.pendingOps.slice(0, baseLen)
+        : [...this.pendingOps, ...(reverseOps || []).map(op => structuredClone(op))];
+      this._saveRecoveryOps(nextOps);
       backward();
       if (!flushed && baseLen <= this.pendingOps.length) {
         this.pendingOps.length = baseLen;
@@ -306,9 +382,11 @@ export class GoogleSheetProvider {
   }
 
   undo() {
+    if (this.uncertainSave) throw Error('Kết quả lần lưu trước chưa rõ. Hãy mở lại bảng và đối chiếu bản khôi phục.');
+    if (this.saveInFlight) throw Error('Đang đồng bộ, hãy đợi trước khi hoàn tác.');
     const act = this.undos.pop();
     if (act) {
-      act.revert();
+      try { act.revert(); } catch (error) { this.undos.push(act); throw error; }
       this.version = act.before;
       this.redos.push(act);
     }
@@ -316,13 +394,27 @@ export class GoogleSheetProvider {
   }
 
   redo() {
+    if (this.uncertainSave) throw Error('Kết quả lần lưu trước chưa rõ. Hãy mở lại bảng và đối chiếu bản khôi phục.');
+    if (this.saveInFlight) throw Error('Đang đồng bộ, hãy đợi trước khi làm lại.');
     const act = this.redos.pop();
     if (act) {
-      act.apply();
+      try { act.apply(); } catch (error) { this.redos.push(act); throw error; }
       this.version = act.after;
       this.undos.push(act);
     }
     return this.status();
+  }
+
+  _saveRecoveryOps(ops, state) {
+    if (!this.recovery) return;
+    try { this.recovery.setOps(ops, state); }
+    catch (error) { throw Error('Không thể lưu bản khôi phục trên máy; hãy kiểm tra dung lượng: ' + (error?.message || error)); }
+  }
+
+  saveRecoveryDraft(draft) {
+    if (!this.recovery) return;
+    try { this.recovery.setDraft(draft); }
+    catch (error) { throw Error('Không thể lưu nội dung đang nhập trên máy: ' + (error?.message || error)); }
   }
 
   async _prepareEditBatch(id, changes) {
@@ -518,10 +610,56 @@ export class GoogleSheetProvider {
     return this.status();
   }
 
-  async rows(id, { action, start, count, templateRow }) {
+  async rows(id, { action, start, count, templateRow, dest }) {
     const entry = this._getEntry(id);
     const data = await this._ensureLoaded(entry);
     if (data.protected) throw Error('Sheet đang được bảo vệ.');
+    if (action === 'move') {
+      if (!Number.isInteger(start) || !Number.isInteger(count) || !Number.isInteger(dest) ||
+          start < 1 || count < 1 || start + count - 1 > data.maxRow || dest < 1 || dest > data.maxRow + 1) {
+        throw Error('Khoảng hàng di chuyển không hợp lệ.');
+      }
+      const end = start + count - 1;
+      if (dest >= start && dest <= start + count) return this.status();
+      if (data.merges.some(m => (m.r1 < start && m.r2 >= start) || (m.r1 <= end && m.r2 > end) || (m.r1 < dest && m.r2 >= dest))) {
+        throw Error('Không thể di chuyển hàng vì có ô gộp cắt ngang vị trí nguồn hoặc đích.');
+      }
+      const beforeSnap = cloneSheetData(data);
+      const next = cloneSheetData(data);
+      const winLo = Math.min(start, dest), winHi = Math.max(end, dest - 1);
+      const newCells = Object.create(null);
+      for (const [ref, cell] of Object.entries(next.cells)) {
+        const p = position(ref);
+        if (!p) continue;
+        const nr = p.r >= winLo && p.r <= winHi ? moveAxisIndex(p.r, start, count, dest) : p.r;
+        newCells[addr(nr, p.c)] = cell;
+      }
+      const newHeights = {};
+      for (const [rk, hv] of Object.entries(next.heights)) {
+        const r = Number(rk);
+        const nr = r >= winLo && r <= winHi ? moveAxisIndex(r, start, count, dest) : r;
+        newHeights[nr] = hv;
+      }
+      next.merges = next.merges.map(m => {
+        if (m.r2 < winLo || m.r1 > winHi) return m;
+        const nr1 = moveAxisIndex(m.r1, start, count, dest);
+        const nr2 = moveAxisIndex(m.r2, start, count, dest);
+        return { r1: Math.min(nr1, nr2), r2: Math.max(nr1, nr2), c1: m.c1, c2: m.c2 };
+      });
+      next.cells = newCells;
+      next.heights = newHeights;
+      const fwdOp = { op: 'moveDimension', sheetId: entry.remoteId, dimension: 'ROWS', startIndex: start - 1, endIndex: end, destinationIndex: dest - 1 };
+      const revStart = dest > end ? dest - count - 1 : dest - 1;
+      const revDest = dest > end ? start - 1 : start - 1 + count;
+      const revOp = { op: 'moveDimension', sheetId: entry.remoteId, dimension: 'ROWS', startIndex: revStart, endIndex: revStart + count, destinationIndex: revDest };
+      this._txn(
+        () => { entry.data = cloneSheetData(next); },
+        () => { entry.data = cloneSheetData(beforeSnap); },
+        [fwdOp],
+        [revOp]
+      );
+      return this.status();
+    }
     if (!['insert', 'delete'].includes(action) || !Number.isInteger(start) || start < 1 || !Number.isInteger(count) || count < 1) {
       throw Error('Tham số thao tác hàng không hợp lệ.');
     }
@@ -626,10 +764,63 @@ export class GoogleSheetProvider {
     return this.status();
   }
 
-  async cols(id, { action, start, count, templateCol }) {
+  async cols(id, { action, start, count, templateCol, dest }) {
     const entry = this._getEntry(id);
     const data = await this._ensureLoaded(entry);
     if (data.protected) throw Error('Sheet đang được bảo vệ.');
+    if (action === 'move') {
+      if (!Number.isInteger(start) || !Number.isInteger(count) || !Number.isInteger(dest) ||
+          start < 1 || count < 1 || start + count - 1 > data.maxCol || dest < 1 || dest > data.maxCol + 1) {
+        throw Error('Khoảng cột di chuyển không hợp lệ.');
+      }
+      const end = start + count - 1;
+      if (dest >= start && dest <= start + count) return this.status();
+      if (data.merges.some(m => (m.c1 < start && m.c2 >= start) || (m.c1 <= end && m.c2 > end) || (m.c1 < dest && m.c2 >= dest))) {
+        throw Error('Không thể di chuyển cột vì có ô gộp cắt ngang vị trí nguồn hoặc đích.');
+      }
+      const beforeSnap = cloneSheetData(data);
+      const next = cloneSheetData(data);
+      const winLo = Math.min(start, dest), winHi = Math.max(end, dest - 1);
+      const newCells = Object.create(null);
+      for (const [ref, cell] of Object.entries(next.cells)) {
+        const p = position(ref);
+        if (!p) continue;
+        const nc = p.c >= winLo && p.c <= winHi ? moveAxisIndex(p.c, start, count, dest) : p.c;
+        newCells[addr(p.r, nc)] = cell;
+      }
+      const newWidths = {};
+      for (const [ck, wv] of Object.entries(next.widths)) {
+        const c = Number(ck);
+        const nc = c >= winLo && c <= winHi ? moveAxisIndex(c, start, count, dest) : c;
+        newWidths[nc] = wv;
+      }
+      const newRawWidths = {};
+      for (const [ck, wv] of Object.entries(next.rawWidths || {})) {
+        const c = Number(ck);
+        const nc = c >= winLo && c <= winHi ? moveAxisIndex(c, start, count, dest) : c;
+        newRawWidths[nc] = wv;
+      }
+      next.merges = next.merges.map(m => {
+        if (m.c2 < winLo || m.c1 > winHi) return m;
+        const nc1 = moveAxisIndex(m.c1, start, count, dest);
+        const nc2 = moveAxisIndex(m.c2, start, count, dest);
+        return { r1: m.r1, r2: m.r2, c1: Math.min(nc1, nc2), c2: Math.max(nc1, nc2) };
+      });
+      next.cells = newCells;
+      next.widths = newWidths;
+      next.rawWidths = newRawWidths;
+      const fwdOp = { op: 'moveDimension', sheetId: entry.remoteId, dimension: 'COLUMNS', startIndex: start - 1, endIndex: end, destinationIndex: dest - 1 };
+      const revStart = dest > end ? dest - count - 1 : dest - 1;
+      const revDest = dest > end ? start - 1 : start - 1 + count;
+      const revOp = { op: 'moveDimension', sheetId: entry.remoteId, dimension: 'COLUMNS', startIndex: revStart, endIndex: revStart + count, destinationIndex: revDest };
+      this._txn(
+        () => { entry.data = cloneSheetData(next); },
+        () => { entry.data = cloneSheetData(beforeSnap); },
+        [fwdOp],
+        [revOp]
+      );
+      return this.status();
+    }
     if (!['insert', 'delete'].includes(action) || !Number.isInteger(start) || start < 1 || !Number.isInteger(count) || count < 1) {
       throw Error('Tham số thao tác cột không hợp lệ.');
     }
@@ -846,7 +1037,7 @@ export class GoogleSheetProvider {
     return this.status();
   }
 
-  async formatCatalog(id, rows = {}) {
+  async formatCatalog(id, rows = {}, options = {}) {
     if (this.pendingOps.length) throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi định dạng mục lục.');
     const refreshed = await this.refreshSheetFromRemote(id);
     if (refreshed.skipped || this.pendingOps.length) throw Error('Không thể kiểm tra phiên bản Google Sheets mới nhất. Hãy đồng bộ và thử lại.');
@@ -854,28 +1045,45 @@ export class GoogleSheetProvider {
     const data = await this._ensureLoaded(entry);
     if (data.protected) throw Error('Sheet đang được bảo vệ, chỉ được xem.');
     if (data.maxCol < 7 || data.maxRow < 4) throw Error('Trang tính cần có ít nhất 7 cột và 4 hàng.');
+    const opts = typeof options === 'boolean' ? { blackText: options } : (options || {});
     const plan = catalogFormatPlan({ ...data, name: entry.name }, { explicit: true });
     if (plan.lastRow > data.maxRow || plan.lastRow * 7 > LIMIT) throw Error('Vùng định dạng vượt giới hạn 50.000 ô.');
     if (data.merges.some(m => m.c1 <= 7 && m.c2 > 7 && m.r1 <= plan.lastRow))
       throw Error('Vùng gộp giao với cột H trở đi; không thể định dạng A–G mà bảo toàn cột H.');
     const before = cloneSheetData(data), after = cloneSheetData(data);
-    applyCatalogStyleSnapshot(after, plan, plan.lastRow);
+    applyCatalogStyleSnapshot(after, plan, plan.lastRow, opts);
     for (const [index, value] of Object.entries(rows)) {
       const n = Number(index);
       if (!Number.isInteger(n) || n < 4 || n > plan.lastRow || !Number.isFinite(value) || value < 1 || value > 545)
         throw Error('Chiều cao hàng không hợp lệ.');
       after.heights[n] = value;
     }
+    const mergeRows = plan.merges.map(m => m.r1);
+    const op = { op: 'formatCatalog', sheetId: entry.remoteId, lastRow: plan.lastRow };
+    if (mergeRows.length) op.mergeRows = mergeRows;
+    if (opts.blackText === true) op.blackText = true;
+    if (opts.whiteBackground === true) op.whiteBackground = true;
+    if (opts.clearNotes === true) op.clearNotes = true;
+    if (opts.extraCols === 'hide' || opts.extraCols === 'show') op.extraCols = opts.extraCols;
     const put = snapshot => Object.assign(data, cloneSheetData(snapshot));
-    this._txn(() => put(after), () => put(before), [{ op: 'formatCatalog', sheetId: entry.remoteId, lastRow: plan.lastRow }]);
-    return { ...this.status(), warnings: ['Google Sheets chưa tự gộp tiêu đề; hãy kiểm tra và gộp thủ công khi an toàn. Sau khi đồng bộ, thao tác này không thể hoàn tác trong ứng dụng.'] };
+    this._txn(() => put(after), () => put(before), [op]);
+    return {
+      ...this.status(),
+      warnings: [...plan.warnings, 'Sau khi đồng bộ lên Google Sheets, thao tác này không thể hoàn tác trong ứng dụng.']
+    };
   }
 
-  async formatCatalogMany(ids = [], onProgress = null, { retryDelays = [1500, 3500, 7000] } = {}) {
+  async formatCatalogMany(ids = [], onProgress = null, { retryDelays = [1500, 3500, 7000], blackText = false, whiteBackground = false, clearNotes = false, extraCols = '' } = {}) {
     if (!this.sessionId) throw Error('Phiên Google Sheets đã đóng.');
     if (this.pendingOps.length) throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi định dạng mục lục.');
     const list = Array.isArray(ids) ? ids : [];
     if (!list.length) return { ...this.status(), formattedCount: 0, warnings: [] };
+    const formatOpts = {
+      blackText: blackText === true,
+      whiteBackground: whiteBackground === true,
+      clearNotes: clearNotes === true,
+      extraCols: extraCols === 'hide' || extraCols === 'show' ? extraCols : ''
+    };
 
     if (typeof this.api.formatCatalogMany === 'function') {
       const visibleIds = [];
@@ -889,7 +1097,12 @@ export class GoogleSheetProvider {
       if (!visibleIds.length) return { ...this.status(), formattedCount: 0, warnings: [] };
 
       onProgress?.({ phase: 'save', current: visibleIds.length, total: visibleIds.length, name: `${visibleIds.length} tab` });
-      const batchRes = await this.api.formatCatalogMany(this.sessionId, visibleIds);
+      const hasExtraOpts = formatOpts.whiteBackground || formatOpts.clearNotes || !!formatOpts.extraCols;
+      const batchRes = await this.api.formatCatalogMany(
+        this.sessionId,
+        visibleIds,
+        hasExtraOpts ? formatOpts : formatOpts.blackText
+      );
       const formattedList = Array.isArray(batchRes?.formattedSheets) ? batchRes.formattedSheets : [];
       const warnings = Array.isArray(batchRes?.warnings) ? [...batchRes.warnings] : [];
       let formattedCount = Number(batchRes?.formattedCount ?? formattedList.length);
@@ -899,7 +1112,7 @@ export class GoogleSheetProvider {
         if (!entry || !entry.loaded || !entry.data) continue;
         const plan = catalogFormatPlan({ ...entry.data, name: entry.name }, { explicit: true });
         const lastRow = Math.max(4, Number(item.lastRow) || plan.lastRow);
-        applyCatalogStyleSnapshot(entry.data, plan, lastRow);
+        applyCatalogStyleSnapshot(entry.data, plan, lastRow, formatOpts);
       }
       if (formattedCount > 0) {
         this.version = ++this.clock;
@@ -907,11 +1120,13 @@ export class GoogleSheetProvider {
         this.exported = this.version;
         this.undos = [];
         this.redos = [];
-        warnings.unshift('Google Sheets chưa tự gộp tiêu đề hàng 1–3; hãy kiểm tra nếu tab chưa gộp.');
       }
       return { ...this.status(), formattedCount, warnings };
     }
 
+    if (formatOpts.blackText || formatOpts.whiteBackground || formatOpts.clearNotes || formatOpts.extraCols) {
+      throw Error('Phiên bản kết nối này chưa hỗ trợ tùy chọn định dạng nâng cao hàng loạt.');
+    }
     if (typeof this.api.refreshMeta === 'function') {
       const remoteMeta = await this.api.refreshMeta(this.sessionId).catch(() => null);
       if (Array.isArray(remoteMeta) && remoteMeta.length) {
@@ -976,12 +1191,17 @@ export class GoogleSheetProvider {
         continue;
       }
 
+      for (const w of plan.warnings) warnings.push(`${entry.name}: ${w}`);
       const after = cloneSheetData(data);
-      applyCatalogStyleSnapshot(after, plan, plan.lastRow);
+      applyCatalogStyleSnapshot(after, plan, plan.lastRow, blackText === true);
+      const mergeRows = plan.merges.map(m => m.r1);
+      const op = { op: 'formatCatalog', sheetId: entry.remoteId, lastRow: plan.lastRow };
+      if (mergeRows.length) op.mergeRows = mergeRows;
+      if (blackText === true) op.blackText = true;
       staged.push({
         entry,
         after,
-        op: { op: 'formatCatalog', sheetId: entry.remoteId, lastRow: plan.lastRow }
+        op
       });
     }
 
@@ -1003,9 +1223,6 @@ export class GoogleSheetProvider {
       this.exported = this.version;
       this.undos = [];
       this.redos = [];
-    }
-    if (formattedCount > 0) {
-      warnings.unshift('Google Sheets chưa tự gộp tiêu đề hàng 1–3; hãy kiểm tra nếu tab chưa gộp.');
     }
     return { ...this.status(), formattedCount, warnings };
   }
@@ -1110,6 +1327,161 @@ export class GoogleSheetProvider {
       this.redos = [];
     }
     return { ...this.status(), updatedSheetCount: patches.length, updatedCellCount, warnings };
+  }
+
+  async setColumnsVisibleMany(ids = [], cols = [], visible = true, onProgress = null, { retryDelays = [1500, 3500, 7000] } = {}) {
+    if (!this.sessionId) throw Error('Phiên Google Sheets đã đóng.');
+    if (this.pendingOps.length) throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi ẩn/hiện cột hàng loạt.');
+    const list = Array.isArray(ids) ? ids : [];
+    const colList = [...new Set((Array.isArray(cols) ? cols : []).map(Number).filter(c => Number.isInteger(c) && c >= 1 && c <= MAX_COLS))];
+    if (!list.length || !colList.length) {
+      return { ...this.status(), updatedSheetCount: 0, updatedColumnCount: 0, updatedSheets: [], warnings: [] };
+    }
+
+    const show = Boolean(visible);
+    const defaultColPx = c => (c === 7 ? 70 : c === 8 ? 100 : 75);
+    const visibleIds = [];
+    const seen = new Set();
+    for (const id of list) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const entry = this.sheets.find(s => s.id === id && s.visible);
+      if (entry && entry.gid !== null && entry.gid !== undefined) visibleIds.push(entry.id);
+    }
+    if (!visibleIds.length) {
+      return { ...this.status(), updatedSheetCount: 0, updatedColumnCount: 0, updatedSheets: [], warnings: [] };
+    }
+
+    if (typeof this.api.setColumnsVisibleMany === 'function') {
+      onProgress?.({ phase: 'save', current: visibleIds.length, total: visibleIds.length, name: `${visibleIds.length} tab` });
+      const batchRes = await this.api.setColumnsVisibleMany(this.sessionId, visibleIds, colList, show);
+      const updatedSheets = Array.isArray(batchRes?.updatedSheets) ? batchRes.updatedSheets : [];
+      const warnings = Array.isArray(batchRes?.warnings) ? [...batchRes.warnings] : [];
+      const updatedSheetCount = Number(batchRes?.updatedSheetCount ?? updatedSheets.length);
+      const updatedColumnCount = Number(batchRes?.updatedColumnCount ?? 0);
+
+      for (const sid of updatedSheets) {
+        const entry = this.sheets.find(s => s.id === sid);
+        if (!entry || !entry.loaded || !entry.data) continue;
+        if (!entry.data.rawWidths) entry.data.rawWidths = {};
+        for (const c of colList) {
+          const cur = entry.data.widths[c];
+          if (show) {
+            if (cur === 0 || cur === undefined) {
+              entry.data.widths[c] = entry.data.rawWidths[c] || defaultColPx(c);
+            }
+          } else {
+            if (Number.isFinite(cur) && cur > 0) entry.data.rawWidths[c] = cur;
+            entry.data.widths[c] = 0;
+          }
+        }
+      }
+      if (updatedColumnCount > 0) {
+        this.version = ++this.clock;
+        this.saved = this.version;
+        this.exported = this.version;
+        this.undos = [];
+        this.redos = [];
+      }
+      return { ...this.status(), updatedSheetCount, updatedColumnCount, updatedSheets, warnings };
+    }
+
+    const warnings = [];
+    const ops = [];
+    const applied = [];
+    let updatedColumnCount = 0;
+    for (let i = 0; i < visibleIds.length; i++) {
+      const entry = this.sheets.find(s => s.id === visibleIds[i]);
+      if (!entry) continue;
+      onProgress?.({ phase: 'read', current: i + 1, total: visibleIds.length, name: entry.name });
+      const data = await this._ensureLoaded(entry);
+      if (data.protected) {
+        warnings.push(`${entry.name}: đang được bảo vệ, bỏ qua.`);
+        continue;
+      }
+      if (!data.rawWidths) data.rawWidths = {};
+      const changes = [];
+      for (const c of colList) {
+        if (c > data.maxCol) continue;
+        const cur = data.widths[c];
+        if (show) {
+          if (cur !== 0) continue;
+          const px = data.rawWidths[c] || defaultColPx(c);
+          changes.push({ c, px });
+          ops.push({ op: 'updateDimensionSize', sheetId: entry.remoteId, dimension: 'COLUMNS', index: c - 1, pixelSize: px });
+        } else {
+          if (cur === 0) continue;
+          if (Number.isFinite(cur) && cur > 0) data.rawWidths[c] = cur;
+          changes.push({ c, px: 0 });
+          ops.push({ op: 'updateDimensionSize', sheetId: entry.remoteId, dimension: 'COLUMNS', index: c - 1, pixelSize: 0 });
+        }
+      }
+      if (changes.length) {
+        updatedColumnCount += changes.length;
+        applied.push({ entry, changes });
+      }
+    }
+    if (ops.length) {
+      onProgress?.({ phase: 'save', current: applied.length, total: applied.length, name: `${applied.length} tab` });
+      await withRateLimitRetry(() => this.api.save(this.sessionId, ops), retryDelays);
+      for (const item of applied) {
+        for (const ch of item.changes) item.entry.data.widths[ch.c] = ch.px;
+      }
+      this.version = ++this.clock;
+      this.saved = this.version;
+      this.exported = this.version;
+      this.undos = [];
+      this.redos = [];
+    }
+    return {
+      ...this.status(),
+      updatedSheetCount: applied.length,
+      updatedColumnCount,
+      updatedSheets: applied.map(x => x.entry.id),
+      warnings
+    };
+  }
+
+  async setTabColorsMany(ids = [], color = '') {
+    if (!this.sessionId) throw Error('Phiên Google Sheets đã đóng.');
+    const norm = String(color || '').trim();
+    if (norm && !/^#[\da-f]{6}$/i.test(norm)) throw Error('Màu tab không hợp lệ.');
+    const targetColor = norm ? norm.toUpperCase() : '';
+    const list = [...new Set((Array.isArray(ids) ? ids : []).filter(id => this.sheets.some(s => s.id === id)))];
+    if (!list.length) return { ...this.status(), updatedIds: [], unchangedIds: [] };
+
+    let res;
+    if (typeof this.api.setTabColorsMany === 'function') {
+      res = await this.api.setTabColorsMany(this.sessionId, list, targetColor);
+    } else {
+      const updatedIds = [];
+      const unchangedIds = [];
+      const ops = [];
+      for (const id of list) {
+        const s = this.sheets.find(x => x.id === id);
+        if (!s) continue;
+        if (String(s.color || '').toUpperCase() === targetColor) {
+          unchangedIds.push(id);
+          continue;
+        }
+        ops.push({ op: 'updateSheetProps', sheetId: s.remoteId, color: targetColor });
+        updatedIds.push(id);
+      }
+      if (ops.length) {
+        await this.api.save(this.sessionId, ops);
+      }
+      res = { updatedIds, unchangedIds };
+    }
+
+    const updatedSet = new Set(res?.updatedIds || []);
+    if (updatedSet.size) {
+      this.sheets = this.sheets.map(s => {
+        if (!updatedSet.has(s.id)) return s;
+        if (s.data) s.data.color = targetColor;
+        return { ...s, color: targetColor };
+      });
+    }
+    return { ...this.status(), updatedIds: res?.updatedIds || [], unchangedIds: res?.unchangedIds || [] };
   }
 
   async layout(id, options = {}) {
@@ -1309,6 +1681,7 @@ export class GoogleSheetProvider {
   }
 
   async saveRemote() {
+    if (this.saveInFlight) throw Error('Đang có một lần lưu Google Sheets.');
     if (!this.pendingOps.length) {
       this.exported = this.version;
       return { spreadsheetId: this.spreadsheetId, title: this.title, appliedRequests: 0 };
@@ -1325,8 +1698,16 @@ export class GoogleSheetProvider {
         throw error;
       }
     }
+    if (this.uncertainSave) throw Error('Kết quả lần lưu trước chưa rõ. Hãy mở lại bảng và đối chiếu bản khôi phục trước khi nhập lại.');
     const ops = queued.map(({_sortGuard, ...op}) => op);
-    const result = await this.api.save(this.sessionId, ops);
+    this._saveRecoveryOps(this.pendingOps, 'sending');
+    let result;
+    this.saveInFlight = true;
+    try { result = await this.api.save(this.sessionId, ops); }
+    catch (error) {
+      this.uncertainSave = true;
+      throw Error('Không xác định được kết quả lưu Google Sheets. Dữ liệu được giữ trên máy; mở lại bảng để đối chiếu bản khôi phục. Chi tiết: ' + (error?.message || error));
+    } finally { this.saveInFlight = false; }
     if (result?.newGids) {
       for (const [tempId, realGid] of Object.entries(result.newGids)) {
         const realId = `gid:${realGid}`;
@@ -1344,6 +1725,8 @@ export class GoogleSheetProvider {
       }
     }
     this.pendingOps.splice(0, batchLen);
+    try { this._saveRecoveryOps(this.pendingOps, 'pending'); }
+    catch (error) { this.recoveryWarning = error.message; }
     if (!this.pendingOps.length) {
       this.exported = this.version;
     }

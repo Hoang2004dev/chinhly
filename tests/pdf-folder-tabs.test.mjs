@@ -5,6 +5,8 @@ import {
   stripPdfExt,
   formatPdfSize,
   matchPdfEntries,
+  findMatchingPdf,
+  findMatchingSheet,
   findMatchingPdfEntry,
   stepPdfEntry
 } from '../src/lib/pdf/pdf-folder.js';
@@ -79,6 +81,10 @@ test('matchPdfEntries ranks exact stem match first and findMatchingPdfEntry matc
   assert.equal(findMatchingPdfEntry(entries, '1-1')?.id, '1');
   assert.equal(findMatchingPdfEntry(entries, '  ho so  05 ')?.id, '2');
   assert.equal(findMatchingPdfEntry(entries, '9-99'), null);
+
+  assert.equal(findMatchingPdf('1-1', entries)?.id, '1');
+  assert.equal(findMatchingSheet('1-10.pdf', [{ id: 's1', name: '1-10' }, { id: 's2', name: '1-2' }])?.id, 's1');
+  assert.equal(findMatchingSheet('khong_khop.pdf', [{ id: 's1', name: '1-1' }]), null);
 });
 
 test('PDF folder IPC keeps paths isolated in Rust and lazy-opens individual entries', () => {

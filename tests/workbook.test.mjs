@@ -103,6 +103,19 @@ test('catalog formatting preserves values and fills, is atomic to undo, and surv
   assert.ok(kids(one(root,'borders'),'border').some(b=>one(b,'left')?.attrs.style==='thin'));
 });
 
+test('catalog batch black text is opt-in, undoable and saved without changing fills',async()=>{
+  const [m,id]=await open();
+  await m.edit(id,[{r:5,c:4,format:{color:'#ff0000',fill:'#ffff00'}}]);
+  await m.formatCatalogMany([{id,rows:{}}]);
+  assert.equal((await m.sheet(id)).cells.D5.style.color,'#ff0000');
+  await m.formatCatalogMany([{id,rows:{},blackText:true}]);
+  assert.equal((await m.sheet(id)).cells.D5.style.color,'#000000');
+  assert.equal((await m.sheet(id)).cells.D5.style.fill,'#ffff00');
+  m.undo();assert.equal((await m.sheet(id)).cells.D5.style.color,'#ff0000');
+  m.redo();const [re,rid]=await open(await m.exportBytes());
+  assert.equal((await re.sheet(rid)).cells.D5.style.color,'#000000');
+});
+
 test('catalog format keeps column H intact and refuses a merge spanning into H',async()=>{
  const source=await zipModified(async z=>{
    let xml=await z.file(sheet1).async('string');

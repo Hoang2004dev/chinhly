@@ -1,6 +1,6 @@
 import {addr} from './grid-model.js';
 
-export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,followRow:true,dragMode:'cell',anchor:'page',positions:Object.freeze({})});
+export const defaultOverlay = Object.freeze({column:0,columns:Object.freeze([]),firstRow:5,size:30,color:'#ff0000',x:4,y:5,imageOpacity:45,textOpacity:100,backgroundEnabled:true,backgroundOpacity:85,labels:true,pageStep:false,followRow:true,dragMode:'cell',anchor:'page',displayMode:'overlay',positions:Object.freeze({})});
 const integer=(v,f,min,max)=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.max(min,Math.min(max,Math.round(Number(v)))):f;
 export function normalizeColumns(value){
   if(!Array.isArray(value))return [];
@@ -17,7 +17,7 @@ export function normalizeOverlay(v={}) {
     size:integer(v.size,30,12,90),color:typeof v.color==='string'&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color.toLowerCase():defaultOverlay.color,x:integer(v.x,4,0,85),y:integer(v.y,5,0,80),
     imageOpacity:integer(v.imageOpacity,45,0,100),textOpacity:integer(v.textOpacity,100,10,100),
     backgroundEnabled:v.backgroundEnabled!==false,backgroundOpacity:integer(v.backgroundOpacity,85,0,100),
-    labels:v.labels!==false,pageStep:v.pageStep===true,followRow:v.followRow!==false,dragMode:['cell','row','off'].includes(v.dragMode)?v.dragMode:'cell',anchor:v.anchor==='screen'?'screen':'page',positions:normalizePositions(v.positions)};
+    labels:v.labels!==false,pageStep:v.pageStep===true,followRow:v.followRow!==false,dragMode:['cell','row','off'].includes(v.dragMode)?v.dragMode:'cell',anchor:v.anchor==='screen'?'screen':'page',displayMode:v.displayMode==='panel'?'panel':'overlay',positions:normalizePositions(v.positions)};
 }
 // White backing is independent of text opacity and PDF opacity.
 export function overlayBackground(settings){
@@ -56,7 +56,7 @@ export function overlayTarget(snapshot,pageInfo,settings){
   const address=addr(row,col),cell=m.cells[address]||{};
   const merged=(m.merges||[]).some(v=>v.r1<=row&&row<=v.r2&&v.c1<=col&&col<=v.c2);
   const editable=Boolean(snapshot.editable&&!cell.formula&&!merged);
-  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),editable,
+  return {...info,ready:true,address,text:String(cell.text??cell.raw??''),raw:String(cell.raw??''),fill:String(cell.style?.fill||''),editable,
     reason:editable?'':cell.formula?'Ô công thức chỉ xem.':merged?'Ô gộp chỉ xem.':'Excel đang bận hoặc chỉ đọc.',
     workbook:snapshot.workbook,model:m,sheetId:snapshot.sheetId};
 }
@@ -69,6 +69,12 @@ export function assertOverlayEdit(target,snapshot){
   const cell=m.cells[target.address]||{};
   if(cell.formula||(m.merges||[]).some(v=>v.r1<=target.row&&target.row<=v.r2&&v.c1<=target.col&&target.col<=v.c2)||String(cell.raw??'')!==target.raw)
     throw Error('Ô đã thay đổi, là ô công thức hoặc ô gộp. Hãy kiểm tra lại.');
+}
+export function planOverlayMark(target,snapshot,color){
+  assertOverlayEdit(target,snapshot);
+  if(color!==''&&!/^#[0-9a-f]{6}$/i.test(String(color)))throw Error('Màu đánh dấu không hợp lệ.');
+  const fill=String(snapshot.model.cells[target.address]?.style?.fill||'');
+  return {r:target.row,c:target.col,format:{fill:fill.toUpperCase()===String(color).toUpperCase()?'':color}};
 }
 // Allow even the final short page to reach the same top anchor as earlier pages.
 export function overlaySurfaceHeight(layout,viewHeight,enabled){

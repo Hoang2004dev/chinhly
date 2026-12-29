@@ -11,10 +11,23 @@
   export let hasNote = false;
   export let cellAddr = '';
   export let canAnnotate = true;
+  export let editDisabled = false;
+  export let canHideCols = false;
+  export let adjacentHidden = [];
+  export let allHidden = [];
   export let onaction = () => {};
+  export let onhidecols = () => {};
+  export let onshowcols = () => {};
   export let oncomment = () => {};
   export let onnote = () => {};
   export let ondeletenote = () => {};
+
+  function formatCols(cols) {
+    if (!cols?.length) return '';
+    if (cols.length === 1) return letters(cols[0]);
+    if (cols.length <= 3) return cols.map(letters).join(', ');
+    return `${letters(cols[0])}–${letters(cols[cols.length - 1])}`;
+  }
 
   $: isCol = axisMenu?.kind === 'col';
   $: isCell = axisMenu?.cell === true;
@@ -126,6 +139,53 @@
       </svg>
       <span>{isCol ? 'Chèn cột bên phải' : 'Chèn hàng phía dưới'}</span>
     </button>
+    {#if isCol}
+      <hr />
+      <button
+        type="button"
+        role="menuitem"
+        disabled={editDisabled || working || !canHideCols}
+        on:click={() => {
+          const cols = [];
+          for (let c = region.c1; c <= region.c2; c++) cols.push(c);
+          onhidecols(cols);
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z" />
+          <path d="M3 13L13 3" />
+        </svg>
+        <span>Ẩn cột {region.c1 === region.c2 ? letters(region.c1) : `${letters(region.c1)}–${letters(region.c2)}`}</span>
+      </button>
+      {#if adjacentHidden.length}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={editDisabled || working}
+          on:click={() => onshowcols(adjacentHidden)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z" />
+            <circle cx="8" cy="8" r="1.8" />
+          </svg>
+          <span>Hiện cột {formatCols(adjacentHidden)}</span>
+        </button>
+      {/if}
+      {#if allHidden.length && allHidden.length > adjacentHidden.length}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={editDisabled || working}
+          on:click={() => onshowcols(allHidden)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4Z" />
+            <circle cx="8" cy="8" r="1.8" />
+          </svg>
+          <span>Hiện tất cả cột ẩn ({allHidden.length})</span>
+        </button>
+      {/if}
+    {/if}
     <hr />
     <button
       type="button"

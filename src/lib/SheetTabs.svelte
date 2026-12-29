@@ -3,7 +3,7 @@
   import {sheetDropIndex} from './sheet-tab-drag.js';
   export let sheets=[], activeId='', disabled=false, reorderable=false;
   export let commentCounts={};
-  export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{};
+  export let onselect=()=>{}, onmenu=()=>{}, onmove=()=>{}, ondblclicktab=()=>{};
   let strip,lastReveal='',dragId='',dragOrder='',dropGap=-1,dragX=0,scrollFrame=0,suppressClickUntil=0;
   $: order=sheets.map(s=>s.id).join('\0');
   $: if(dragId&&(disabled||!reorderable||order!==dragOrder))resetDrag();
@@ -93,11 +93,13 @@
       class:dragged={dragId===sheet.id} class:drop-before={!!dragId&&dropGap===i} class:drop-after={!!dragId&&dropGap===sheets.length&&i===sheets.length-1}
       style={'--tab-color:'+(sheet.color||'transparent')}>
       <button class="tab-label" type="button" role="tab" aria-selected={sheet.id===activeId}
-      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(commentCounts[sheet.id]?' · '+commentCounts[sheet.id]+' nhận xét chưa giải quyết':'')+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Chuột phải để thao tác'}
+      tabindex={sheet.id===activeId?0:-1} {disabled} title={sheet.name+(commentCounts[sheet.id]?' · '+commentCounts[sheet.id]+' nhận xét chưa giải quyết':'')+(reorderable?' · Kéo thả để đổi vị trí':'')+' · Nhấp đúp để đánh dấu xong · Chuột phải để thao tác'}
       aria-label={sheet.name+(sheet.color?', màu tab '+sheet.color:'')+(commentCounts[sheet.id]?', '+commentCounts[sheet.id]+' nhận xét chưa giải quyết':'')}
       draggable={reorderable&&!disabled&&sheets.length>1}
       on:dragstart={e=>startDrag(e,sheet.id)} on:dragend={resetDrag}
-      on:click={()=>select(sheet.id)} on:contextmenu|preventDefault={()=>onmenu(sheet.id)}>{#if sheet.color}<span class="tab-color-marker" aria-hidden="true"></span>{/if}<span class="name">{sheet.name}</span>{#if commentCounts[sheet.id]}<span class="comment-count" aria-hidden="true">{commentCounts[sheet.id]}</span>{/if}</button>
+      on:click={()=>select(sheet.id)}
+      on:dblclick|preventDefault={()=>{if(!disabled)ondblclicktab(sheet.id);}}
+      on:contextmenu|preventDefault={()=>onmenu(sheet.id)}>{#if sheet.color}<span class="tab-color-marker" aria-hidden="true"></span>{/if}<span class="name">{sheet.name}</span>{#if commentCounts[sheet.id]}<span class="comment-count" aria-hidden="true">{commentCounts[sheet.id]}</span>{/if}</button>
     </div>
   {/each}
 </div>
@@ -105,11 +107,11 @@
 <style>
   .tabs{position:relative;display:flex;align-items:center;gap:0;flex:1 1 0;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:#c5ccd2 transparent;overscroll-behavior-x:contain;padding:2px;scroll-padding-inline:2px}
   .tabs::-webkit-scrollbar{height:4px}.tabs::-webkit-scrollbar-thumb{background:#c5ccd2}.tabs::-webkit-scrollbar-track{background:transparent}
-  .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:180px;height:28px;box-sizing:border-box;border-radius:4px 4px 0 0;border-bottom:2px solid var(--tab-color);background:transparent;color:#3c4043}
-  .tab-item:not(.current):hover{background:#e8eaed}.tab-item.current{background:#e6f4ea;color:#137333}
+  .tab-item{position:relative;display:flex;align-items:center;flex:0 0 auto;min-width:50px;max-width:190px;height:28px;box-sizing:border-box;border-radius:6px 6px 0 0;border-bottom:2.5px solid var(--tab-color);background:transparent;color:var(--ui-text-muted,#3c4043);transition:background-color .12s ease,color .12s ease}
+  .tab-item:not(.current):hover{background:#e8eef3}.tab-item.current{background:#e6f4ea;color:#137333}
   button{display:flex;align-items:center;font:12px "Segoe UI",system-ui,sans-serif;color:inherit;box-sizing:border-box;cursor:pointer;user-select:none;white-space:nowrap;border:0;border-radius:0;height:26px;background:transparent;box-shadow:none}
-  .tab-label{flex:1 1 auto;min-width:0;padding:0 10px}.current .tab-label{font-weight:600}
-  .tab-color-marker{display:none}
+  .tab-label{flex:1 1 auto;min-width:0;padding:0 10px;gap:5px}.current .tab-label{font-weight:600}
+  .tab-color-marker{width:7px;height:7px;border-radius:999px;background:var(--tab-color);flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.16)}
   .tab-label:hover:enabled{background:transparent;border:0}
   .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .comment-count{flex:none;margin-left:5px;padding:1px 5px;border-radius:10px;background:#fff0cc;color:#854d00;font-size:10px;font-weight:600;line-height:14px}

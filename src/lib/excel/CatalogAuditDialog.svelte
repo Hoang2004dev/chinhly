@@ -11,6 +11,14 @@
     selectCatalogSheetRange
   } from '../catalog-audit.js';
   import { isCatalogCodeTab } from '../catalog-format-plan.js';
+  import {detailedReview} from '../catalog-detailed-review.js';
+  import {selectAuditTargets} from '../audit-targets.js';
+  import {DUPLEX_FILTERS} from '../duplex-print.js';
+  import {
+    buildAuditIssueReport,
+    formatIssueReportCsv,
+    formatIssueReportText
+  } from '../issue-report.js';
   import {
     applyIgnoredIssuesToResult,
     clearIgnoredAuditIssues,
@@ -20,6 +28,7 @@
   } from '../catalog-audit-ignore.js';
 
   export let open = false;
+  export let initialQuick = false;
   export let documentKey = '';
   export let sheets = [];
   export let activeSheetId = '';
@@ -32,6 +41,7 @@
   export let onhighlight = async () => {};
   export let oncommenterrors = async () => ({});
   export let onrenumberstt = async () => ({ updatedSheetCount: 0, updatedCellCount: 0, processedIds: [], warnings: [] });
+  export let oncolumnvisibility = async () => ({ updatedSheetCount: 0, updatedColumnCount: 0, updatedSheets: [], warnings: [] });
   export let onclose = () => {};
 
   let dialog;
@@ -39,6 +49,11 @@
   let startSheetId = '';
   let endSheetId = '';
   let selectedColumns = [];
+  let detailedMode = false;
+  let docType = 'auto';
+  let lastCatalogRefMap = null;
+  let rescanningId = '';
+  let selectedTabIds=new Set(),sheetQuery='',filterColor='all';
   let filter = 'all';
   let query = '';
   let scanning = false;
@@ -54,6 +69,11 @@
   let includeWarnings = false;
   let confirmMultiHighlight = false;
   let confirmRenumberStt = false;
+  let colsPanelOpen = false;
+  let colsBusy = false;
+  let colHideG = true;
+  let colHideH = true;
+  let colScopeMode = 'all_code';
   let results = [];
   let hasScanned = false;
   let collapsedSheets = new Set();
@@ -63,6 +83,7 @@
     if (open && !dialog.open) {
       ignoreMap = loadIgnoredAuditIssues(documentKey);
       dialog.showModal();
+      if(initialQuick){scope='current';selectedColumns=['A','B','C','F'];tick().then(()=>runScan());}
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -164,7 +185,7 @@
   $: totalHighlightCells = highlightTargets.reduce((sum, t) => sum + t.changes.length, 0);
 
   async function commentRedErrors() {
-    if(scanning || applying || renumbering || commenting || editDisabled)return;
+    if(scanning || applying || renumbering || commenting || colsBusy || editDisabled)return;
     commenting=true;errorText='';actionMessage='';
     try {
       const targets=errorSheets.map(s=>({sheetId:s.sheetId,sheetName:s.sheetName,issues:s.activeIssues.filter(i=>i.severity==='critical'||i.severity==='error')}));
@@ -176,6 +197,23 @@
 
   $: catalogSheets = (sheets || []).filter((s) => !isSkippedCatalogSheet(s.name));
   $: codeCatalogSheets = (sheets || []).filter((s) => s && s.visible !== false && isCatalogCodeTab(s.name));
+  $: columnScopeTargets = (() => {
+    try {
+      return selectAuditTargets(sheets, {
+        scope,
+        activeSheetId,
+        startSheetId,
+        endSheetId,
+        selectedIds: [...selectedTabIds],
+        color: filterColor
+      });
+    } catch {
+      return [];
+    }
+  })();
+  $: columnTargets = colScopeMode === 'audit_scope' ? columnScopeTargets : codeCatalogSheets;
+  $: chosenCols = [...(colHideG ? [7] : []), ...(colHideH ? [8] : [])];
+  $: chosenColsLabel = [...(colHideG ? ['G'] : []), ...(colHideH ? ['H'] : [])].join(', ');
   $: if (catalogSheets.length) {
     if (!startSheetId || !catalogSheets.some((s) => s.id === startSheetId)) {
       startSheetId = catalogSheets.some((s) => s.id === activeSheetId)
@@ -203,6 +241,7 @@
   function setScope(nextScope) {
     if (scanning || applying) return;
     scope = nextScope;
+    if(nextScope==='selected'&&!selectedTabIds.size&&activeSheetId)selectedTabIds=new Set([activeSheetId]);
     markTabRed = nextScope !== 'current';
     confirmMultiHighlight = false;
   }
@@ -225,8 +264,10 @@
       return;
     }
     const next = [...selectedColumns, colId];
-    selectedColumns = next.length >= AUDIT_COLUMN_OPTIONS.length ? [] : next;
+    selectedColumns = next.length >= columnOptions.length ? [] : next;
   }
+
+  $: columnOptions=detailedMode?[...AUDIT_COLUMN_OPTIONS.slice(0,6),{id:'G',label:'G · Ghi chú'},...AUDIT_COLUMN_OPTIONS.slice(6)]:AUDIT_COLUMN_OPTIONS;
 
   $: activeColumnSummary = selectedColumns.length
     ? selectedColumns.map((id) => (id === 'OTHER' ? 'Đầu trang/AI' : `Cột ${id}`)).join(', ')
@@ -260,12 +301,15 @@
 
       if (cancelRequested) return;
 
-      const targetSheets = selectCatalogSheetRange(sheets, {
+      const targetSheets = selectAuditTargets(sheets, {
         scope,
         activeSheetId,
         startSheetId,
-        endSheetId
+        endSheetId,
+        selectedIds:[...selectedTabIds],
+        color:filterColor
       });
+      if(!targetSheets.length)throw Error('Không có sheet phù hợp với lựa chọn và màu tab.');
 
       scanProgress = { current: 0, total: targetSheets.length, pct: 0, sheetName: '' };
       const nextResults = [];
@@ -282,6 +326,10 @@
           const res = auditCatalogSheet(model, catalogRefMap, {
             columns: selectedColumns.length ? selectedColumns : null
           });
+          if(detailedMode&&!res.skipped){
+            const extra=detailedReview(model,selectedColumns,res.issues,{docType});
+            res.issues=[...res.issues,...extra].sort((a,b)=>a.r-b.r||a.c-b.c);
+          }
           nextResults.push(res);
           if (targetSheets.length <= 20 || done % 10 === 0 || done === targetSheets.length) {
             results = [...nextResults];
@@ -305,6 +353,7 @@
         }
       }
 
+      lastCatalogRefMap = catalogRefMap;
       results = nextResults;
       hasScanned = true;
       const errCount = nextResults.filter((r) => !r.skipped && r.issues.length > 0).length;
@@ -353,11 +402,78 @@
     cancelRequested = true;
   }
 
+  async function rescanOneSheet(targetRes) {
+    if (!targetRes?.sheetId || scanning || applying || renumbering || colsBusy || rescanningId) return;
+    rescanningId = targetRes.sheetId;
+    errorText = '';
+    actionMessage = '';
+    confirmMultiHighlight = false;
+    try {
+      let refMap = lastCatalogRefMap;
+      if (!refMap) {
+        const dmSheet = findCatalogSheet(sheets);
+        if (dmSheet) {
+          try {
+            const dmModel = await onreadsheet(dmSheet.id);
+            if (dmModel) refMap = parseCatalogReference(dmModel);
+          } catch { refMap = null; }
+        }
+        lastCatalogRefMap = refMap;
+      }
+      const model = await onreadsheet(targetRes.sheetId);
+      if (!model) return;
+      const fresh = auditCatalogSheet(model, refMap, {
+        columns: selectedColumns.length ? selectedColumns : null
+      });
+      if (detailedMode && !fresh.skipped) {
+        const extra = detailedReview(model, selectedColumns, fresh.issues, { docType });
+        fresh.issues = [...fresh.issues, ...extra].sort((a, b) => a.r - b.r || a.c - b.c);
+      }
+      results = results.map((r) => (r.sheetId === targetRes.sheetId ? fresh : r));
+      actionMessage = `Đã quét lại ${targetRes.sheetName}: ${fresh.issues.length} lỗi.`;
+    } catch (err) {
+      errorText = String(err?.message || err);
+    } finally {
+      rescanningId = '';
+    }
+  }
+
+  async function exportReport(kind) {
+    try {
+      const report = buildAuditIssueReport(annotatedResults, {
+        docType,
+        detailed: detailedMode,
+        columns: selectedColumns.length ? selectedColumns : null,
+        scopeLabel: scope === 'current' ? `Sheet ${activeSheetName}` : scope === 'all' ? 'Tất cả sheet' : 'Phạm vi đã chọn'
+      });
+      if (kind === 'copy') {
+        const text = formatIssueReportText(report);
+        await navigator.clipboard.writeText(text);
+        actionMessage = `Đã chép báo cáo (${report.issueCount} lỗi) vào bộ nhớ tạm.`;
+      } else {
+        const csv = formatIssueReportCsv(report);
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = report.title + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        actionMessage = `Đã tải báo cáo CSV (${report.issueCount} lỗi).`;
+      }
+    } catch (err) {
+      errorText = String(err?.message || err);
+    }
+  }
+
   async function applyHighlights() {
-    if (scanning || applying || renumbering || editDisabled || !highlightTargets.length) return;
+    if (scanning || applying || renumbering || colsBusy || editDisabled || !highlightTargets.length) return;
     if (highlightTargets.length > 1 && !confirmMultiHighlight) {
       confirmMultiHighlight = true;
       confirmRenumberStt = false;
+      colsPanelOpen = false;
       return;
     }
     confirmMultiHighlight = false;
@@ -376,10 +492,11 @@
   }
 
   async function applyRenumberStt() {
-    if (scanning || applying || renumbering || editDisabled || !codeCatalogSheets.length) return;
+    if (scanning || applying || renumbering || colsBusy || editDisabled || !codeCatalogSheets.length) return;
     if (!confirmRenumberStt) {
       confirmRenumberStt = true;
       confirmMultiHighlight = false;
+      colsPanelOpen = false;
       return;
     }
     confirmRenumberStt = false;
@@ -409,8 +526,52 @@
     }
   }
 
+  function toggleColumnsPanel() {
+    if (scanning || applying || renumbering || commenting || colsBusy || editDisabled) return;
+    colsPanelOpen = !colsPanelOpen;
+    if (colsPanelOpen) {
+      confirmMultiHighlight = false;
+      confirmRenumberStt = false;
+      colScopeMode =
+        scope !== 'current' || filterColor !== 'all' || !codeCatalogSheets.length
+          ? 'audit_scope'
+          : 'all_code';
+    }
+  }
+
+  async function applyColumnsVisibility(visible) {
+    if (scanning || applying || renumbering || commenting || colsBusy || editDisabled) return;
+    if (!chosenCols.length || !columnTargets.length) return;
+    colsBusy = true;
+    errorText = '';
+    actionMessage = '';
+    const actionLabel = visible ? 'hiện' : 'ẩn';
+    progressText = `Đang ${actionLabel} cột ${chosenColsLabel} trên ${columnTargets.length} tab…`;
+    try {
+      const targetIds = columnTargets.map((s) => s.id);
+      const res = await oncolumnvisibility(targetIds, chosenCols, visible, (p) => {
+        if (!p) return;
+        progressText = p.phase === 'read'
+          ? `Đang đọc ${p.current}/${p.total} (${p.name})…`
+          : `Đang ${actionLabel} cột ${chosenColsLabel} (${p.name || `${p.current}/${p.total} tab`})…`;
+      });
+      const warnSuffix = res?.warnings?.length
+        ? ` · Lưu ý: ${res.warnings.slice(0, 2).join(' ')}${res.warnings.length > 2 ? ` (+${res.warnings.length - 2})` : ''}`
+        : '';
+      const changed = res?.updatedSheetCount ?? 0;
+      actionMessage = changed > 0
+        ? `Đã ${actionLabel} cột ${chosenColsLabel} trên ${changed}/${targetIds.length} tab${isLiveSync ? ' (đã đồng bộ Google Sheet)' : ''}.${warnSuffix}`
+        : `Không có tab nào cần thay đổi (cột ${chosenColsLabel} đã ở trạng thái ${actionLabel} sẵn hoặc bị bỏ qua).${warnSuffix}`;
+    } catch (err) {
+      errorText = String(err?.message || err);
+    } finally {
+      progressText = '';
+      colsBusy = false;
+    }
+  }
+
   function handleCancel(e) {
-    if (scanning || applying || renumbering) {
+    if (scanning || applying || renumbering || colsBusy) {
       e.preventDefault();
       if (scanning) stopScan();
       return;
@@ -462,6 +623,7 @@
         <button type="button" class:active={scope === 'all'} disabled={scanning || applying} on:click={() => setScope('all')}>
           Tất cả ({catalogSheets.length})
         </button>
+        <button type="button" class:active={scope === 'selected'} disabled={scanning || applying||!catalogSheets.length} on:click={() => setScope('selected')}>Chọn sheet…</button>
       </div>
 
       <div class="scan-actions">
@@ -508,12 +670,29 @@
       </div>
     {/if}
 
+    {#if scope!=='current'}
+      <label class="audit-color-filter">Màu tab <select bind:value={filterColor} disabled={scanning||applying}>{#each DUPLEX_FILTERS as option}<option value={option.value}>{option.label}</option>{/each}</select></label>
+    {/if}
+    {#if scope==='selected'}
+      <div class="audit-sheet-picker">
+        <label>Tìm sheet <input bind:value={sheetQuery} disabled={scanning||applying} placeholder="Tên sheet"></label>
+        <button type="button" disabled={scanning||applying} on:click={()=>selectedTabIds=new Set(catalogSheets.map(s=>s.id))}>Chọn tất cả</button>
+        <button type="button" disabled={scanning||applying} on:click={()=>selectedTabIds=new Set()}>Bỏ chọn</button>
+        <span>{selectedTabIds.size} đã chọn</span>
+        <div class="audit-sheet-list">
+          {#each catalogSheets.filter(s=>foldedQuery(s.name).includes(foldedQuery(sheetQuery))) as sh (sh.id)}
+            <label><input type="checkbox" checked={selectedTabIds.has(sh.id)} disabled={scanning||applying} on:change={e=>{const next=new Set(selectedTabIds);if(e.currentTarget.checked)next.add(sh.id);else next.delete(sh.id);selectedTabIds=next;}}> {sh.name}</label>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
     <div class="column-picker" role="group" aria-label="Chọn cột cần dò">
       <span class="col-label">Cột cần dò:</span>
       <button type="button" class:active={selectedColumns.length === 0} disabled={scanning || applying} on:click={clearColumns}>
         Tất cả
       </button>
-      {#each AUDIT_COLUMN_OPTIONS as opt (opt.id)}
+      {#each columnOptions as opt (opt.id)}
         <button
           type="button"
           class:active={selectedColumns.includes(opt.id)}
@@ -523,6 +702,19 @@
           {opt.label}
         </button>
       {/each}
+    </div>
+    <div class="detailed-row">
+      <label class="detailed-option"><input type="checkbox" bind:checked={detailedMode} disabled={scanning || applying} on:change={()=>{if(!detailedMode)selectedColumns=selectedColumns.filter(c=>c!=='G');}}> Bổ sung rà soát chuyên sâu A–H (chỉ cảnh báo để đối chiếu, không tự tô)</label>
+      {#if detailedMode}
+        <label class="doctype-select">
+          <span>Loại hồ sơ:</span>
+          <select bind:value={docType} disabled={scanning || applying}>
+            <option value="auto">Tự động nhận diện</option>
+            <option value="tu_phap_ho_tich">Tư pháp – Hộ tịch</option>
+            <option value="van_ban_di">Văn bản đi</option>
+          </select>
+        </label>
+      {/if}
     </div>
 
     {#if scanning || progressText}
@@ -602,6 +794,12 @@
             placeholder="Tìm sheet, ô (C12), lỗi…"
             aria-label="Tìm trong kết quả kiểm tra"
           />
+          <button type="button" class="tool-mini" disabled={scanning || !annotatedResults.length} title="Sao chép báo cáo lỗi dạng văn bản" on:click={() => exportReport('copy')}>
+            Chép báo cáo
+          </button>
+          <button type="button" class="tool-mini" disabled={scanning || !annotatedResults.length} title="Tải báo cáo lỗi ra file CSV mở bằng Excel" on:click={() => exportReport('csv')}>
+            Xuất CSV
+          </button>
           {#if filteredResults.length > 1}
             <button type="button" class="tool-mini" on:click={toggleCollapseAll}>
               {allFilteredCollapsed ? 'Mở rộng' : 'Thu gọn'}
@@ -635,24 +833,35 @@
           {#each filteredResults as res (res.sheetId)}
             {@const collapsed = collapsedSheets.has(res.sheetId)}
             <div class="sheet-card" class:needs-resubmit={filter !== 'ignored' && res.activeNeedsResubmit}>
-              <button type="button" class="sheet-card-head" on:click={() => toggleCollapse(res.sheetId)}>
-                <span class="caret" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
-                <strong class="sheet-title">{res.sheetName}</strong>
-                {#if res.expectedYear}
-                  <span class="chip year-chip">Năm {res.expectedYear}</span>
-                {/if}
-                {#if res.foundYears.length > 1}
-                  <span class="chip multi-year-chip">{res.foundYears.length} năm: {res.foundYears.join(', ')}</span>
-                {/if}
-                {#if filter !== 'ignored' && res.activeNeedsResubmit}
-                  <span class="chip resubmit-chip">Đẩy lại ≥3/10</span>
-                {/if}
-                {#if filter === 'ignored'}
-                  <span class="chip ignored-chip">Hồ sơ gốc lỗi · {res.visibleIssues.length}</span>
-                {:else}
-                  <span class="chip count-chip">{res.visibleIssues.length} lỗi</span>
-                {/if}
-              </button>
+              <div class="sheet-card-bar">
+                <button type="button" class="sheet-card-head" on:click={() => toggleCollapse(res.sheetId)}>
+                  <span class="caret" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                  <strong class="sheet-title">{res.sheetName}</strong>
+                  {#if res.expectedYear}
+                    <span class="chip year-chip">Năm {res.expectedYear}</span>
+                  {/if}
+                  {#if res.foundYears.length > 1}
+                    <span class="chip multi-year-chip">{res.foundYears.length} năm: {res.foundYears.join(', ')}</span>
+                  {/if}
+                  {#if filter !== 'ignored' && res.activeNeedsResubmit}
+                    <span class="chip resubmit-chip">Đẩy lại ≥3/10</span>
+                  {/if}
+                  {#if filter === 'ignored'}
+                    <span class="chip ignored-chip">Hồ sơ gốc lỗi · {res.visibleIssues.length}</span>
+                  {:else}
+                    <span class="chip count-chip">{res.visibleIssues.length} lỗi</span>
+                  {/if}
+                </button>
+                <button
+                  type="button"
+                  class="rescan-tab-btn"
+                  disabled={scanning || applying || renumbering || colsBusy || !!rescanningId}
+                  title="Quét lại sheet này sau khi chỉnh sửa"
+                  on:click={() => rescanOneSheet(res)}
+                >
+                  {rescanningId === res.sheetId ? 'Đang quét…' : '↻ Quét lại'}
+                </button>
+              </div>
 
               {#if !collapsed}
                 <div class="issue-rows">
@@ -684,6 +893,7 @@
                             <span class="issue-cat">{it.category}</span>
                           </div>
                           <div class="issue-sample">{it.sample}</div>
+                          {#if it.suggestion}<div class="issue-sample">Gợi ý để đối chiếu: {it.suggestion}</div>{/if}
                         </div>
                       </button>
                       {#if filter === 'ignored'}
@@ -752,25 +962,76 @@
     </div>
   {/if}
 
+  {#if colsPanelOpen}
+    <div class="columns-panel" role="region" aria-label="Ẩn hiện cột G và H hàng loạt">
+      <div class="cols-panel-top">
+        <strong>Ẩn / hiện cột hàng loạt:</strong>
+        <label class="chk">
+          <input type="checkbox" bind:checked={colHideG} disabled={colsBusy} />
+          <span>Cột G (Ghi chú)</span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" bind:checked={colHideH} disabled={colsBusy} />
+          <span>Cột H (MSHSKT)</span>
+        </label>
+        <span class="cols-sep" aria-hidden="true">|</span>
+        <label class="chk">
+          <input type="radio" bind:group={colScopeMode} value="all_code" disabled={colsBusy || !codeCatalogSheets.length} />
+          <span>Tất cả tab có mã ({codeCatalogSheets.length})</span>
+        </label>
+        <label class="chk">
+          <input type="radio" bind:group={colScopeMode} value="audit_scope" disabled={colsBusy} />
+          <span>Theo phạm vi ở trên ({columnScopeTargets.length})</span>
+        </label>
+      </div>
+      <div class="cols-panel-btns">
+        <button
+          type="button"
+          disabled={colsBusy || !chosenCols.length || !columnTargets.length}
+          on:click={() => applyColumnsVisibility(false)}
+        >
+          {colsBusy ? 'Đang xử lý…' : `Ẩn cột ${chosenColsLabel || '…'} (${columnTargets.length} tab)`}
+        </button>
+        <button
+          type="button"
+          class="primary"
+          disabled={colsBusy || !chosenCols.length || !columnTargets.length}
+          on:click={() => applyColumnsVisibility(true)}
+        >
+          {colsBusy ? 'Đang xử lý…' : `Hiện cột ${chosenColsLabel || '…'} (${columnTargets.length} tab)`}
+        </button>
+        <button type="button" disabled={colsBusy} on:click={() => (colsPanelOpen = false)}>Đóng</button>
+      </div>
+    </div>
+  {/if}
+
   <footer class="audit-footer">
     <div class="foot-checks">
       <label class="chk">
-        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || renumbering || editDisabled} />
+        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || renumbering || colsBusy || editDisabled} />
         <span>Đổi màu tab đỏ cho sheet lỗi</span>
       </label>
       <label class="chk">
-        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || renumbering || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
+        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || renumbering || colsBusy || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
         <span>Gồm cả cảnh báo định dạng</span>
       </label>
     </div>
     <div class="spacer"></div>
-    <button type="button" disabled={scanning || applying || renumbering || commenting || editDisabled || !errorSheets.length} on:click={commentRedErrors}>
+    <button type="button" disabled={scanning || applying || renumbering || commenting || colsBusy || editDisabled || !errorSheets.length} on:click={commentRedErrors}>
       {commenting?'Đang thêm nhận xét…':'Nhận xét hàng loạt ô đỏ'}
     </button>
-    <button type="button" disabled={applying || renumbering} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
     <button
       type="button"
-      disabled={scanning || applying || renumbering || editDisabled || !codeCatalogSheets.length}
+      class:active-cols-btn={colsPanelOpen}
+      disabled={scanning || applying || renumbering || commenting || colsBusy || editDisabled || !sheets.length}
+      title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Ẩn hoặc hiện hàng loạt cột G (Ghi chú) và H (MSHSKT)'}
+      on:click={toggleColumnsPanel}
+    >
+      {colsBusy ? 'Đang cập nhật cột…' : 'Ẩn/hiện cột G, H…'}
+    </button>
+    <button
+      type="button"
+      disabled={scanning || applying || renumbering || colsBusy || editDisabled || !codeCatalogSheets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Đánh lại số thứ tự 1, 2, 3… cột A cho hàng loạt tất cả các tab có số'}
       on:click={applyRenumberStt}
     >
@@ -779,16 +1040,89 @@
     <button
       type="button"
       class="danger-solid"
-      disabled={scanning || applying || renumbering || editDisabled || !highlightTargets.length}
+      disabled={scanning || applying || renumbering || colsBusy || editDisabled || !highlightTargets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Tô nền đỏ cho các ô lỗi cần xử lý'}
       on:click={applyHighlights}
     >
       {applying ? 'Đang bôi đỏ…' : `Bôi đỏ ô lỗi (${totalHighlightCells})`}
     </button>
+    <button type="button" disabled={applying || renumbering || colsBusy} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
   </footer>
 </dialog>
 
 <style>
+  .audit-color-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+  }
+  .audit-color-filter select {
+    height: 27px;
+    padding: 0 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #fff;
+    font-weight: 500;
+  }
+  .audit-sheet-picker {
+    display: block;
+    padding: 8px 10px;
+    border: 1px solid #dbe4ee;
+    border-radius: 7px;
+    background: #fff;
+    font-size: 12px;
+  }
+  .audit-sheet-picker > label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    color: #475569;
+  }
+  .audit-sheet-picker input:not([type="checkbox"]) {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    font-weight: 400;
+  }
+  .audit-sheet-picker > button {
+    height: 26px;
+    font-size: 11.5px;
+    margin-left: 6px;
+  }
+  .audit-sheet-picker > span {
+    margin-left: 8px;
+    font-size: 11.5px;
+    color: #64748b;
+    font-weight: 600;
+  }
+  .audit-sheet-list {
+    max-height: 150px;
+    overflow: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .audit-sheet-list label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    background: #f8fafc;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .audit-sheet-list label:hover {
+    background: #edf5fc;
+    border-color: #93c5fd;
+  }
   .audit-dialog {
     width: min(940px, 95vw);
     max-height: 90vh;
@@ -1278,8 +1612,34 @@
     border-color: #fca5a5;
   }
 
+  .detailed-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .doctype-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+  }
+  .doctype-select select {
+    height: 25px;
+    padding: 0 7px;
+    font-weight: 500;
+  }
+  .sheet-card-bar {
+    display: flex;
+    align-items: stretch;
+    background: #f1f5f9;
+  }
   .sheet-card-head {
-    width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
     height: auto;
     display: flex;
     align-items: center;
@@ -1288,8 +1648,23 @@
     padding: 7px 11px;
     border: 0;
     border-radius: 0;
-    background: #f1f5f9;
+    background: transparent;
     text-align: left;
+  }
+  .rescan-tab-btn {
+    flex: none;
+    height: auto;
+    padding: 0 10px;
+    border: 0;
+    border-left: 1px solid #dbe4ee;
+    border-radius: 0;
+    background: transparent;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #0369a1;
+  }
+  .rescan-tab-btn:hover:not(:disabled) {
+    background: #e0f2fe;
   }
 
   .sheet-card-head:hover {
@@ -1495,6 +1870,45 @@
     background: #eff6ff;
     border-top-color: #93c5fd;
     color: #1e3a8a;
+  }
+
+  .columns-panel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 18px;
+    background: #eff6ff;
+    border-top: 1px solid #93c5fd;
+    color: #1e3a8a;
+    font-size: 12px;
+    flex: none;
+  }
+
+  .cols-panel-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .cols-sep {
+    opacity: 0.45;
+  }
+
+  .cols-panel-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  button.active-cols-btn {
+    background: #e2effa;
+    border-color: #79add9;
+    color: #0f4c81;
+    font-weight: 600;
   }
 
   .confirm-btns {

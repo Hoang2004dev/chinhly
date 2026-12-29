@@ -56,3 +56,13 @@ test('fullscreen mode wires toolbar button, View menu, Shift+F11 chrome toggle a
  assert.match(app,/aria-pressed=\{nativeFullscreen\}/);assert.match(app,/class="fullscreen-float"/);
  assert.match(app,/windowApi\.onResized/);
 });
+test('format bar exposes font, size, B/I/U, alignments, text/fill color pickers and non-blocking catalog format wiring',()=>{
+ const bar=read('src/lib/excel/ExcelFormatBar.svelte'),pane=read('src/lib/ExcelPane.svelte');
+ assert.match(bar,/aria-label="Phông chữ"/);assert.match(bar,/aria-label="Cỡ chữ"/);
+ assert.match(bar,/aria-label="Màu chữ"/);assert.match(bar,/aria-label="Màu nền"/);
+ assert.match(bar,/<ColorMenu\b/);assert.match(bar,/resetColor=\{colorMenu === 'color' \? '#000000' : ''\}/);
+ assert.match(pane,/fontChoice=selected\.style\?\.font\|\|'Calibri'/);
+ assert.match(pane,/fontSize=String\(selected\.style\?\.size\|\|11\)/);
+ assert.match(pane,/waitForSyncIdle/);assert.match(pane,/!modal\|\|asking/);
+ assert.doesNotMatch(pane,/Format tab hiện tại…[\s\S]{0,160}syncInFlight/);
+});

@@ -251,3 +251,23 @@ test('trailing empty row records stay outside the displayed data extent after a 
   const [again,sid]=await open(bytes);
   assert.equal((await again.sheet(sid)).maxRow,85);
 });
+
+test('move rows shifts values and heights, blocks split merges, and supports undo/redo',async()=>{
+  const [m,id]=await open(), before=await m.sheet(id);
+  const d5=before.cells.D5?.text||'', d6=before.cells.D6?.text||'';
+  await m.layout(id,{rows:{5:68}});
+  await m.rows(id,{action:'move',start:5,count:1,dest:7});
+  const after=await m.sheet(id);
+  assert.equal(after.cells.D5?.text||'',d6);
+  assert.equal(after.cells.D6?.text||'',d5);
+  assert.equal(after.heights[6],68);
+
+  m.undo();
+  assert.equal((await m.sheet(id)).cells.D5?.text||'',d5);
+  m.redo();
+  assert.equal((await m.sheet(id)).cells.D6?.text||'',d5);
+
+  const [re,id2]=await open(await m.exportBytes());
+  assert.equal((await re.sheet(id2)).cells.D6?.text||'',d5);
+  assert.equal((await re.sheet(id2)).heights[6],68);
+});

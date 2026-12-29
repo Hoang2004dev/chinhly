@@ -53,16 +53,133 @@ export function matchPdfEntries(entries, query) {
   });
 }
 
+function normalizeSpaced(text) {
+  return foldSearch(text)
+    .replace(/[\s_\-./\\()[\]]+/g, ' ')
+    .trim();
+}
+
+function normalizeNumericSpaced(spaced) {
+  if (!spaced || !/\d/.test(spaced)) return '';
+  return spaced
+    .split(' ')
+    .map((tok) => (/^\d+$/.test(tok) ? String(Number(tok)) : tok))
+    .join(' ');
+}
+
+function stripLeadingOrder(spaced) {
+  return spaced.replace(/^\d+\s+/, '').trim();
+}
+
+function isBoundaryPart(longer, shorter) {
+  if (!longer || !shorter || shorter.length < 2 || longer.length <= shorter.length) return false;
+  return longer.startsWith(shorter + ' ') || longer.endsWith(' ' + shorter);
+}
+
+function scoreNamePair(aRaw, bRaw) {
+  const aFold = foldSearch(aRaw).trim();
+  const bFold = foldSearch(bRaw).trim();
+  if (!aFold || !bFold) return 0;
+  if (aFold === bFold) return 500;
+
+  const aSpaced = normalizeSpaced(aRaw);
+  const bSpaced = normalizeSpaced(bRaw);
+  if (aSpaced && aSpaced === bSpaced) return 400;
+
+  const aNum = normalizeNumericSpaced(aSpaced);
+  const bNum = normalizeNumericSpaced(bSpaced);
+  if (aNum && aNum === bNum) return 350;
+
+  const aCompact = aSpaced.replace(/\s+/g, '');
+  const bCompact = bSpaced.replace(/\s+/g, '');
+  if (aCompact && aCompact === bCompact) return 300;
+
+  const aTail = stripLeadingOrder(aSpaced);
+  const bTail = stripLeadingOrder(bSpaced);
+  if (
+    (aTail.length >= 2 && aTail === bSpaced) ||
+    (bTail.length >= 2 && bTail === aSpaced) ||
+    (aTail.length >= 2 && bTail.length >= 2 && aTail === bTail)
+  ) {
+    return 200;
+  }
+
+  if (isBoundaryPart(aSpaced, bSpaced) || isBoundaryPart(bSpaced, aSpaced)) {
+    return 100 + Math.min(aSpaced.length, bSpaced.length);
+  }
+  if (aNum && bNum && (isBoundaryPart(aNum, bNum) || isBoundaryPart(bNum, aNum))) {
+    return 90 + Math.min(aNum.length, bNum.length);
+  }
+  return 0;
+}
+
+/**
+ * Find the best matching PDF entry in a folder for an Excel sheet tab name.
+ * Returns null if no confident unambiguous match exists.
+ */
+export function findMatchingPdf(sheetName, entries) {
+  const target = String(sheetName || '').trim();
+  const list = Array.isArray(entries) ? entries : [];
+  if (!target || !list.length) return null;
+
+  const targetLower = target.toLocaleLowerCase('vi');
+  let best = null;
+  let bestScore = 0;
+  let tied = false;
+
+  for (const entry of list) {
+    const base = stripPdfExt(entry?.name).trim();
+    if (!base) continue;
+    const score = base.toLocaleLowerCase('vi') === targetLower ? 600 : scoreNamePair(target, base);
+    if (!score) continue;
+    if (score > bestScore) {
+      best = entry;
+      bestScore = score;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
+    }
+  }
+
+  if (tied && bestScore < 600) return null;
+  return best;
+}
+
+/**
+ * Find the best matching Excel sheet for a PDF filename (without extension).
+ * Returns null if no confident unambiguous match exists.
+ */
+export function findMatchingSheet(pdfName, sheets) {
+  const base = stripPdfExt(pdfName).trim();
+  const list = Array.isArray(sheets) ? sheets : [];
+  if (!base || !list.length) return null;
+
+  const baseLower = base.toLocaleLowerCase('vi');
+  let best = null;
+  let bestScore = 0;
+  let tied = false;
+
+  for (const sheet of list) {
+    const sName = String(sheet?.name || '').trim();
+    if (!sName) continue;
+    const score = sName.toLocaleLowerCase('vi') === baseLower ? 600 : scoreNamePair(sName, base);
+    if (!score) continue;
+    if (score > bestScore) {
+      best = sheet;
+      bestScore = score;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
+    }
+  }
+
+  if (tied && bestScore < 600) return null;
+  return best;
+}
+
 /** Find a PDF entry in the folder whose filename stem matches the active sheet name. */
 export function findMatchingPdfEntry(entries, sheetName) {
-  if (!Array.isArray(entries) || !entries.length) return null;
-  const target = foldSearch(String(sheetName || '').trim()).replace(/\s+/g, ' ');
-  if (!target) return null;
-  return (
-    entries.find(
-      (entry) => foldSearch(stripPdfExt(entry?.name)).trim().replace(/\s+/g, ' ') === target
-    ) || null
-  );
+  return findMatchingPdf(sheetName, entries);
 }
 
 /** Pick previous/next entry relative to the currently active entry. */

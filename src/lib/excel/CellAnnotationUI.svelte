@@ -235,6 +235,7 @@
               <div class="thread-head">
                 <div class="thread-meta">
                   <b>{item.author || 'Người dùng'}</b>
+                  {#if isGoogle && !String(item.id||'').startsWith('sheets:')}<span title="Nhận xét được tạo theo cách cũ ở cấp tệp Drive, chưa gắn vào ô Google Sheets">Nhận xét cũ · chưa gắn ô Google</span>{/if}
                   {#if item.cell}
                     <button
                       type="button"

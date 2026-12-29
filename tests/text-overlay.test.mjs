@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayRowTarget,overlayFollowColumn,overlayCells,assertOverlayEdit,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
+import {defaultOverlay,normalizeOverlay,overlayColumn,overlayTarget,overlayRowTarget,overlayFollowColumn,overlayCells,assertOverlayEdit,planOverlayMark,overlaySurfaceHeight} from '../src/lib/text-overlay.js';
 import {layoutPages,pageAt} from '../src/lib/pdf-view.js';
 function fixture(){const model={name:'188-713',maxRow:7,maxCol:8,cells:{H5:{text:'1,Giấy khai sinh,4',raw:'1,Giấy khai sinh,4'},H7:{text:'1,5,TLKS',raw:'1,5,TLKS'},D5:{text:'Trích yếu',raw:'Trích yếu'}},merges:[]};return {model,workbook:{},sheetId:'s1',editable:true};}
 const at=(s,page,settings=defaultOverlay,total=3)=>overlayTarget(s,{page,total},settings);
@@ -10,6 +10,12 @@ test('auto column and adjustable first row; no fallback on missing column',()=>{
 test('out of bounds and row count warning',()=>{const s=fixture();assert.equal(at(s,4,defaultOverlay,4).ready,false);assert.match(at(s,1,defaultOverlay,4).warning,/3 dòng/);assert.equal(at(s,1).warning,'');});
 test('whole row and read only/protected/formula/merged cells cannot edit',()=>{const s=fixture();assert.equal(at(s,1,{column:-1}).editable,false);assert.match(at(s,1,{column:-1}).text,/Trích yếu/);s.model.cells.H5.formula=true;assert.equal(at(s,1).editable,false);delete s.model.cells.H5.formula;s.model.merges=[{r1:5,r2:5,c1:7,c2:8}];assert.equal(at(s,1).editable,false);s.model.merges=[];s.editable=false;assert.equal(at(s,1).editable,false);});
 test('edit locked to original workbook/sheet/model/address/raw',()=>{const s=fixture(),t=at(s,1);assert.doesNotThrow(()=>assertOverlayEdit(t,s));assert.throws(()=>assertOverlayEdit(t,{...s,sheetId:'other'}));assert.throws(()=>assertOverlayEdit(t,{...s,workbook:{}}));assert.throws(()=>assertOverlayEdit(t,{...s,model:{...s.model}}));assert.throws(()=>assertOverlayEdit({...t,address:'H6'},s));s.model.cells.H5.raw='new';assert.throws(()=>assertOverlayEdit(t,s));});
+test('overlay mark targets the same cell and rejects stale snapshots',()=>{
+  const s=fixture(),t=at(s,1);assert.deepEqual(planOverlayMark(t,s,'#FFFF00'),{r:5,c:8,format:{fill:'#FFFF00'}});
+  s.model.cells.H5.style={fill:'#ffff00'};assert.equal(planOverlayMark(t,s,'#FFFF00').format.fill,'');
+  assert.throws(()=>planOverlayMark(t,{...s,model:{...s.model}},'#FFFF00'));
+  assert.throws(()=>planOverlayMark(t,s,'invalid'));
+});
 test('settings clamps invalid values and handles missing settings',()=>{assert.deepEqual(normalizeOverlay(),defaultOverlay);assert.deepEqual(normalizeOverlay(null),defaultOverlay);assert.equal(normalizeOverlay({firstRow:-4,size:300,imageOpacity:150,column:999}).firstRow,-4);assert.equal(normalizeOverlay({firstRow:-100001}).firstRow,-100000);assert.equal(normalizeOverlay({firstRow:100001}).firstRow,100000);assert.equal(normalizeOverlay({size:300}).size,90);assert.equal(normalizeOverlay({imageOpacity:150}).imageOpacity,100);assert.equal(normalizeOverlay({column:999}).column,512);});
 
 test('negative and zero first rows persist and delay the first Excel row',()=>{

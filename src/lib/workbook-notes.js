@@ -12,8 +12,22 @@ const NS_REL='http://schemas.openxmlformats.org/package/2006/relationships';
 const NS_R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const NS_TC='http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
 const elements=node=>node.children.filter(n=>n?.name);
-function unsupported(reason,op){throw Error('Chưa thể chèn/xóa '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');}
-function moved(n,{start,count,action}){
+function unsupported(reason,op){
+  const verb=op?.action==='move'?'di chuyển':'chèn/xóa';
+  throw Error('Chưa thể '+verb+' '+(op?.axis==='col'?'cột':'hàng')+' an toàn: '+reason+'.');
+}
+function moved(n,{start,count,action,dest}){
+  if(action==='move'){
+    const end=start+count-1;
+    if(dest>end){
+      if(n>=start&&n<=end)return n+(dest-1-end);
+      if(n>end&&n<dest)return n-count;
+      return n;
+    }
+    if(n>=dest&&n<start)return n+count;
+    if(n>=start&&n<=end)return n-(start-dest);
+    return n;
+  }
   if(n<start)return n;
   if(action==='insert')return n+count;
   return n>=start+count?n-count:null;

@@ -19,7 +19,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -258,6 +258,14 @@ pub enum GoogleSyncOp {
         pixel_size: u32,
     },
     #[serde(rename_all = "camelCase")]
+    MoveDimension {
+        sheet_id: String,
+        dimension: String,
+        start_index: u32,
+        end_index: u32,
+        destination_index: u32,
+    },
+    #[serde(rename_all = "camelCase")]
     MergeCells {
         sheet_id: String,
         r1: u32,
@@ -282,7 +290,49 @@ pub enum GoogleSyncOp {
     FormatCatalog {
         sheet_id: String,
         last_row: u32,
+        #[serde(default)]
+        merge_rows: Vec<u32>,
+        #[serde(default)]
+        black_text: bool,
+        #[serde(default)]
+        white_background: bool,
+        #[serde(default)]
+        clear_notes: bool,
+        #[serde(default)]
+        extra_cols: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GoogleCatalogFormatOptions {
+    pub black_text: bool,
+    pub white_background: bool,
+    pub clear_notes: bool,
+    pub extra_cols: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTabColorBatchResult {
+    pub updated_ids: Vec<String>,
+    pub unchanged_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTargetTabInfo {
+    pub gid: i64,
+    pub name: String,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleTargetTabsResult {
+    pub spreadsheet_id: String,
+    pub title: String,
+    pub tabs: Vec<GoogleTargetTabInfo>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -330,6 +380,15 @@ pub struct GoogleRenumberSttResult {
     pub updated_sheet_count: usize,
     pub updated_cell_count: usize,
     pub updated_sheets: Vec<GoogleRenumberSttSheetResult>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleColumnsVisibilityResult {
+    pub updated_sheet_count: usize,
+    pub updated_column_count: usize,
+    pub updated_sheets: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -710,14 +769,20 @@ fn sign_service_account_jwt(key: &ServiceAccountKey, rsa_key: RsaPrivateKey, now
 }
 
 fn http_agent() -> Res<ureq::Agent> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    if let Some(agent) = AGENT.get() {
+        return Ok(agent.clone());
+    }
     let tls = native_tls::TlsConnector::new()
         .map_err(|e| format!("Không khởi tạo được kết nối bảo mật TLS: {e}"))?;
-    Ok(ureq::AgentBuilder::new()
+    let agent = ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(tls))
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
         .timeout_write(Duration::from_secs(60))
-        .build())
+        .build();
+    let _ = AGENT.set(agent.clone());
+    Ok(AGENT.get().cloned().unwrap_or(agent))
 }
 
 fn obtain_access_token(recent: &RecentStore, auth: &GoogleAuthState) -> Res<(String, String)> {
@@ -1206,6 +1271,29 @@ pub fn reopen_session(
     open_spreadsheet(&spreadsheet_id, active_gid, true, recent, auth, registry)
 }
 
+pub fn remember_active_session(
+    session_id: &str,
+    active_gid: Option<i64>,
+    recent: &RecentStore,
+    registry: &GoogleRegistry,
+) -> Res<()> {
+    let session = {
+        let guard = registry.0.lock().map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard.get(session_id).cloned().ok_or("Phiên Google Sheets đã đóng hoặc không hợp lệ.")?
+    };
+    if let Some(gid) = active_gid {
+        if !session.sheets.lock().map_err(|_| "Phiên sheet bị gián đoạn.".to_string())?.contains_key(&gid) {
+            return Err("Không tìm thấy tab trong phiên Google Sheets.".into());
+        }
+    }
+    recent.remember_google_sheet(RecentGoogleSheet {
+        spreadsheet_id: session.spreadsheet_id.clone(),
+        title: session.title.clone(),
+        url: build_spreadsheet_url(&session.spreadsheet_id, active_gid),
+        gid: active_gid,
+    }, true).map_err(|e| format!("Không lưu được bảng tính gần đây: {e}"))
+}
+
 pub fn refresh_session_meta(
     session_id: &str,
     recent: &RecentStore,
@@ -1246,6 +1334,48 @@ pub fn close_session(session_id: &str, registry: &GoogleRegistry) {
     if let Ok(mut guard) = registry.0.lock() {
         guard.remove(session_id);
     }
+}
+
+/// Export only a tab belonging to the active session; no document changes.
+pub fn export_sheet_pdf(session_id: &str, gid: i64, recent: &RecentStore, auth: &GoogleAuthState, registry: &GoogleRegistry) -> Res<Vec<u8>> {
+    export_sheet_pdf_with_base(
+        session_id,
+        gid,
+        recent,
+        auth,
+        registry,
+        "https://docs.google.com/spreadsheets/d",
+    )
+}
+
+fn export_sheet_pdf_with_base(
+    session_id: &str,
+    gid: i64,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    docs_base_url: &str,
+) -> Res<Vec<u8>> {
+    let session = {
+        let guard=registry.0.lock().map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard.get(session_id).cloned().ok_or("Phiên Google Sheets đã đóng.")?
+    };
+    if gid < 0 || !session.sheets.lock().map_err(|_| "Phiên sheet bị gián đoạn.".to_string())?.contains_key(&gid) {
+        return Err("Không tìm thấy tab cần xuất PDF trong phiên hiện tại.".into());
+    }
+    let (token,email)=obtain_access_token(recent,auth)?;
+    let url=format!("{docs_base_url}/{}/export?format=pdf&exportFormat=pdf&size=A4&portrait=true&scale=2&fitw=true&top_margin=0.3937&bottom_margin=0.1969&left_margin=0.3937&right_margin=0.3937&gridlines=false&sheetnames=false&printtitle=false&pagenum=UNDEFINED&printdate=false&printtime=false&fzr=false&fzc=false&attachment=false&gid={gid}",session.spreadsheet_id);
+    let response=http_agent()?.get(&url).set("Authorization",&format!("Bearer {token}")).call();
+    let response=match response {
+        Ok(response)=>response,
+        Err(ureq::Error::Status(code,response))=>return Err(format_google_api_error(code,&response.into_string().unwrap_or_default(),&email)),
+        Err(ureq::Error::Transport(error))=>return Err(format!("Không tải được PDF từ Google Sheets: {error}")),
+    };
+    const MAX_PRINT_BYTES:u64=128*1024*1024;
+    let mut bytes=Vec::new();
+    response.into_reader().take(MAX_PRINT_BYTES+1).read_to_end(&mut bytes).map_err(|e| format!("Không đọc được PDF từ Google Sheets: {e}"))?;
+    if bytes.len() as u64>MAX_PRINT_BYTES || !bytes.starts_with(b"%PDF") {return Err("Google không trả về PDF hợp lệ hoặc PDF vượt giới hạn 128 MiB.".into());}
+    Ok(bytes)
 }
 
 fn parse_cell_from_google(val: &Value) -> Option<GoogleCellView> {
@@ -1767,7 +1897,99 @@ fn build_cell_patch_request(gid: i64, patch: &GoogleCellPatch) -> Option<Value> 
     }))
 }
 
-fn append_format_catalog_requests(pending_requests: &mut Vec<Value>, gid: i64, last_row: u32) {
+fn safe_catalog_title_merge_rows(
+    values_rows: Option<&[Value]>,
+    existing_merges: &[GoogleMergeRange],
+    sheet_name: &str,
+) -> (Vec<u32>, Vec<String>) {
+    let mut merge_rows = Vec::new();
+    let mut warnings = Vec::new();
+    for row_num in 1..=3 {
+        let overlaps: Vec<&GoogleMergeRange> = existing_merges
+            .iter()
+            .filter(|m| m.r1 <= row_num && m.r2 >= row_num && m.c1 <= 7 && m.c2 >= 1)
+            .collect();
+        if overlaps.len() == 1
+            && overlaps[0].r1 == row_num
+            && overlaps[0].r2 == row_num
+            && overlaps[0].c1 == 1
+            && overlaps[0].c2 == 7
+        {
+            continue;
+        }
+        if !overlaps.is_empty() {
+            warnings.push(format!(
+                "{sheet_name}: Không gộp A{row_num}:G{row_num} vì vùng gộp chồng lấn."
+            ));
+            continue;
+        }
+        let mut blocking_col: Option<char> = None;
+        if let Some(cells) = values_rows
+            .and_then(|rows| rows.get((row_num - 1) as usize))
+            .and_then(Value::as_array)
+        {
+            for c_idx in 1..7 {
+                let populated = cells.get(c_idx).is_some_and(|cell| match cell {
+                    Value::Null => false,
+                    Value::String(s) => !s.is_empty(),
+                    _ => true,
+                });
+                if populated {
+                    blocking_col = Some((b'A' + (c_idx as u8)) as char);
+                    break;
+                }
+            }
+        }
+        if let Some(col_letter) = blocking_col {
+            warnings.push(format!(
+                "{sheet_name}: Không gộp A{row_num}:G{row_num} vì ô {col_letter}{row_num} có dữ liệu."
+            ));
+        } else {
+            merge_rows.push(row_num);
+        }
+    }
+    (merge_rows, warnings)
+}
+
+fn safe_push_title_merge_rows(
+    cells: &HashMap<String, GoogleCellView>,
+    merges: &[GoogleMergeRange],
+    max_r: u32,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    for row_num in 1..=3.min(max_r) {
+        let overlaps: Vec<&GoogleMergeRange> = merges
+            .iter()
+            .filter(|m| m.r1 <= row_num && m.r2 >= row_num && m.c1 <= 7 && m.c2 >= 1)
+            .collect();
+        if !overlaps.is_empty() {
+            continue;
+        }
+        let blocked = (2..=7u32).any(|c| {
+            let col_letter = (b'A' + ((c - 1) as u8)) as char;
+            let addr_key = format!("{col_letter}{row_num}");
+            cells.get(&addr_key).is_some_and(|cell| {
+                cell.formula
+                    || !cell.raw.is_empty()
+                    || !cell.text.is_empty()
+                    || cell.note.as_deref().is_some_and(|n| !n.is_empty())
+            })
+        });
+        if !blocked {
+            out.push(row_num);
+        }
+    }
+    out
+}
+
+fn append_format_catalog_requests(
+    pending_requests: &mut Vec<Value>,
+    gid: i64,
+    last_row: u32,
+    options: &GoogleCatalogFormatOptions,
+    col_count: u32,
+    merge_rows: &[u32],
+) {
     let range = |start: u32, end: u32| {
         json!({
             "sheetId": gid,
@@ -1777,6 +1999,16 @@ fn append_format_catalog_requests(pending_requests: &mut Vec<Value>, gid: i64, l
             "endColumnIndex": 7
         })
     };
+    for &row_num in merge_rows {
+        if (1..=3).contains(&row_num) && row_num <= last_row {
+            pending_requests.push(json!({
+                "mergeCells": {
+                    "range": range(row_num - 1, row_num),
+                    "mergeType": "MERGE_ALL"
+                }
+            }));
+        }
+    }
     pending_requests.push(json!({
         "repeatCell": {
             "range": range(0, last_row),
@@ -1791,6 +2023,38 @@ fn append_format_catalog_requests(pending_requests: &mut Vec<Value>, gid: i64, l
             "fields": "userEnteredFormat.textFormat.fontFamily,userEnteredFormat.textFormat.fontSize,userEnteredFormat.horizontalAlignment,userEnteredFormat.verticalAlignment,userEnteredFormat.wrapStrategy"
         }
     }));
+    if options.black_text {
+        pending_requests.push(json!({
+            "repeatCell": {
+                "range": range(0, last_row),
+                "cell": { "userEnteredFormat": { "textFormat": { "foregroundColorStyle": { "rgbColor": { "red": 0, "green": 0, "blue": 0 } } } } },
+                "fields": "userEnteredFormat.textFormat.foregroundColorStyle"
+            }
+        }));
+    }
+    if options.white_background {
+        pending_requests.push(json!({
+            "repeatCell": {
+                "range": range(0, last_row),
+                "cell": { "userEnteredFormat": { "backgroundColorStyle": { "rgbColor": { "red": 1, "green": 1, "blue": 1 } } } },
+                "fields": "userEnteredFormat.backgroundColorStyle"
+            }
+        }));
+    }
+    if options.clear_notes && last_row >= 5 {
+        pending_requests.push(json!({
+            "updateCells": {
+                "range": {
+                    "sheetId": gid,
+                    "startRowIndex": 4,
+                    "endRowIndex": last_row,
+                    "startColumnIndex": 6,
+                    "endColumnIndex": 7
+                },
+                "fields": "userEnteredValue"
+            }
+        }));
+    }
     for (start, end, bold) in [(0, 4, true), (4, last_row, false)] {
         if start < end {
             pending_requests.push(json!({
@@ -1836,16 +2100,118 @@ fn append_format_catalog_requests(pending_requests: &mut Vec<Value>, gid: i64, l
             }
         }));
     }
+    if col_count >= 8 {
+        if let Some(mode) = options.extra_cols.as_deref() {
+            if mode == "hide" || mode == "show" {
+                pending_requests.push(json!({
+                    "updateDimensionProperties": {
+                        "range": {
+                            "sheetId": gid,
+                            "dimension": "COLUMNS",
+                            "startIndex": 7,
+                            "endIndex": col_count
+                        },
+                        "properties": { "hiddenByUser": mode == "hide" },
+                        "fields": "hiddenByUser"
+                    }
+                }));
+            }
+        }
+    }
     pending_requests.push(json!({
         "autoResizeDimensions": {
             "dimensions": {
                 "sheetId": gid,
                 "dimension": "ROWS",
-                "startIndex": 3,
+                "startIndex": 0,
                 "endIndex": last_row
             }
         }
     }));
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_black_text_request_is_opt_in_and_scoped() {
+    let mut normal = Vec::new();
+    let default_opts = GoogleCatalogFormatOptions::default();
+    append_format_catalog_requests(&mut normal, 12, 20, &default_opts, 10, &[1, 2, 3]);
+    assert!(!normal.iter().any(|r| r.to_string().contains("foregroundColorStyle")));
+    let merge_count = normal.iter().filter(|r| r.get("mergeCells").is_some()).count();
+    assert_eq!(merge_count, 3);
+    let resize = normal.iter().find(|r| r.get("autoResizeDimensions").is_some()).unwrap();
+    assert_eq!(resize["autoResizeDimensions"]["dimensions"]["startIndex"], 0);
+    assert_eq!(resize["autoResizeDimensions"]["dimensions"]["endIndex"], 20);
+    let mut black = Vec::new();
+    let full_opts = GoogleCatalogFormatOptions {
+        black_text: true,
+        white_background: true,
+        clear_notes: true,
+        extra_cols: Some("hide".into()),
+    };
+    append_format_catalog_requests(&mut black, 12, 20, &full_opts, 10, &[]);
+    let request = black.iter().find(|r| r.to_string().contains("foregroundColorStyle")).unwrap();
+    assert_eq!(request["repeatCell"]["range"]["sheetId"], 12);
+    assert_eq!(request["repeatCell"]["range"]["endRowIndex"], 20);
+    assert_eq!(request["repeatCell"]["range"]["endColumnIndex"], 7);
+    assert!(black.iter().any(|r| r.to_string().contains("backgroundColorStyle")));
+    let clear = black.iter().find(|r| r.get("updateCells").is_some()).unwrap();
+    assert_eq!(clear["updateCells"]["range"]["startRowIndex"], 4);
+    assert_eq!(clear["updateCells"]["range"]["startColumnIndex"], 6);
+    assert_eq!(clear["updateCells"]["range"]["endColumnIndex"], 7);
+    let hide = black.iter().find(|r| {
+        r.get("updateDimensionProperties")
+            .and_then(|u| u["properties"]["hiddenByUser"].as_bool())
+            == Some(true)
+    }).unwrap();
+    assert_eq!(hide["updateDimensionProperties"]["range"]["startIndex"], 7);
+    assert_eq!(hide["updateDimensionProperties"]["range"]["endIndex"], 10);
+}
+
+#[cfg(test)]
+#[test]
+fn safe_catalog_title_merge_rows_skips_populated_or_conflicting_merges() {
+    let rows = vec![
+        json!(["MỤC LỤC"]),
+        json!(["Số HS", "Giữ lại B2"]),
+        json!(["Năm 2026"]),
+    ];
+    let existing = vec![
+        GoogleMergeRange { r1: 3, c1: 1, r2: 3, c2: 4 },
+    ];
+    let (merge_rows, warnings) = safe_catalog_title_merge_rows(Some(&rows), &existing, "4-57-1");
+    assert_eq!(merge_rows, vec![1]);
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].contains("B2"));
+    assert!(warnings[1].contains("chồng lấn"));
+}
+
+#[cfg(test)]
+#[test]
+fn safe_push_title_merge_rows_respects_values_notes_and_merges() {
+    let mut cells = HashMap::new();
+    cells.insert(
+        "A1".into(),
+        GoogleCellView {
+            text: "MỤC LỤC".into(),
+            raw: "MỤC LỤC".into(),
+            formula: false,
+            style: GoogleCellStyle::default(),
+            note: None,
+        },
+    );
+    cells.insert(
+        "D2".into(),
+        GoogleCellView {
+            text: String::new(),
+            raw: String::new(),
+            formula: false,
+            style: GoogleCellStyle::default(),
+            note: Some("Giữ ghi chú".into()),
+        },
+    );
+    let merges = vec![GoogleMergeRange { r1: 3, c1: 1, r2: 3, c2: 7 }];
+    assert_eq!(safe_push_title_merge_rows(&cells, &merges, 10), vec![1]);
 }
 
 struct CatalogSheetInfo {
@@ -1891,6 +2257,7 @@ fn sheet_has_whole_protection(sheet_val: &Value) -> bool {
 pub fn format_catalog_many(
     session_id: &str,
     sheet_ids: Vec<String>,
+    options: GoogleCatalogFormatOptions,
     recent: &RecentStore,
     auth: &GoogleAuthState,
     registry: &GoogleRegistry,
@@ -1898,6 +2265,7 @@ pub fn format_catalog_many(
     format_catalog_many_with_base(
         session_id,
         sheet_ids,
+        options,
         recent,
         auth,
         registry,
@@ -2009,6 +2377,7 @@ fn fetch_catalog_sheet_map(
 fn format_catalog_many_with_base(
     session_id: &str,
     sheet_ids: Vec<String>,
+    options: GoogleCatalogFormatOptions,
     recent: &RecentStore,
     auth: &GoogleAuthState,
     registry: &GoogleRegistry,
@@ -2063,7 +2432,7 @@ fn format_catalog_many_with_base(
     }
 
     const READ_BATCH_SIZE: usize = 25;
-    let mut ready: Vec<(&CatalogSheetInfo, u32)> = Vec::new();
+    let mut ready: Vec<(&CatalogSheetInfo, u32, Vec<u32>)> = Vec::new();
     let read_chunks: Vec<&[&CatalogSheetInfo]> = candidates.chunks(READ_BATCH_SIZE).collect();
     for (chunk_idx, chunk) in read_chunks.iter().enumerate() {
         if chunk_idx > 0 && !read_pause.is_zero() {
@@ -2088,11 +2457,11 @@ fn format_catalog_many_with_base(
 
         for (idx, info) in chunk.iter().enumerate() {
             let mut last_row: u32 = 4;
-            if let Some(rows) = value_ranges
+            let rows_opt = value_ranges
                 .get(idx)
                 .and_then(|vr| vr.get("values"))
-                .and_then(Value::as_array)
-            {
+                .and_then(Value::as_array);
+            if let Some(rows) = rows_opt {
                 for (r_idx, row_val) in rows.iter().enumerate() {
                     let row_num = (r_idx as u32) + 1;
                     let populated = row_val.as_array().is_some_and(|cells| {
@@ -2122,21 +2491,35 @@ fn format_catalog_many_with_base(
                 warnings.push(format!("{}: có vùng gộp giao cột H, bỏ qua.", info.name));
                 continue;
             }
-            ready.push((info, last_row));
+            let (merge_rows, merge_warnings) = safe_catalog_title_merge_rows(
+                rows_opt.map(Vec::as_slice),
+                &info.merges,
+                &info.name,
+            );
+            warnings.extend(merge_warnings);
+            ready.push((info, last_row, merge_rows));
         }
     }
 
     const WRITE_BATCH_SIZE: usize = 15;
     let batch_url = format!("{sheets_api_base}/{}:batchUpdate", session.spreadsheet_id);
     let mut formatted_sheets = Vec::with_capacity(ready.len());
-    let write_chunks: Vec<&[(&CatalogSheetInfo, u32)]> = ready.chunks(WRITE_BATCH_SIZE).collect();
+    let write_chunks: Vec<&[(&CatalogSheetInfo, u32, Vec<u32>)]> =
+        ready.chunks(WRITE_BATCH_SIZE).collect();
     for (chunk_idx, chunk) in write_chunks.iter().enumerate() {
         if chunk_idx > 0 && !write_pause.is_zero() {
             std::thread::sleep(write_pause);
         }
-        let mut reqs = Vec::with_capacity(chunk.len() * 14);
-        for (info, last_row) in *chunk {
-            append_format_catalog_requests(&mut reqs, info.gid, *last_row);
+        let mut reqs = Vec::with_capacity(chunk.len() * 20);
+        for (info, last_row, merge_rows) in *chunk {
+            append_format_catalog_requests(
+                &mut reqs,
+                info.gid,
+                *last_row,
+                &options,
+                info.col_count,
+                merge_rows,
+            );
         }
         api_post_with_delays(
             &batch_url,
@@ -2145,7 +2528,7 @@ fn format_catalog_many_with_base(
             &json!({ "requests": reqs }),
             retry_delays_ms,
         )?;
-        for (info, last_row) in *chunk {
+        for (info, last_row, _) in *chunk {
             formatted_sheets.push(GoogleCatalogFormattedSheet {
                 id: info.id.clone(),
                 last_row: *last_row,
@@ -2403,6 +2786,311 @@ fn renumber_stt_many_with_base(
     })
 }
 
+pub fn set_columns_visible_many(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    cols: Vec<u32>,
+    visible: bool,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleColumnsVisibilityResult> {
+    set_columns_visible_many_with_base(
+        session_id,
+        sheet_ids,
+        cols,
+        visible,
+        recent,
+        auth,
+        registry,
+        SHEETS_API_BASE,
+        DEFAULT_RETRY_DELAYS_MS,
+        Duration::from_millis(700),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_columns_visible_many_with_base(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    cols: Vec<u32>,
+    visible: bool,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+    retry_delays_ms: &[u64],
+    write_pause: Duration,
+) -> Res<GoogleColumnsVisibilityResult> {
+    let session = {
+        let guard = registry
+            .0
+            .lock()
+            .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or("Phiên Google Sheets đã đóng. Hãy mở lại bảng tính.")?
+    };
+
+    let mut col_seen = std::collections::HashSet::new();
+    let col_list: Vec<u32> = cols
+        .into_iter()
+        .filter(|c| (1..=512).contains(c) && col_seen.insert(*c))
+        .collect();
+
+    if sheet_ids.is_empty() || col_list.is_empty() {
+        return Ok(GoogleColumnsVisibilityResult {
+            updated_sheet_count: 0,
+            updated_column_count: 0,
+            updated_sheets: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let sheet_by_id =
+        fetch_catalog_sheet_map(&session, &token, &email, sheets_api_base, retry_delays_ms)?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut warnings = Vec::new();
+    let mut updated_sheets = Vec::new();
+    let mut updated_column_count = 0usize;
+    let mut pending_requests: Vec<Value> = Vec::new();
+
+    for raw_id in sheet_ids {
+        if !seen.insert(raw_id.clone()) {
+            continue;
+        }
+        let Some(info) = sheet_by_id.get(&raw_id) else {
+            continue;
+        };
+        if info.protected {
+            warnings.push(format!("{}: đang được bảo vệ, bỏ qua.", info.name));
+            continue;
+        }
+        let mut sheet_reqs: Vec<Value> = Vec::new();
+        for &col in &col_list {
+            if col > info.col_count {
+                continue;
+            }
+            sheet_reqs.push(json!({
+                "updateDimensionProperties": {
+                    "range": {
+                        "sheetId": info.gid,
+                        "dimension": "COLUMNS",
+                        "startIndex": col - 1,
+                        "endIndex": col,
+                    },
+                    "properties": { "hiddenByUser": !visible },
+                    "fields": "hiddenByUser",
+                }
+            }));
+        }
+        if sheet_reqs.is_empty() {
+            warnings.push(format!(
+                "{}: chỉ có {} cột, bỏ qua.",
+                info.name, info.col_count
+            ));
+            continue;
+        }
+        updated_column_count += sheet_reqs.len();
+        updated_sheets.push(info.id.clone());
+        pending_requests.extend(sheet_reqs);
+    }
+
+    if !pending_requests.is_empty() {
+        let batch_url = format!("{sheets_api_base}/{}:batchUpdate", session.spreadsheet_id);
+        let chunks: Vec<&[Value]> = pending_requests.chunks(200).collect();
+        for (chunk_idx, chunk) in chunks.iter().enumerate() {
+            if chunk_idx > 0 && !write_pause.is_zero() {
+                std::thread::sleep(write_pause);
+            }
+            api_post_with_delays(
+                &batch_url,
+                &token,
+                &email,
+                &json!({ "requests": chunk }),
+                retry_delays_ms,
+            )?;
+        }
+    }
+
+    Ok(GoogleColumnsVisibilityResult {
+        updated_sheet_count: updated_sheets.len(),
+        updated_column_count,
+        updated_sheets,
+        warnings,
+    })
+}
+
+pub fn set_tab_colors_many(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    color: String,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+) -> Res<GoogleTabColorBatchResult> {
+    set_tab_colors_many_with_base(
+        session_id,
+        sheet_ids,
+        &color,
+        recent,
+        auth,
+        registry,
+        SHEETS_API_BASE,
+        DEFAULT_RETRY_DELAYS_MS,
+    )
+}
+
+fn set_tab_colors_many_with_base(
+    session_id: &str,
+    sheet_ids: Vec<String>,
+    color: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    registry: &GoogleRegistry,
+    sheets_api_base: &str,
+    retry_delays_ms: &[u64],
+) -> Res<GoogleTabColorBatchResult> {
+    let session = {
+        let guard = registry
+            .0
+            .lock()
+            .map_err(|_| "Phiên Google Sheets bị gián đoạn.".to_string())?;
+        guard
+            .get(session_id)
+            .cloned()
+            .ok_or("Phiên Google Sheets đã đóng. Hãy mở lại bảng tính.")?
+    };
+
+    let norm = color.trim();
+    if !norm.is_empty() && hex_to_rgb_json(norm).is_none() {
+        return Err("Màu tab không hợp lệ.".into());
+    }
+    if sheet_ids.is_empty() {
+        return Ok(GoogleTabColorBatchResult {
+            updated_ids: Vec::new(),
+            unchanged_ids: Vec::new(),
+        });
+    }
+
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let meta = fetch_spreadsheet_meta_with_base(
+        &session.spreadsheet_id,
+        &token,
+        &email,
+        sheets_api_base,
+    )?;
+    let target_upper = norm.to_ascii_uppercase();
+    let by_id: HashMap<&str, &GoogleSheetMeta> =
+        meta.sheets.iter().map(|s| (s.id.as_str(), s)).collect();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut updated_ids = Vec::new();
+    let mut unchanged_ids = Vec::new();
+    let mut requests = Vec::new();
+    let tab_color_style = if norm.is_empty() {
+        json!({})
+    } else {
+        json!({ "rgbColor": hex_to_rgb_json(norm).unwrap() })
+    };
+
+    for raw_id in sheet_ids {
+        if !seen.insert(raw_id.clone()) {
+            continue;
+        }
+        let Some(sheet) = by_id.get(raw_id.as_str()) else {
+            continue;
+        };
+        if sheet.color.trim().to_ascii_uppercase() == target_upper {
+            unchanged_ids.push(sheet.id.clone());
+            continue;
+        }
+        requests.push(json!({
+            "updateSheetProperties": {
+                "properties": {
+                    "sheetId": sheet.gid,
+                    "tabColorStyle": tab_color_style,
+                },
+                "fields": "tabColorStyle",
+            }
+        }));
+        updated_ids.push(sheet.id.clone());
+    }
+
+    if !requests.is_empty() {
+        let batch_url = format!("{sheets_api_base}/{}:batchUpdate", session.spreadsheet_id);
+        for chunk in requests.chunks(400) {
+            api_post_with_delays(
+                &batch_url,
+                &token,
+                &email,
+                &json!({ "requests": chunk }),
+                retry_delays_ms,
+            )?;
+        }
+    }
+
+    Ok(GoogleTabColorBatchResult {
+        updated_ids,
+        unchanged_ids,
+    })
+}
+
+pub fn list_target_tab_names(
+    target_url_or_id: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+) -> Res<GoogleTargetTabsResult> {
+    list_target_tab_names_with_base(target_url_or_id, recent, auth, SHEETS_API_BASE)
+}
+
+fn list_target_tab_names_with_base(
+    target_url_or_id: &str,
+    recent: &RecentStore,
+    auth: &GoogleAuthState,
+    sheets_api_base: &str,
+) -> Res<GoogleTargetTabsResult> {
+    let (spreadsheet_id, _) = parse_spreadsheet_input(target_url_or_id)?;
+    let (token, email) = obtain_access_token(recent, auth)?;
+    let fields = encode_uri_component(
+        "spreadsheetId,properties.title,sheets.properties(sheetId,title,hidden,sheetType)",
+    );
+    let url = format!("{sheets_api_base}/{spreadsheet_id}?includeGridData=false&fields={fields}");
+    let resp = api_get(&url, &token, &email)?;
+    let title = resp
+        .get("properties")
+        .and_then(|p| p.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("Google Sheets")
+        .to_string();
+    let mut tabs = Vec::new();
+    if let Some(arr) = resp.get("sheets").and_then(Value::as_array) {
+        for s in arr {
+            let Some(props) = s.get("properties") else { continue };
+            let stype = props.get("sheetType").and_then(Value::as_str).unwrap_or("GRID");
+            if stype != "GRID" {
+                continue;
+            }
+            let gid = props.get("sheetId").and_then(Value::as_i64).unwrap_or(0);
+            let name = props
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Sheet")
+                .to_string();
+            let hidden = props.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            tabs.push(GoogleTargetTabInfo { gid, name, hidden });
+        }
+    }
+    Ok(GoogleTargetTabsResult {
+        spreadsheet_id,
+        title,
+        tabs,
+    })
+}
+
 fn resolve_sheet_gid(raw_id: &str, temp_map: &HashMap<String, i64>) -> Res<i64> {
     if let Some(&mapped) = temp_map.get(raw_id) {
         return Ok(mapped);
@@ -2643,6 +3331,26 @@ pub fn save_sync_ops(
                     }
                 }));
             }
+            GoogleSyncOp::MoveDimension {
+                sheet_id,
+                dimension,
+                start_index,
+                end_index,
+                destination_index,
+            } => {
+                let gid = resolve_sheet_gid(&sheet_id, &temp_gids)?;
+                pending_requests.push(json!({
+                    "moveDimension": {
+                        "source": {
+                            "sheetId": gid,
+                            "dimension": dimension,
+                            "startIndex": start_index,
+                            "endIndex": end_index,
+                        },
+                        "destinationIndex": destination_index,
+                    }
+                }));
+            }
             GoogleSyncOp::MergeCells {
                 sheet_id,
                 r1,
@@ -2684,13 +3392,34 @@ pub fn save_sync_ops(
                     }
                 }));
             }
-            GoogleSyncOp::FormatCatalog { sheet_id, last_row } => {
+            GoogleSyncOp::FormatCatalog {
+                sheet_id,
+                last_row,
+                merge_rows,
+                black_text,
+                white_background,
+                clear_notes,
+                extra_cols,
+            } => {
                 let gid = resolve_sheet_gid(&sheet_id, &temp_gids)?;
                 let tracker = trackers.get(&gid).ok_or("Không tìm thấy trang tính để định dạng.")?;
                 if last_row < 4 || last_row > tracker.row_count || last_row > 7142 || tracker.col_count < 7 {
                     return Err("Phạm vi định dạng mục lục không hợp lệ.".into());
                 }
-                append_format_catalog_requests(&mut pending_requests, gid, last_row);
+                let opts = GoogleCatalogFormatOptions {
+                    black_text,
+                    white_background,
+                    clear_notes,
+                    extra_cols,
+                };
+                append_format_catalog_requests(
+                    &mut pending_requests,
+                    gid,
+                    last_row,
+                    &opts,
+                    tracker.col_count,
+                    &merge_rows,
+                );
             }
             GoogleSyncOp::UpdateCells { sheet_id, cells } => {
                 let gid = resolve_sheet_gid(&sheet_id, &temp_gids)?;
@@ -3021,6 +3750,27 @@ pub fn push_sheets_to_google(
             }
         }
 
+        let push_merge_rows = if catalog_format {
+            let rows = safe_push_title_merge_rows(&s.cells, &s.merges, max_r);
+            for &row_num in &rows {
+                layout_reqs.push(json!({
+                    "mergeCells": {
+                        "range": {
+                            "sheetId": gid,
+                            "startRowIndex": row_num - 1,
+                            "endRowIndex": row_num,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": 7,
+                        },
+                        "mergeType": "MERGE_ALL",
+                    }
+                }));
+            }
+            rows
+        } else {
+            Vec::new()
+        };
+
         if catalog_format {
             // Apply standard archival catalog formatting rules (A-G exact px, Times New Roman 15, borders row 4.., hide col H).
             let catalog_widths: [(u32, u32); 7] = [
@@ -3150,6 +3900,9 @@ pub fn push_sheets_to_google(
         }
 
         for (&r1, &px) in &s.heights {
+            if catalog_format && push_merge_rows.contains(&r1) {
+                continue;
+            }
             if r1 >= 1 && r1 <= max_r {
                 let props = if px == 0 {
                     json!({ "hiddenByUser": true })
@@ -3170,6 +3923,18 @@ pub fn push_sheets_to_google(
                     }
                 }));
             }
+        }
+        if catalog_format && !push_merge_rows.is_empty() {
+            layout_reqs.push(json!({
+                "autoResizeDimensions": {
+                    "dimensions": {
+                        "sheetId": gid,
+                        "dimension": "ROWS",
+                        "startIndex": 0,
+                        "endIndex": 3.min(max_r),
+                    }
+                }
+            }));
         }
 
         for chunk in layout_reqs.chunks(400) {
@@ -3291,6 +4056,51 @@ fn session_spreadsheet_id(session_id: &str, registry: &GoogleRegistry) -> Res<St
         .ok_or_else(|| "Phiên Google Sheets đã đóng hoặc không hợp lệ.".to_string())
 }
 
+fn parse_sheet_comments(resp: &Value) -> Vec<GoogleCommentItem> {
+    let mut anchors = HashMap::new();
+    if let Some(sheets)=resp.get("sheets").and_then(Value::as_array) {
+        for sheet in sheets {
+            let name=sheet.pointer("/properties/title").and_then(Value::as_str).unwrap_or("");
+            for anchor in sheet.get("commentAnchors").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(id)=anchor.get("anchorId").and_then(Value::as_str) {
+                    let r=anchor.pointer("/range/startRowIndex").and_then(Value::as_u64).unwrap_or(0)+1;
+                    let c=anchor.pointer("/range/startColumnIndex").and_then(Value::as_u64).unwrap_or(0)+1;
+                    if r<=100_000 && c<=512 { anchors.insert(id.to_string(),(name.to_string(),cell_addr(r as u32,c as u32))); }
+                }
+            }
+        }
+    }
+    resp.get("comments").and_then(Value::as_array).into_iter().flatten().filter_map(|thread| {
+        let id=thread.get("commentId").and_then(Value::as_str)?;
+        let head=thread.get("headPost").unwrap_or(&Value::Null);
+        if head.get("deleted").and_then(Value::as_bool)==Some(true) {return None;}
+        let anchored=thread.get("anchorId").and_then(Value::as_str).and_then(|a|anchors.get(a)).cloned();
+        let raw=head.get("content").and_then(Value::as_str).unwrap_or("");
+        let (legacy_sheet,legacy_cell,legacy_text)=parse_comment_cell_tag(raw);
+        let is_legacy=anchored.is_none()&&!legacy_sheet.is_empty()&&!legacy_cell.is_empty();
+        let (sheet,cell)=anchored.unwrap_or((legacy_sheet,legacy_cell));
+        let replies=thread.get("replies").and_then(Value::as_array).into_iter().flatten().filter(|p|p.get("deleted").and_then(Value::as_bool)!=Some(true)).map(|p|GoogleCommentReply{
+            id:p.get("postId").and_then(Value::as_str).unwrap_or("").to_string(),
+            author:p.pointer("/author/displayName").and_then(Value::as_str).unwrap_or("Người dùng").to_string(),
+            text:p.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+            time:p.get("updateTime").or_else(||p.get("createTime")).and_then(Value::as_str).unwrap_or("").to_string(),
+            action:p.get("commentAction").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+        }).collect();
+        Some(GoogleCommentItem{id:if is_legacy{id.to_string()}else{format!("sheets:{id}")},author:head.pointer("/author/displayName").and_then(Value::as_str).unwrap_or("Người dùng").to_string(),
+            text:if is_legacy{legacy_text}else{raw.to_string()},
+            time:head.get("updateTime").or_else(||head.get("createTime")).and_then(Value::as_str).unwrap_or("").to_string(),
+            resolved:thread.get("status").and_then(Value::as_str)==Some("RESOLVED"),sheet,cell,quoted:String::new(),replies})
+    }).collect()
+}
+
+fn sheet_comment_update(url: &str, token: &str, email: &str, request: Value) -> Res<Value> {
+    let result=api_post(url,token,email,&json!({"requests":[request]}))?;
+    if result.get("commentUpdateState").and_then(Value::as_str)==Some("ALL_FAILED_UNKNOWN_REASON") {
+        return Err("Google chưa xác nhận lưu nhận xét. Hãy tải lại để kiểm tra trước khi thử lại.".into());
+    }
+    Ok(result)
+}
+
 pub fn list_comments(
     session_id: &str,
     recent: &RecentStore,
@@ -3299,21 +4109,27 @@ pub fn list_comments(
 ) -> Res<Vec<GoogleCommentItem>> {
     let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
     let (token, email) = obtain_access_token(recent, auth)?;
-    let fields = encode_uri_component(
-        "comments(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,resolved,quotedFileContent,replies(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,action))",
-    );
-    let url = format!("{DRIVE_API_BASE}/{spreadsheet_id}/comments?includeDeleted=false&pageSize=100&fields={fields}");
-    let resp = api_get(&url, &token, &email).map_err(format_drive_comment_error)?;
-    let items = resp
-        .get("comments")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter(|c| c.get("deleted").and_then(Value::as_bool) != Some(true))
-                .map(parse_drive_comment)
-                .collect()
-        })
-        .unwrap_or_default();
+    let fields=encode_uri_component("spreadsheetId,comments,sheets(properties(sheetId,title),commentAnchors)");
+    let url=format!("{SHEETS_API_BASE}/{spreadsheet_id}?commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED&fields={fields}");
+    let resp=api_get(&url,&token,&email).map_err(format_drive_comment_error)?;
+    let mut items=parse_sheet_comments(&resp);
+    let fields=encode_uri_component("nextPageToken,comments(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,resolved,quotedFileContent,replies(id,content,deleted,author(displayName,emailAddress),createdTime,modifiedTime,action))");
+    let mut token_page=String::new();let mut seen=std::collections::HashSet::new();
+    let native_ids:std::collections::HashSet<String>=items.iter().map(|c|c.id.strip_prefix("sheets:").unwrap_or(&c.id).to_string()).collect();
+    loop {
+        let url=format!("{DRIVE_API_BASE}/{spreadsheet_id}/comments?includeDeleted=false&pageSize=100&fields={fields}{}",if token_page.is_empty(){String::new()}else{format!("&pageToken={}",encode_uri_component(&token_page))});
+        let page=api_get(&url,&token,&email).map_err(format_drive_comment_error)?;
+        for c in page.get("comments").and_then(Value::as_array).into_iter().flatten() {
+            if c.get("deleted").and_then(Value::as_bool)!=Some(true) {
+                let parsed=parse_drive_comment(c);
+                if !native_ids.contains(&parsed.id) && !parsed.sheet.is_empty() && !parsed.cell.is_empty() { items.push(parsed); }
+            }
+        }
+        let next=page.get("nextPageToken").and_then(Value::as_str).unwrap_or("");
+        if next.is_empty(){break;}
+        if !seen.insert(next.to_string()){return Err("Không thể tải hết nhận xét do phân trang bị lặp.".into());}
+        token_page=next.to_string();
+    }
     Ok(items)
 }
 
@@ -3322,7 +4138,7 @@ pub fn add_comment(
     content: &str,
     sheet_name: &str,
     cell_addr_str: &str,
-    quoted_text: &str,
+    _quoted_text: &str,
     recent: &RecentStore,
     auth: &GoogleAuthState,
     registry: &GoogleRegistry,
@@ -3333,26 +4149,17 @@ pub fn add_comment(
     }
     let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
     let (token, email) = obtain_access_token(recent, auth)?;
-    let tagged = if !sheet_name.trim().is_empty() && parse_cell_addr(cell_addr_str.trim()).is_some() {
-        format!("[{}!{}] {body_text}", sheet_name.trim(), cell_addr_str.trim().to_ascii_uppercase())
-    } else {
-        body_text.to_string()
-    };
-    let mut payload = serde_json::Map::new();
-    payload.insert("content".into(), json!(tagged));
-    if !quoted_text.trim().is_empty() {
-        payload.insert(
-            "quotedFileContent".into(),
-            json!({ "mimeType": "text/plain", "value": quoted_text.trim() }),
-        );
-    }
-    let fields = encode_uri_component(
-        "id,content,author(displayName,emailAddress),createdTime,modifiedTime,resolved,quotedFileContent,replies(id,content,author(displayName,emailAddress),createdTime,modifiedTime,action)",
-    );
-    let url = format!("{DRIVE_API_BASE}/{spreadsheet_id}/comments?fields={fields}");
-    let resp = api_post(&url, &token, &email, &Value::Object(payload))
-        .map_err(format_drive_comment_error)?;
-    Ok(parse_drive_comment(&resp))
+    let (row,col)=parse_cell_addr(cell_addr_str.trim()).ok_or("Địa chỉ ô nhận xét không hợp lệ.")?;
+    let session={let guard=registry.0.lock().map_err(|_|"Phiên sheet bị gián đoạn.")?;guard.get(session_id).cloned().ok_or("Phiên Google Sheets đã đóng.")?};
+    let gid={let sheets=session.sheets.lock().map_err(|_|"Phiên sheet bị gián đoạn.")?;
+        sheets.iter().find(|(_,s)|s.title==sheet_name.trim()).map(|(id,_)|*id).ok_or("Không tìm thấy tab để thêm nhận xét.")?};
+    let url=format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate");
+    let result=sheet_comment_update(&url,&token,&email,json!({"insertComment":{"content":body_text,"coordinate":{"sheetId":gid,"rowIndex":row-1,"columnIndex":col-1}}}))?;
+    let mut thread=result.pointer("/replies/0/insertComment/commentThread").cloned().ok_or("Google chưa trả về nhận xét mới; hãy tải lại trước khi thử lại.")?;
+    let anchor=thread.get("anchorId").and_then(Value::as_str).unwrap_or("new-comment-anchor").to_string();
+    if let Some(object)=thread.as_object_mut(){object.insert("anchorId".into(),json!(anchor));}
+    let fake=json!({"comments":[thread],"sheets":[{"properties":{"title":sheet_name},"commentAnchors":[{"anchorId":anchor,"range":{"startRowIndex":row-1,"startColumnIndex":col-1}}]}]});
+    parse_sheet_comments(&fake).into_iter().next().ok_or_else(||"Google chưa trả về mã nhận xét mới.".into())
 }
 
 pub fn reply_comment(
@@ -3375,6 +4182,14 @@ pub fn reply_comment(
     }
     let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
     let (token, email) = obtain_access_token(recent, auth)?;
+    if let Some(native_id)=cid.strip_prefix("sheets:") {
+        let mut post=serde_json::Map::new();
+        if !body_text.is_empty(){post.insert("content".into(),json!(body_text));}
+        if act=="resolve"||act=="reopen"{post.insert("commentAction".into(),json!(act.to_ascii_uppercase()));}
+        let result=sheet_comment_update(&format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate"),&token,&email,json!({"addCommentReply":{"commentId":native_id,"post":post}}))?;
+        let p=result.pointer("/replies/0/addCommentReply/post").unwrap_or(&Value::Null);
+        return Ok(GoogleCommentReply{id:p.get("postId").and_then(Value::as_str).unwrap_or("").to_string(),author:p.pointer("/author/displayName").and_then(Value::as_str).unwrap_or("Người dùng").to_string(),text:body_text.to_string(),time:p.get("createTime").and_then(Value::as_str).unwrap_or("").to_string(),action:act.to_string()});
+    }
     let mut payload = serde_json::Map::new();
     if !body_text.is_empty() {
         payload.insert("content".into(), json!(body_text));
@@ -3423,6 +4238,10 @@ pub fn delete_comment(
     }
     let spreadsheet_id = session_spreadsheet_id(session_id, registry)?;
     let (token, email) = obtain_access_token(recent, auth)?;
+    if let Some(native_id)=cid.strip_prefix("sheets:") {
+        sheet_comment_update(&format!("{SHEETS_API_BASE}/{spreadsheet_id}:batchUpdate"),&token,&email,json!({"deleteComment":{"commentId":native_id}}))?;
+        return Ok(());
+    }
     let url = format!(
         "{DRIVE_API_BASE}/{spreadsheet_id}/comments/{}",
         encode_uri_component(cid)
@@ -3433,6 +4252,208 @@ pub fn delete_comment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_sheet_pdf_read_only_returns_pdf_and_validates_session() {
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let mut rng = rsa::rand_core::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 1024).expect("generate test RSA key");
+        let pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("encode PKCS8 PEM")
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock HTTP");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let expected_aud = format!("http://{addr}/oauth2/token");
+        let expected_aud_srv = expected_aud.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut sock) = stream else { break };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let target = parts[1].to_string();
+                let mut content_len: usize = 0;
+                let mut auth_header = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, val)) = trimmed.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        } else if name.eq_ignore_ascii_case("Authorization") {
+                            auth_header = val.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let (content_type, body_bytes) = if target == "/oauth2/token" {
+                    let body_str = String::from_utf8_lossy(&body);
+                    let assertion = body_str
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("assertion="))
+                        .map(decode_uri_component)
+                        .expect("OAuth request missing assertion JWT");
+                    let segs: Vec<&str> = assertion.split('.').collect();
+                    let claims: Value = serde_json::from_slice(
+                        &URL_SAFE_NO_PAD.decode(segs[1]).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(claims["aud"], expected_aud_srv);
+                    (
+                        "application/json",
+                        serde_json::to_vec(&json!({
+                            "access_token": "mock-pdf-tok",
+                            "expires_in": 3600,
+                            "token_type": "Bearer"
+                        }))
+                        .unwrap(),
+                    )
+                } else if target.starts_with("/v4/spreadsheets/1PdfExportTestId_0123456") {
+                    assert_eq!(auth_header, "Bearer mock-pdf-tok");
+                    (
+                        "application/json",
+                        serde_json::to_vec(&json!({
+                            "spreadsheetId": "1PdfExportTestId_0123456",
+                            "properties": { "title": "Export PDF Test" },
+                            "sheets": [
+                                { "properties": { "sheetId": 21, "title": "1-1", "index": 0, "sheetType": "GRID", "gridProperties": { "rowCount": 20, "columnCount": 8 } } }
+                            ]
+                        }))
+                        .unwrap(),
+                    )
+                } else if target.starts_with("/d/1PdfExportTestId_0123456/export?") {
+                    assert_eq!(auth_header, "Bearer mock-pdf-tok");
+                    assert!(target.contains("format=pdf"));
+                    assert!(target.contains("size=A4"));
+                    assert!(target.contains("fitw=true"));
+                    assert!(target.contains("gid=21"));
+                    ("application/pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec())
+                } else {
+                    ("text/plain", b"NOT_A_PDF".to_vec())
+                };
+
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = sock.write_all(resp_head.as_bytes());
+                let _ = sock.write_all(&body_bytes);
+                let _ = sock.flush();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let sa_path = dir.path().join("service-account.json");
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "type": "service_account",
+                "project_id": "test-project",
+                "client_email": "test-bot@example.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": expected_aud,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = RecentStore::new(dir.path().join("recent.json"));
+        let auth = GoogleAuthState::default();
+        let registry = GoogleRegistry::default();
+        set_service_account_file(&sa_path, &store, &auth).unwrap();
+
+        let api_base = format!("http://{addr}/v4/spreadsheets");
+        let docs_base = format!("http://{addr}/d");
+        let info = open_spreadsheet_with_base(
+            "1PdfExportTestId_0123456",
+            None,
+            false,
+            &store,
+            &auth,
+            &registry,
+            &api_base,
+        )
+        .expect("Google metadata should load");
+
+        let gid = info.active_gid.expect("visible sheet");
+        let pdf = export_sheet_pdf_with_base(&info.session_id, gid, &store, &auth, &registry, &docs_base)
+            .expect("PDF export should succeed");
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(export_sheet_pdf_with_base(&info.session_id, 999, &store, &auth, &registry, &docs_base).is_err());
+
+        close_session(&info.session_id, &registry);
+        assert!(export_sheet_pdf_with_base(&info.session_id, gid, &store, &auth, &registry, &docs_base).is_err());
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_completed_session_becomes_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecentStore::new(dir.path().join("recent.json"));
+        let previous = RecentGoogleSheet { spreadsheet_id: "previous".into(), title: "Old".into(), url: "old".into(), gid: Some(1) };
+        store.remember_google_sheet(previous.clone(), true).unwrap();
+        let attempted = RecentGoogleSheet { spreadsheet_id: "next".into(), title: "Next".into(), url: "next".into(), gid: Some(7) };
+        store.remember_google_sheet(attempted, false).unwrap();
+        assert_eq!(store.read().unwrap().google_sheet, Some(previous));
+
+        let registry = GoogleRegistry::default();
+        let mut sheets = HashMap::new();
+        sheets.insert(7, SheetTracker { title: "Tab".into(), row_count: 5, col_count: 7 });
+        registry.0.lock().unwrap().insert("session".into(), std::sync::Arc::new(GoogleSession { spreadsheet_id: "next".into(), title: "Next".into(), sheets: Mutex::new(sheets) }));
+        assert!(remember_active_session("session", Some(8), &store, &registry).is_err());
+        assert_eq!(store.read().unwrap().google_sheet.unwrap().spreadsheet_id, "previous");
+        remember_active_session("session", Some(7), &store, &registry).unwrap();
+        let saved=store.read().unwrap().google_sheet.unwrap();
+        assert_eq!(saved.spreadsheet_id, "next");
+        assert_eq!(saved.gid, Some(7));
+    }
+
+    #[test]
+    fn maps_native_sheet_comments_and_preserves_legacy_tagged_threads() {
+        let data=json!({"sheets":[{"properties":{"sheetId":12,"title":"2-24"},"commentAnchors":[{"anchorId":"a","range":{"sheetId":12,"startRowIndex":4,"startColumnIndex":2}}]}],
+            "comments":[{"commentId":"native","anchorId":"a","status":"OPEN","headPost":{"content":"Check date","author":{"displayName":"Reviewer"}},"replies":[{"postId":"p","content":"Done","commentAction":"RESOLVE"}]},
+            {"commentId":"old","status":"OPEN","headPost":{"content":"[2-25!D7] Old comment"}},
+            {"commentId":"closed","status":"RESOLVED","headPost":{"content":"Other"}}]});
+        let items=parse_sheet_comments(&data);assert_eq!(items.len(),3);
+        assert_eq!((&items[0].id,&items[0].sheet,&items[0].cell),(&"sheets:native".to_string(),&"2-24".to_string(),&"C5".to_string()));
+        assert_eq!(items[0].replies[0].action,"resolve");
+        assert_eq!((&items[1].id,&items[1].sheet,&items[1].cell,&items[1].text),(&"old".to_string(),&"2-25".to_string(),&"D7".to_string(),&"Old comment".to_string()));
+        assert!(items[2].resolved);
+    }
 
     #[test]
     fn retains_google_borders_on_empty_cells_and_ignores_empty_borders() {
@@ -4062,6 +5083,7 @@ mod tests {
                 "gid:13".into(),
                 "gid:14".into(),
             ],
+            GoogleCatalogFormatOptions::default(),
             &store,
             &auth,
             &reg,
@@ -4091,7 +5113,20 @@ mod tests {
         let payloads = batch_update_payloads.lock().unwrap();
         assert_eq!(payloads.len(), 1);
         let reqs = payloads[0]["requests"].as_array().unwrap();
-        assert_eq!(reqs.len(), 26, "2 tabs x 13 format requests in a single batchUpdate");
+        assert_eq!(
+            reqs.len(),
+            31,
+            "gid:11 (2 title merges + 13) + gid:12 (3 title merges + 13) = 31 requests"
+        );
+        let merges_for = |gid: i64| -> Vec<u64> {
+            reqs.iter()
+                .filter_map(|r| r.get("mergeCells"))
+                .filter(|m| m["range"]["sheetId"].as_i64() == Some(gid))
+                .filter_map(|m| m["range"]["startRowIndex"].as_u64())
+                .collect()
+        };
+        assert_eq!(merges_for(11), vec![1, 2]);
+        assert_eq!(merges_for(12), vec![0, 1, 2]);
     }
 
     #[test]
@@ -4276,5 +5311,219 @@ mod tests {
         assert_eq!(payloads.len(), 1);
         let reqs = payloads[0]["requests"].as_array().unwrap();
         assert_eq!(reqs.len(), 2);
+    }
+
+    #[test]
+    fn set_columns_visible_many_batches_requests_and_skips_protected_or_narrow() {
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let mut rng = rsa::rand_core::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 1024).expect("generate test RSA key");
+        let pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .expect("encode PKCS8 PEM")
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock HTTP");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let batch_update_payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let payloads_srv = Arc::clone(&batch_update_payloads);
+        let expected_aud = format!("http://{addr}/oauth2/token");
+        let expected_aud_srv = expected_aud.clone();
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_srv.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut sock) = stream else { break };
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let target = parts[1].to_string();
+                let mut content_len: usize = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, val)) = trimmed.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            content_len = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let json_body = if target == "/oauth2/token" {
+                    let body_str = String::from_utf8_lossy(&body);
+                    let assertion = body_str
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("assertion="))
+                        .map(decode_uri_component)
+                        .expect("OAuth request missing assertion JWT");
+                    let segs: Vec<&str> = assertion.split('.').collect();
+                    let claims: Value = serde_json::from_slice(
+                        &URL_SAFE_NO_PAD.decode(segs[1]).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(claims["aud"], expected_aud_srv);
+                    json!({ "access_token": "mock-tok", "expires_in": 3600, "token_type": "Bearer" })
+                } else if target.contains("includeGridData=false") {
+                    json!({
+                        "spreadsheetId": "1ColsBatchTestId_0123456",
+                        "properties": { "title": "Cols Batch" },
+                        "sheets": [
+                            { "properties": { "sheetId": 31, "title": "39A-144_1", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 8 } } },
+                            { "properties": { "sheetId": 32, "title": "39A-144_2", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 7 } } },
+                            { "properties": { "sheetId": 33, "title": "39A-144_3", "sheetType": "GRID", "gridProperties": { "rowCount": 50, "columnCount": 8 } }, "protectedRanges": [{ "range": { "sheetId": 33 } }] }
+                        ]
+                    })
+                } else {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    payloads_srv.lock().unwrap().push(parsed);
+                    json!({ "spreadsheetId": "1ColsBatchTestId_0123456", "replies": [] })
+                };
+
+                let body_bytes = serde_json::to_vec(&json_body).unwrap();
+                let resp_head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = sock.write_all(resp_head.as_bytes());
+                let _ = sock.write_all(&body_bytes);
+                let _ = sock.flush();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let sa_path = dir.path().join("service-account.json");
+        fs::write(
+            &sa_path,
+            serde_json::to_vec(&json!({
+                "type": "service_account",
+                "project_id": "test-project",
+                "client_email": "test-bot@example.iam.gserviceaccount.com",
+                "private_key": pem,
+                "token_uri": expected_aud,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = RecentStore::new(dir.path().join("recent.json"));
+        let auth = GoogleAuthState::default();
+        let reg = GoogleRegistry::default();
+        set_service_account_file(&sa_path, &store, &auth).unwrap();
+
+        let api_base = format!("http://{addr}/v4/spreadsheets");
+        let wb = open_spreadsheet_with_base(
+            "1ColsBatchTestId_0123456",
+            None,
+            false,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+        )
+        .unwrap();
+
+        let hide_res = set_columns_visible_many_with_base(
+            &wb.session_id,
+            vec!["gid:31".into(), "gid:32".into(), "gid:33".into()],
+            vec![7, 8],
+            false,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+            &[10],
+            Duration::from_millis(0),
+        )
+        .expect("hide columns G & H should succeed");
+
+        let show_res = set_columns_visible_many_with_base(
+            &wb.session_id,
+            vec!["gid:31".into()],
+            vec![7, 8],
+            true,
+            &store,
+            &auth,
+            &reg,
+            &api_base,
+            &[10],
+            Duration::from_millis(0),
+        )
+        .expect("show columns G & H should succeed");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+
+        assert_eq!(hide_res.updated_sheet_count, 2);
+        assert_eq!(hide_res.updated_column_count, 3);
+        assert_eq!(hide_res.warnings.len(), 1);
+        assert!(hide_res.warnings[0].contains("bảo vệ"));
+        assert_eq!(show_res.updated_sheet_count, 1);
+        assert_eq!(show_res.updated_column_count, 2);
+
+        let payloads = batch_update_payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 2);
+        let hide_reqs = payloads[0]["requests"].as_array().unwrap();
+        assert_eq!(hide_reqs.len(), 3);
+        assert_eq!(hide_reqs[0]["updateDimensionProperties"]["properties"]["hiddenByUser"], true);
+        let show_reqs = payloads[1]["requests"].as_array().unwrap();
+        assert_eq!(show_reqs.len(), 2);
+        assert_eq!(show_reqs[0]["updateDimensionProperties"]["properties"]["hiddenByUser"], false);
+    }
+
+    #[test]
+    fn move_dimension_deserializes_from_camel_case_json() {
+        let mut temp_gids = HashMap::new();
+        temp_gids.insert("gid:42".to_string(), 42);
+        let parsed: GoogleSyncOp = serde_json::from_value(json!({
+            "op": "moveDimension",
+            "sheetId": "gid:42",
+            "dimension": "COLUMNS",
+            "startIndex": 1,
+            "endIndex": 3,
+            "destinationIndex": 5
+        }))
+        .expect("should deserialize MoveDimension");
+        match parsed {
+            GoogleSyncOp::MoveDimension {
+                sheet_id,
+                dimension,
+                start_index,
+                end_index,
+                destination_index,
+            } => {
+                assert_eq!(resolve_sheet_gid(&sheet_id, &temp_gids).unwrap(), 42);
+                assert_eq!(dimension, "COLUMNS");
+                assert_eq!((start_index, end_index, destination_index), (1, 3, 5));
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
     }
 }

@@ -1,18 +1,25 @@
 <script>
   import { afterUpdate, onDestroy, tick } from 'svelte';
-  import { assertOverlayEdit, overlayFollowColumn } from './text-overlay.js';
+  import { assertOverlayEdit, overlayFollowColumn, planOverlayMark } from './text-overlay.js';
   import SheetTabs from './SheetTabs.svelte';
   import { countSheetComments } from './comment-counts.js';
   import { COMMENT_PINS_KEY, readCommentPins, toggleCommentPin, pinnedCommentsByCell } from './comment-pins.js';
   import ExcelFileTabs from './excel/ExcelFileTabs.svelte';
   import { countSheetRecordsFromRow } from './daily-report.js';
+  import { notifySheetColorChange } from './sheet-color-report.js';
   import ExcelFormatBar from './excel/ExcelFormatBar.svelte';
   import AxisContextMenu from './excel/AxisContextMenu.svelte';
   import ExcelDialogs from './excel/ExcelDialogs.svelte';
   import CellAnnotationUI from './excel/CellAnnotationUI.svelte';
   import CatalogAuditDialog from './excel/CatalogAuditDialog.svelte';
+  import BatchTabColorDialog from './excel/BatchTabColorDialog.svelte';
   import {planRedAuditComments} from './audit-comments.js';
   import SheetSortDialog from './excel/SheetSortDialog.svelte';
+  import FolioLookupDialog from './excel/FolioLookupDialog.svelte';
+  import MissingVolumesDialog from './excel/MissingVolumesDialog.svelte';
+  import DuplexPrintDialog from './excel/DuplexPrintDialog.svelte';
+  import CatalogFormatSelectionDialog from './excel/CatalogFormatSelectionDialog.svelte';
+  import {createOrderBackup,restoreOrder,readOrderBackup,writeOrderBackup} from './tab-order-recovery.js';
   import { auditDocumentKey } from './catalog-audit-ignore.js';
   import { buildSttRenumberChanges } from './catalog-audit.js';
   import { isCatalogCodeTab } from './catalog-format-plan.js';
@@ -20,9 +27,13 @@
   import { sortCatalogSheetIds } from './sheet-sort.js';
   import { clampMenuPosition } from './ui/popover.js';
   import { assertSheetProvider, createLocalSheetProvider } from './services/sheet-provider.js';
-  import { defaultGridNav, gridNavDirection } from './keys.js';
-  import { editorMove, dragSize } from './interaction.js';
-  import { DisplayHeights } from './display-heights.js';
+  import { defaultGridNav, gridNavDirection, formatShortcut } from './keys.js';
+  import {
+    editorMove, dragSize, hiddenColSpans, allHiddenCols, adjacentHiddenCols,
+    canHideCols, visibleColStep, firstVisibleCol, movedSelectionRange, dropIndexForOffset
+  } from './interaction.js';
+  import { cellEditValue } from './cell-edit-value.js';
+  import { DisplayHeights, fixedDisplayRows } from './display-heights.js';
   import { measureGoogleRows } from './google-display-heights.js';
   import { googleBorders } from './google-borders.js';
   import { rangeTSV } from './clipboard-range.js';
@@ -37,19 +48,75 @@
   export let excelFileKeys = {excelFilePrev:'Alt+Shift+ArrowUp',excelFileNext:'Alt+Shift+ArrowDown',excelFileMark:'Alt+E'};
   export let onopenfolder = () => {}, onselectentry = () => {}, onrefreshfolder = () => {}, onmarkchange = () => {}, onsheetmark = () => {}, onpushsheets = null;
   export let providerFactory = createLocalSheetProvider;
+  export let documentId='';
   let book, model=null, info={sheets:[]}, fileName='', sheetId='', status='Chưa mở Excel';
-  let auditOpen=false, sortOpen=false, catalogMenuOpen=false;
+  let orderBackupKey='';
+  let providerLoadToken=0;
+  let recoveryRecords=[], recoveryDialog;
+  function showRecovery(){if(recoveryDialog&&!recoveryDialog.open)recoveryDialog.showModal();}
+  function discardRecovery(item){
+    if(!window.confirm('Chỉ xóa bản lưu trên máy này sau khi đã đối chiếu và khôi phục xong. Bạn muốn xóa bản này?'))return;
+    try{localStorage.removeItem(item.key);recoveryRecords=recoveryRecords.filter(record=>record.key!==item.key);}
+    catch(error){status='Không thể xóa bản khôi phục: '+(error?.message||error);}
+  }
+  function persistDraft(value){
+    if(book?.kind!=='google'||!editingAt)return;
+    try{book.saveRecoveryDraft({sheetId,sheetName:model?.name||'',address:addr(editingAt.r,editingAt.c),value,original:cellEditValue(cellOf(editingAt.r,editingAt.c),true)});}
+    catch(error){status=error.message;syncState='error';syncError=error.message;}
+  }
+  function clearRecoveryDraft(){try{book?.saveRecoveryDraft?.(null);}catch(error){status=error.message;syncState='error';syncError=error.message;}}
+  let auditOpen=false, sortOpen=false, folioOpen=false, missingVolumesOpen=false, printOpen=false, formatSelectionOpen=false, batchTabColorOpen=false, catalogMenuOpen=false;
+  let auditQuick=false;
+  export function openAuditDialog(quick=false){return openAudit(quick);}
+  export function openBatchTabColor(){if(book&&!frozen&&!working&&!tabReason)batchTabColorOpen=true;}
+  export function openFormatSelection(){if(book&&!frozen&&!working&&!info.readOnly&&codeTabCount)formatSelectionOpen=true;}
+  export function toggleSheetColorById(id,color=quickTabColor){
+    if(!id||!book||frozen||working)return;
+    const cur=info.sheets.find(s=>s.id===id)?.color||'';
+    const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
+    return fire(mutateSheet(id,'color',next,{keepSelection:true,focus:false,report:true}));
+  }
+  let printBook=null, printDocumentId='';
+  async function prepareDuplexPrint(){
+    if(!book||book!==printBook||frozen||working||syncInFlight)throw Error('Bảng tính đang bận hoặc đã thay đổi. Hãy thử lại.');
+    await syncDraft();await tail;
+    if(book!==printBook||dirty||pending>0||book.pendingOps?.length)throw Error('Hãy lưu hoặc đồng bộ tất cả thay đổi trước khi xuất PDF.');
+  }
+  function openDuplexPrint(){
+    catalogMenuOpen=false;
+    if(!book||!sheetId||working||frozen||syncInFlight)return;
+    printBook=book;printDocumentId=documentId;printOpen=true;
+  }
+  async function openFolioLookup(){
+    catalogMenuOpen=false;
+    if(!book||!model||frozen||working)return;
+    await syncDraft();await tail;
+    folioOpen=true;
+  }
+  async function restorePreviousSheetOrder(){
+    catalogMenuOpen=false;
+    if(!book||!sheetId||working||frozen||syncInFlight)return;
+    if(tabReason)throw Error(tabReason);
+    const currentBook=book,backup=readOrderBackup(localStorage,orderBackupKey);
+    await syncDraft();await tail;
+    if(book!==currentBook)throw Error('Bảng tính đã thay đổi. Hãy thử lại.');
+    const before=await currentBook.info();
+    const ids=restoreOrder(backup,before.sheets);
+    if(await ask(`Khôi phục thứ tự của ${ids.length} tab như trước lần sắp xếp gần nhất?`,'confirm')===null)return;
+    if(book!==currentBook)throw Error('Bảng tính đã thay đổi. Hãy thử lại.');
+    await applySheetOrder(ids,{direction:'restore',restoreBackup:backup});
+  }
   function openSortDialog(){
     catalogMenuOpen=false;
     if(!book||!sheetId||working||frozen||syncInFlight)return;
     if(tabReason){status=tabReason;return;}
     sortOpen=true;
   }
-  async function openAudit(){
+  async function openAudit(quick=false){
     if(!book||frozen)return;
     await syncDraft();
     await tail;
-    auditOpen=true;
+    auditQuick=quick;auditOpen=true;
   }
   async function jumpToAuditIssue(target){
     auditOpen=false;
@@ -164,6 +231,39 @@
     }catch(error){brief(error);throw error;}
     finally{working=false;pending--;frozen=false;}
   }
+  async function setAuditColumnsVisible(targetIds,cols,visible,onProgress=null){
+    if(!book||frozen||working||syncInFlight)throw Error('Bảng tính đang bận hoặc đang đồng bộ. Hãy thử lại.');
+    if(info.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    const validCols=[...new Set((Array.isArray(cols)?cols:[]).map(Number).filter(c=>Number.isInteger(c)&&c>=1&&c<=512))];
+    const ids=[...new Set((Array.isArray(targetIds)?targetIds:[]).filter(id=>info.sheets.some(x=>x.id===id&&x.visible!==false)))];
+    if(!ids.length||!validCols.length)return {updatedSheetCount:0,updatedColumnCount:0,updatedSheets:[],warnings:[]};
+    const show=Boolean(visible);
+    const currentBook=book;
+    working=true;pending++;
+    try{
+      await syncDraft();
+      await tail;
+      if(book!==currentBook||syncInFlight)throw Error('Bảng đang đồng bộ hoặc đã thay đổi. Hãy thử lại.');
+      if(currentBook.kind==='google'&&dirty)throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi ẩn/hiện cột hàng loạt.');
+      frozen=true;
+      let res={updatedSheetCount:0,updatedColumnCount:0,updatedSheets:[],warnings:[]};
+      await serial(async()=>{
+        remember();
+        res=await currentBook.setColumnsVisibleMany(ids,validCols,show,onProgress);
+        state(res);
+        if(currentBook.kind==='google'&&show&&sheetId&&(res.updatedSheets||[]).includes(sheetId)){
+          await currentBook.refreshSheetFromRemote?.(sheetId);
+        }
+        hits=[];queryVersion++;
+        if(sheetId)model=await currentBook.sheet(sheetId);
+      });
+      const colLabel=validCols.map(c=>letters(c)).join(', ');
+      status=`Đã ${show?'hiện':'ẩn'} cột ${colLabel} trên ${res.updatedSheetCount??0} sheet. `+
+        (currentBook.kind==='google'?'Đã cập nhật Google Sheets.':'Ctrl+Z để hoàn tác; Ctrl+S để lưu.');
+      return res;
+    }catch(error){brief(error);throw error;}
+    finally{working=false;pending--;frozen=false;}
+  }
   async function applySheetOrder(orderedIds, meta = {}){
     catalogMenuOpen=false;
     if(!book||!sheetId||working||frozen||syncInFlight)return;
@@ -177,19 +277,24 @@
       frozen=true;
       await serial(async()=>{
         const before=await currentBook.info();
-        const visibleBefore=before.sheets.filter(s=>s.visible!==false&&s.worksheet!==false).map(s=>s.id);
-        if(orderedIds.every((id,index)=>id===visibleBefore[index])){
+        const beforeTabs=before.sheets.filter(s=>s.visible!==false&&s.worksheet!==false);
+        const visibleBefore=beforeTabs.map(s=>s.id);
+        if(meta.restoreBackup)restoreOrder(meta.restoreBackup,before.sheets);
+        const backup=meta.restoreBackup?null:createOrderBackup(beforeTabs,orderedIds);
+        if(orderedIds.length===visibleBefore.length&&orderedIds.every((id,index)=>id===visibleBefore[index])){
           status='Các tab đã theo thứ tự này.';
           return;
         }
         remember();
         state(await currentBook.sheetAction(sheetId,'sort',orderedIds));
+        const backedUp=!backup||writeOrderBackup(localStorage,orderBackupKey,backup);
         info=await currentBook.info();
         await setSheet(sheetId);
         hits=[];queryVersion++;
-        const label=meta.direction==='desc'?'giảm dần':meta.direction==='reverse'?'đảo ngược':meta.direction==='custom'?'theo thứ tự tùy chỉnh':'chuẩn mục lục';
+        const label=meta.direction==='restore'?'khôi phục thứ tự cũ':meta.direction==='desc'?'giảm dần':meta.direction==='reverse'?'đảo ngược':meta.direction==='custom'?'theo thứ tự tùy chỉnh':'chuẩn mục lục';
         status=`Đã sắp xếp tab (${label}). `+
-          (currentBook.kind==='google'&&realtimeSync?'Đang đồng bộ Google Sheets.':'Nhấn Ctrl+S để lưu.');
+          (currentBook.kind==='google'&&realtimeSync?'Đang đồng bộ Google Sheets.':'Nhấn Ctrl+S để lưu.')+
+          (!backedUp?' Không lưu được bản sao thứ tự cũ trên máy.':'');
       });
       focusGrid();
     }catch(error){brief(error);throw error;}
@@ -210,12 +315,12 @@
   export function ensureActiveExcelMarked(markId='done'){return fileTabs?.ensureActiveMarked(markId)??null;}
   export function clearAllExcelMarks(){fileTabs?.clearAllSavedMarks?.();}
   export function stepActiveSheet(delta){return fire(stepSheet(delta));}
-  export function toggleActiveSheetColor(color='#000000'){
+  export function toggleActiveSheetColor(color='#000000',{report=true}={}){
     if(!sheetId||!book){status='Chưa mở bảng Excel hoặc Google Sheets.';return;}
     if(frozen||working)return;
     const cur=info.sheets.find(s=>s.id===sheetId)?.color||'';
     const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
-    return fire(mutateSheet(sheetId,'color',next,{keepSelection:true,focus:true}));
+    return fire(mutateSheet(sheetId,'color',next,{keepSelection:true,focus:true,report}));
   }
   export function clearActiveSheetColor(){
     if(!sheetId||!book){status='Chưa mở bảng Excel hoặc Google Sheets.';return;}
@@ -242,19 +347,13 @@
       status='Đã xóa màu ô '+label+'.';
     })());
   }
-  export function toggleCellFillAt(target,color='#FFFF00'){
-    if(!target||!book||frozen||info.readOnly)return;
-    return fire((async()=>{
-      const sid=target.sheetId||sheetId;
-      const sh=sid===sheetId&&model?model:await book.sheet(sid).catch(()=>null);
-      if(!sh||sh.protected)return;
-      const key=addr(target.r,target.c);
-      const cur=sh.cells?.[key]?.style?.fill||'';
-      const next=cur.toUpperCase()===String(color).toUpperCase()?'':color;
-      await syncDraft();
-      await queueEdit(sid,[{r:target.r,c:target.c,format:{fill:next}}]);
-      status=(next?'Đã tô màu ô ':'Đã xóa màu ô ')+key+'.';
-    })());
+  export async function toggleCellFillAt(target,color='#FFFF00'){
+    const snapshot={model,sheetId,workbook:book,editable:!!book&&!!model&&!frozen&&!pending&&!editMode&&!info.readOnly&&!model?.protected};
+    const change=planOverlayMark(target,snapshot,color),sid=target.sheetId,key=target.address;
+    await syncDraft();
+    await queueEdit(sid,[change]);
+    status=(change.format.fill?'Đã tô màu ô ':'Đã xóa màu ô ')+key+'.';
+    return {model,sheetId,workbook:book};
   }
   export function countActiveSheetRecords(startRow=5){return model?countSheetRecordsFromRow(model.cells,startRow):0;}
   export async function collectMarkedSheets(startRow=5){
@@ -272,11 +371,11 @@
   const zoomPresets=[25,50,75,90,100,125,200,500];
   let wrapModes=new Map();
   $: currentWrapMode=selected.style?.wrap?'wrap':(wrapModes.get(sheetId+':'+addr(cell.r,cell.c))||'clip');
-  let fontChoice='Times New Roman', fontSize='15';
+  let fontChoice='Calibri', fontSize='11';
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
-  let askLabel='', askValue='', askKind='', settle, modal='', query='', replacement='', scope='sheet';
+  let askLabel='', askValue='', askKind='', settle, asking=false, modal='', query='', replacement='', scope='sheet';
   let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,working=false,queryVersion=0;
-  let resizeDrag=null, resizeGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
+  let resizeDrag=null, resizeGuide=null, moveDrag=null, moveGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
   const tabPalette=[['Đen','#000000'],['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
@@ -285,6 +384,7 @@
   let rowError='', axisMenu=null;
   let noteOpen=false, noteTarget=null, noteDraft='', noteBusy=false, noteError='';
   let commentsOpen=false, comments=[], commentsLoading=false, commentsError='';
+  let commentsRevision=0, commentsRequest=0;
   let pinnedCommentIds=readCommentPins(localStorage);
   $: pinnedCells=pinnedCommentsByCell(comments,pinnedCommentIds,sheetId,model?.name);
   function togglePin(id){
@@ -305,7 +405,9 @@
       .map(c=>c.cell.toUpperCase())
   );
   $: openCommentCount=(comments||[]).filter(c=>!c.resolved).length;
-  $: commentCounts=countSheetComments(info.sheets,comments);
+  // Old Drive comments have a text tag rather than a real Sheets cell anchor.
+  // Keep them in the panel but don't present them as native Sheets tab counts.
+  $: commentCounts=countSheetComments(info.sheets,isGoogleBook?comments.filter(c=>String(c.id||'').startsWith('sheets:')):comments);
   $: rowReason=info.readOnly?'Workbook có chữ ký số và đang ở chế độ chỉ đọc.':
     model?.protected?'Sheet đang được bảo vệ.':
     selectionMode==='columns'||selectionMode==='sheet'||extras.length?'Chọn một ô hoặc các hàng liền nhau bằng số hàng ở mép trái để chèn hoặc xóa.':'';
@@ -322,11 +424,15 @@
     : (cell.r===anchor.r&&cell.c===anchor.c ? box(anchor,cell) : expandMergedRange(box(anchor,cell),mergeTable,nr,nc));
   $: extraKeys=new Set(extras.map(p=>addr(p.r,p.c)));
   $: selected=model?.cells[addr(cell.r,cell.c)]||{};
-  $: if(!editMode) draft=String(selected.raw??'');
-  $: fontChoice=selected.style?.font||'Times New Roman';
-  $: fontSize=String(selected.style?.size||15);
+  $: if(!editMode) draft=cellEditValue(selected,isGoogleBook);
+  $: fontChoice=selected.style?.font||'Calibri';
+  $: fontSize=String(selected.style?.size||11);
   $: nr=Math.min(100000,Math.max(1,model?.maxRow||1));
   $: nc=Math.min(512,Math.max(1,model?.maxCol||1));
+  $: hiddenSpans=model?hiddenColSpans(nc,model.widths):[];
+  $: allHidden=model?allHiddenCols(nc,model.widths):[];
+  $: adjacentHidden=model?adjacentHiddenCols(nc,model.widths,region.c1,region.c2):[];
+  $: canHideSelectedCols=model?canHideCols(nc,model.widths,Array.from({length:region.c2-region.c1+1},(_,i)=>region.c1+i)):false;
   $: scale=zoom;
   $: xs=offsets(nc,model?.widths,80,scale);
   let heightLayout, heightModel, heightScale, heightAuto, heightKind, autoExpandRows=false, ys=new Float64Array(2);
@@ -386,7 +492,7 @@
     }
     const at=heightModel && heightModel.id===sheet?.id ? topAnchor(ys,port?.scrollTop??sy) : null;
     heightModel=sheet; heightScale=factor; heightAuto=auto; heightKind=kind;
-    const fixed=new Set([...(fixedRows.get(sheet?.id)||[])].filter(([r,v])=>Math.abs((sheet?.heights?.[r]??-1)-v)<1).map(([r])=>r));
+    const fixed=fixedDisplayRows(sheet?.heights,fixedRows.get(sheet?.id));
     heightLayout=new DisplayHeights(rows,sheet?.heights,factor,fixed);
     if(kind==='google' && sheet)measureGoogleRows(sheet,heightLayout,factor,document.createElement('canvas').getContext('2d'));
     installHeights(heightLayout.offsets(),at);
@@ -437,29 +543,41 @@
     if(next.color)info={...info,sheets:info.sheets.map(s=>s.id===id?{...s,color:next.color}:s)};
     const v=(restore&&views.get(id))||{};
     const inBounds=p=>({r:clamp(p.r,1,next.maxRow),c:clamp(p.c,1,next.maxCol)});
-    cell=inBounds(v.cell||{r:1,c:1});anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
+    const fallbackCell={r:1,c:firstVisibleCol(next.maxCol,next.widths,1)};
+    cell=inBounds(v.cell||fallbackCell);anchor=inBounds(v.anchor||cell);extras=(v.extras||[]).filter(p=>p.r<=next.maxRow&&p.c<=next.maxCol);
     selectionMode=v.selectionMode||'cells';zoom=v.zoom||1;
     await tick();if(port){port.scrollLeft=v.sx||0;port.scrollTop=anchorOffset(ys,v.top);sy=port.scrollTop;}status=next.name;
   }
-  export async function load(bytes,name) {
-    return loadProvider(assertSheetProvider(providerFactory()),name,bytes);
+  export async function load(bytes,name,documentKey='') {
+    return loadProvider(assertSheetProvider(providerFactory()),name,bytes,{documentKey});
   }
-  export async function loadProvider(provider,name,source=undefined) {
+  export async function loadProvider(provider,name,source=undefined,options={}) {
     await tail;
+    if(options.signal?.aborted)throw Error('Đã hủy khôi phục Google Sheets.');
     const candidate=assertSheetProvider(provider);
+    const token=++providerLoadToken;
+    const abort=()=>{if(token===providerLoadToken){providerLoadToken++;frozen=false;}candidate.close();};
+    options.signal?.addEventListener('abort',abort,{once:true});
     frozen=true;
     try{
       const data=source!==undefined?await candidate.open(source):await candidate.info();
+      if(options.signal?.aborted||token!==providerLoadToken)throw Error('Đã hủy khôi phục Google Sheets.');
       const id=data.active||data.sheets[0]?.id;
       if(!id)throw Error('Workbook không có sheet hiển thị.');
       const first=await candidate.sheet(id);
+      if(options.signal?.aborted||token!==providerLoadToken)throw Error('Đã hủy khôi phục Google Sheets.');
+      options.onReady?.();
+      options.signal?.removeEventListener('abort',abort);
       const old=book;book=candidate;info=data;views=new Map();fixedRows=new Map();wrapModes=new Map();fileName=name;state({});
+      orderBackupKey=candidate.kind==='google'&&candidate.spreadsheetId?'google:'+candidate.spreadsheetId:options.documentKey?'file:'+options.documentKey:'';
+      recoveryRecords=candidate.previousRecovery||[];
       stopRealtimeTimers();syncState=candidate.kind==='google'?'synced':'idle';syncError='';sortConflict=false;lastSyncAt='';pollDelay=5000;pollTicks=0;
       comments=[];commentsError='';noteOpen=false;commentsOpen=false;hoverNote=null;
       await setSheet(id,first,false);old?.close();hits=[];
+      if(recoveryRecords.length)await tick().then(showRecovery);
       fire(loadComments(true));
       return true;
-    }catch(e){if(book!==candidate)candidate.close();throw e;}finally{frozen=false;}
+    }catch(e){if(book!==candidate)candidate.close();throw e;}finally{options.signal?.removeEventListener('abort',abort);if(token===providerLoadToken)frozen=false;}
   }
   export function getSnapshot(){
     return model?{
@@ -501,7 +619,7 @@
     try{
       const result=await book.saveRemote();
       state(await book.markSaved(false));
-      status='Đã lưu lên Google Sheets: '+fileName;
+      status=book.recoveryWarning||'Đã lưu lên Google Sheets: '+fileName;
       return result;
     }catch(error){
       if(error?.code==='STALE_SORT'){sortConflict=true;syncState='error';syncError=error.message;}
@@ -618,7 +736,8 @@
       state(res);
       lastSyncAt=formatClock();
       pollDelay=5000;
-      syncState='synced';
+      syncState=currentBook.recoveryWarning?'error':'synced';
+      if(currentBook.recoveryWarning)syncError=currentBook.recoveryWarning;
       if(res.remaining>0&&realtimeSync)scheduleAutoPush(600);
     }catch(e){
       if(book!==currentBook)return;
@@ -631,10 +750,38 @@
       syncInFlight=false;
     }
   }
+  async function waitForSyncIdle(current,timeoutMs=12000){
+    const started=Date.now();
+    let notified=false;
+    while(syncInFlight&&book===current){
+      if(!notified){notified=true;status='Đang đồng bộ Google Sheets, chờ hoàn tất để định dạng…';}
+      if(Date.now()-started>=timeoutMs)return false;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    return book===current&&!syncInFlight;
+  }
+  async function flushGooglePendingForFormat(current){
+    if(current.kind!=='google'||(!dirty&&!current.pendingOps?.length))return true;
+    if(!realtimeSync||sortConflict||typeof current.flushRemote!=='function'){
+      return false;
+    }
+    status='Đang đồng bộ thay đổi trước khi định dạng…';
+    for(let i=0;i<6;i++){
+      const res=await current.flushRemote();
+      state(res);
+      if(!res.remaining&&!res.dirty){
+        lastSyncAt=formatClock();
+        syncState=current.recoveryWarning?'error':'synced';
+        if(current.recoveryWarning)syncError=current.recoveryWarning;
+        return true;
+      }
+    }
+    return !dirty&&!(current.pendingOps?.length);
+  }
   async function runAutoPoll(force=false){
     const currentBook=book, currentSheetId=sheetId;
     if(!currentBook||currentBook.kind!=='google'||(!realtimeSync&&!force)){return;}
-    const blocked=!force&&(document.hidden||syncInFlight||dirty||pending>0||!!editMode||overlayEditing||!!modal||frozen||working||!!drag||noteOpen||!currentSheetId);
+    const blocked=!force&&(document.hidden||syncInFlight||dirty||pending>0||!!editMode||overlayEditing||!!modal||asking||frozen||working||!!drag||noteOpen||!currentSheetId);
     if(blocked){
       if(realtimeSync)ensurePollScheduled();
       return;
@@ -667,7 +814,7 @@
         }
       }
       pollTicks++;
-      if((force||(commentsOpen&&pollTicks%3===0))&&book===currentBook){
+      if((force||pollTicks%3===0)&&book===currentBook){
         fire(loadComments(true));
       }
       pollDelay=5000;
@@ -687,7 +834,7 @@
   }
   export function syncNow(){if(book?.kind==='google')fire(runAutoPoll(true));}
   function onWindowFocus(){
-    if(book?.kind==='google'&&realtimeSync&&!document.hidden&&!syncInFlight&&!editMode&&!overlayEditing&&!modal){
+    if(book?.kind==='google'&&realtimeSync&&!document.hidden&&!syncInFlight&&!editMode&&!overlayEditing&&!modal&&!asking&&!working){
       clearPollTimer();
       pollTimer=setTimeout(()=>{pollTimer=null;fire(runAutoPoll(false));},350);
     }
@@ -737,16 +884,17 @@
   }
   export function commitEdit(){
     if(!editMode||!editingAt)return Promise.resolve();
-    const id=sheetId,p=editingAt,v=draft,old=String(cellOf(p.r,p.c).raw??'');
+    const id=sheetId,p=editingAt,v=draft,old=cellEditValue(cellOf(p.r,p.c),isGoogleBook);
     editMode='';editingAt=null;
-    if(old===v)return Promise.resolve();
-    return queueEdit(id,[{...p,value:v}]).catch(e=>{if(sheetId===id&&!editMode){
+    if(old===v){clearRecoveryDraft();return Promise.resolve();}
+    return queueEdit(id,[{...p,value:v}]).then(()=>{if(!editMode)clearRecoveryDraft();}).catch(e=>{if(sheetId===id&&!editMode){
       select(p);editingAt=p;editMode='cell';draft=v;tick().then(()=>input?.focus());
     }throw e;});
   }
   function startEdit(value,where='cell'){
     if(!ready())return;
-    editingAt={...cell};draft=value??String(cellOf(cell.r,cell.c).raw??'');editMode=where;
+    editingAt={...cell};draft=value??cellEditValue(cellOf(cell.r,cell.c),isGoogleBook);editMode=where;
+    if(value!==undefined)persistDraft(draft);
     if(where==='cell')tick().then(()=>{if(input){input.focus();input.selectionStart=input.selectionEnd=input.value.length;}});
   }
   function canonical(r,c){const m=intersectMerges(mergeTable,r,r,c,c)[0];return m?{r:m.r1,c:m.c1}:{r,c};}
@@ -785,12 +933,14 @@
   }
   function move(dr,dc,extend=false){
     const m=intersectMerges(mergeTable,cell.r,cell.r,cell.c,cell.c)[0];
-    const r=clamp((dr>0&&m?m.r2:cell.r)+dr,1,nr),c=clamp((dc>0&&m?m.c2:cell.c)+dc,1,nc);
+    const r=clamp((dr>0&&m?m.r2:cell.r)+dr,1,nr);
+    const fromCol=dc>0&&m?m.c2:cell.c;
+    const c=dc?visibleColStep(nc,model?.widths,fromCol,dc):cell.c;
     const p=canonical(r,c);select(p,extend);reveal(p);
   }
   function editorKey(e){
     if(e.isComposing)return;
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();editingAt=null;editMode='';draft=String(selected.raw??'');focusGrid();}
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();clearRecoveryDraft();editingAt=null;editMode='';draft=cellEditValue(selected,isGoogleBook);focusGrid();}
     else if(e.key==='Enter'&&e.altKey&&editMode==='cell'){e.preventDefault();const t=e.currentTarget;t.setRangeText('\n',t.selectionStart,t.selectionEnd,'end');draft=t.value;}
     else if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();e.stopPropagation();const [dr,dc]=editorMove(e.key,e.shiftKey,enterDown);
       fire(commitEdit().then(()=>{if(dr||dc)move(dr,dc);focusGrid();}));}
@@ -889,7 +1039,7 @@
       e.preventDefault();selectRow(clamp(cell.r+arrows[k][0],1,nr),true);reveal(cell);return;
     }
     if(selectionMode==='columns'&&!mod&&e.shiftKey&&['arrowleft','arrowright'].includes(k)){
-      e.preventDefault();selectColumn(clamp(cell.c+arrows[k][1],1,nc),true);
+      e.preventDefault();selectColumn(visibleColStep(nc,model?.widths,cell.c,k==='arrowright'?1:-1),true);
       revealColumn(cell.c);return;
     }
     if(!mod&&arrows[k]){e.preventDefault();move(...arrows[k],e.shiftKey);return;}
@@ -922,7 +1072,7 @@
     d.value=dragSize(d.kind,d.size,delta,d.scale);
     resizeGuide={kind:d.kind,edge:d.edge+(d.value-d.size)*d.scale};
   }
-  function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
+  function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;moveDrag=null;moveGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
   async function applyResize(d){
     if(!d||d.value===undefined||!ready()||d.id!==sheetId)return;
     const vals=Object.fromEntries(d.indices.map(n=>[n,d.value]));
@@ -933,15 +1083,84 @@
       model=await book.sheet(d.id);
     });
   }
+  async function autoFitCol(colIndex){
+    if(!ready()||!model)return;
+    const ctx=document.createElement('canvas').getContext('2d');
+    if(!ctx)return;
+    let maxW=48;
+    for(const [ref,content] of Object.entries(model.cells)){
+      const p=position(ref);
+      if(!p||p.c!==colIndex||!content?.text)continue;
+      const merged=intersectMerges(mergeTable,p.r,p.r,p.c,p.c)[0];
+      if(merged&&merged.c2>merged.c1)continue;
+      const style=content.style||{}, px=(Number(style.size)||11)*4/3;
+      const family=String(style.font||'Calibri').replace(/["\\]/g,'');
+      ctx.font=(style.italic?'italic ':'')+(style.bold?'bold ':'')+px+'px "'+family+'"';
+      for(const line of String(content.text).split('\n')){
+        maxW=Math.max(maxW,Math.ceil(ctx.measureText(line).width+16));
+      }
+    }
+    const widthPx=Math.min(520,Math.max(44,maxW));
+    await syncDraft();await serial(async()=>{
+      state(await book.layout(sheetId,{cols:{[colIndex]:widthPx}}));
+      model=await book.sheet(sheetId);
+    });
+    status='Đã tự căn độ rộng cột '+letters(colIndex)+' ('+widthPx+'px).';
+  }
+  async function moveAxis(kind,start,count,target){
+    const col=kind==='cols', reason=col?colReason:rowReason;
+    if(!ready()||working)return;
+    if(reason){status=reason;return;}
+    const id=sheetId, noun=col?'cột':'hàng';
+    working=true;pending++;frozen=true;rowError='';
+    status='Đang di chuyển '+noun+'…';
+    try{
+      await syncDraft();
+      await serial(async()=>{
+        const result=await (col?book.cols(id,{action:'move',start,count,dest:target}):book.rows(id,{action:'move',start,count,dest:target}));
+        state(result);hits=[];queryVersion++;
+        if(id===sheetId){
+          model=await book.sheet(id);
+          const moved=movedSelectionRange(start,count,target);
+          const pick=col?selectColumn:selectRow;
+          pick(moved.start);
+          if(moved.end>moved.start)pick(moved.end,true);
+          await tick();reveal(col?{r:1,c:moved.start}:{r:moved.start,c:1});
+          status='Đã di chuyển '+count+' '+noun+'. Ctrl+Z / ⌘Z để hoàn tác.';
+        }
+      });
+      focusGrid();
+    }catch(error){
+      rowError=error?.message||String(error);status=rowError;
+    }finally{pending--;frozen=false;working=false;}
+  }
   function down(e){
     if(frozen||!model||e.button!==0||e.target===input||e.target?.closest('textarea'))return;
     const handle=e.target.closest('.resize-handle');if(handle){beginResize(e,handle);return;}
+    if(e.target.closest('.hidden-col-btn'))return;
     const heading=e.target.closest('.rowhead,.colhead');
     if(heading || e.target.closest('.corner')){
       e.preventDefault();if(editMode)fire(syncDraft());focusGrid();
       if(heading){
-        if(heading.dataset.col){selectColumn(Number(heading.dataset.col),e.shiftKey);drag='columns';}
-        else {selectRow(Number(heading.dataset.row),e.shiftKey);drag='rows';}
+        if(heading.dataset.col){
+          const c=Number(heading.dataset.col);
+          if(!e.shiftKey&&ready()&&selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
+            const from=region.c1,count=region.c2-region.c1+1;
+            moveDrag={kind:'cols',from,count,current:c,startPos:e.clientX,moved:false,target:from,noop:true};
+            drag='move-axis';
+          }else{
+            selectColumn(c,e.shiftKey);drag='columns';
+          }
+        }else{
+          const r=Number(heading.dataset.row);
+          if(!e.shiftKey&&ready()&&selectionMode==='rows'&&r>=region.r1&&r<=region.r2){
+            const from=region.r1,count=region.r2-region.r1+1;
+            moveDrag={kind:'rows',from,count,current:r,startPos:e.clientY,moved:false,target:from,noop:true};
+            drag='move-axis';
+          }else{
+            selectRow(r,e.shiftKey);drag='rows';
+          }
+        }
         port.setPointerCapture?.(e.pointerId);
       }
       else selectAll();
@@ -965,15 +1184,27 @@
     const e=dragPoint,b=port.getBoundingClientRect();
     const x=e.clientX-b.left,y=e.clientY-b.top;
     let dx=0,dy=0;
-    if(drag==='columns'||drag==='range'){
+    if(drag==='columns'||drag==='range'||(drag==='move-axis'&&moveDrag?.kind==='cols')){
       if(x>b.width-14)dx=Math.max(4,Math.min(45,(x-b.width+14)/3+4));
       else if(x<LEFT)dx=-Math.max(4,Math.min(45,(LEFT-x)/3+4));
     }
-    if(drag==='rows'||drag==='range'||drag==='fill'){
+    if(drag==='rows'||drag==='range'||drag==='fill'||(drag==='move-axis'&&moveDrag?.kind==='rows')){
       if(y>b.height-14)dy=Math.max(4,Math.min(45,(y-b.height+14)/3+4));
       else if(y<TOP)dy=-Math.max(4,Math.min(45,(TOP-y)/3+4));
     }
     if(dx)port.scrollLeft+=dx;if(dy)port.scrollTop+=dy;
+    if(drag==='move-axis'&&moveDrag){
+      const col=moveDrag.kind==='cols';
+      const pointerPos=col?e.clientX:e.clientY;
+      if(!moveDrag.moved&&Math.abs(pointerPos-moveDrag.startPos)>=6)moveDrag.moved=true;
+      if(moveDrag.moved){
+        const pos=col?Math.max(0,x-LEFT+port.scrollLeft):Math.max(0,y-TOP+port.scrollTop);
+        const drop=dropIndexForOffset(col?xs:ys,pos,moveDrag.from,moveDrag.count,col?nc:nr);
+        moveDrag.target=drop.dest;moveDrag.noop=drop.noop;
+        moveGuide=drop.noop?null:{kind:moveDrag.kind,edge:(col?LEFT:TOP)+drop.edge};
+      }
+      return !!(dx||dy);
+    }
     if(drag==='columns')selectColumn(indexAt(xs,Math.max(0,x-LEFT+port.scrollLeft)),true);
     else if(drag==='rows')selectRow(indexAt(ys,Math.max(0,y-TOP+port.scrollTop)),true);
     else {const p=hit(e);if(drag==='fill')fillEnd=Math.min(model.maxRow,Math.max(p.r,region.r2));else cell=p;}
@@ -984,10 +1215,14 @@
     if(dragPoint&&port?.hasPointerCapture?.(dragPoint.pointerId)&&extendDrag())gridFrame=requestAnimationFrame(scrollGridDrag);
   }
   function up(e){
-    const d=drag,end=fillEnd,resize=resizeDrag;clearDrag();
+    const d=drag,end=fillEnd,resize=resizeDrag,moveOp=moveDrag;clearDrag();
     if(port?.hasPointerCapture?.(e.pointerId))port.releasePointerCapture(e.pointerId);
     if(d==='fill'&&end>region.r2)fire(fillDown(end,true));
     if(d==='resize')fire(applyResize(resize));
+    if(d==='move-axis'&&moveOp){
+      if(moveOp.moved&&!moveOp.noop)fire(moveAxis(moveOp.kind,moveOp.from,moveOp.count,moveOp.target));
+      else if(!moveOp.moved)(moveOp.kind==='cols'?selectColumn:selectRow)(moveOp.current);
+    }
   }
   async function fillDown(end=region.r2,series=false){
     if(!ready())return;
@@ -1008,10 +1243,10 @@
     else{port.scrollTop+=d*scrollStep;if(e.deltaX)port.scrollLeft+=e.deltaX;}
   }
   function ask(label,kind='text',value=''){
-    askLabel=label;askKind=kind;askValue=String(value);dialogs?.showAsker();
+    asking=true;askLabel=label;askKind=kind;askValue=String(value);dialogs?.showAsker();
     return new Promise(resolve=>settle=resolve);
   }
-  function resolveAsk(ok){const f=settle;settle=null;dialogs?.closeAsker();f?.(ok?askValue:null);}
+  function resolveAsk(ok){const f=settle;settle=null;asking=false;dialogs?.closeAsker();f?.(ok?askValue:null);}
   export async function findSheet(){if(!book||frozen)return;await syncDraft();modal='sheets';query='';matchSheet=0;await dialogs?.showLookup(true);}
   export async function find(replace=false){if(!book||frozen)return;await syncDraft();searchRegion={...region};searchId=sheetId;
     modal=replace?'replace':'find';query='';replacement='';hits=[];hitIndex=-1;findInfo='';await dialogs?.showLookup(true);}
@@ -1095,7 +1330,7 @@
     const value=tabForm==='move'?Number(tabValue)-1:typeof tabValue==='string'?tabValue.trim():tabValue;
     await mutateSheet(moreFor,tabForm,value);
   }
-  async function mutateSheet(id,action,value,{keepSelection=false,focus=true}={}){
+  async function mutateSheet(id,action,value,{keepSelection=false,focus=true,report=true}={}){
     if(working||frozen||!book||!id)return;
     const previous=info.sheets.findIndex(s=>s.id===id);
     if(previous<0)return;
@@ -1110,15 +1345,11 @@
         await setSheet(active);hits=[];queryVersion++;
       });
       if(book.kind!=='google')await loadComments(true);
-      if(action==='color'){
-        const targetSheet=info.sheets.find(s=>s.id===id);
-        const cells=id===sheetId&&model?model.cells:(await book.sheet(id).catch(()=>null))?.cells;
-        const vbCount=countSheetRecordsFromRow(cells,5);
-        onsheetmark({sheetId:id,name:targetSheet?.name||oldName,color:value||'',marked:!!value,vbCount});
-      }
+      await notifySheetColorChange({action,report,book,id,sheetId,model,sheets:info.sheets,oldName,value,onmark:onsheetmark});
       status={rename:'Đã đổi tên sheet thành '+model.name,clone:'Đã tạo bản sao '+model.name,
         delete:'Đã xóa sheet '+oldName,color:(value?'Đã tô màu tab ':'Đã xóa màu tab ')+oldName,
         move:'Đã chuyển '+oldName+' đến vị trí '+(Number(value)+1)}[action]+'.';
+      if(action==='color'&&!report)status+=' Không thay đổi báo cáo.';
       if(dialogs?.isLookupOpen())closeLookup();else if(focus)focusGrid();
       return true;
     }catch(e){
@@ -1151,35 +1382,65 @@
   }
   async function formatCatalog(){
     catalogMenuOpen=false;
-    if(!ready()||working||syncInFlight)return;
+    if(!book||!sheetId||frozen){status='Chưa mở trang tính để định dạng.';return;}
+    if(!ready())return;
+    if(working){status='Đang xử lý thao tác khác, hãy chờ hoàn tất rồi thử lại.';return;}
     const current=book,id=sheetId;
-    if(current.kind==='google'&&await ask('Định dạng tab Google Sheets hiện tại? Tiêu đề chưa được tự gộp. Sau khi đồng bộ, thao tác này không thể hoàn tác trong ứng dụng.','confirm')===null)return;
-    if(book!==current||sheetId!==id||working||syncInFlight)return;
+    if(syncInFlight&&!(await waitForSyncIdle(current))){status='Google Sheets đang đồng bộ quá lâu. Hãy thử lại sau vài giây.';return;}
+    if(book!==current||sheetId!==id){status='Trang tính đã thay đổi. Hãy thử lại.';return;}
+    if(current.kind==='google'&&await ask('Định dạng mục lục cho tab Google Sheets hiện tại? Sau khi đồng bộ, thao tác này không thể hoàn tác trong ứng dụng.','confirm')===null)return;
+    if(book!==current||sheetId!==id){status='Trang tính đã thay đổi. Hãy thử lại.';return;}
+    if(syncInFlight&&!(await waitForSyncIdle(current))){status='Google Sheets đang đồng bộ. Hãy thử lại sau vài giây.';return;}
+    if(working){status='Đang xử lý thao tác khác. Hãy thử lại.';return;}
     working=true;pending++;
     try{
       await syncDraft();await tail;
       if(book!==current||id!==sheetId)throw Error('Trang tính đã thay đổi. Hãy thử lại.');
       frozen=true;
       await serial(async()=>{
+        if(current.kind==='google'&&!(await flushGooglePendingForFormat(current))){
+          throw Error('Hãy nhấn Ctrl+S để đồng bộ các thay đổi Google Sheets trước khi định dạng.');
+        }
         const sheet=await current.sheet(id),heights=catalogRowHeights(sheet);
         const result=await current.formatCatalog(id,heights);state(result);model=await current.sheet(id);
-        status=(current.kind==='google'?'Đã định dạng mục lục, chờ đồng bộ.':'Đã định dạng mục lục. Ctrl+Z để hoàn tác; Ctrl+S để lưu.')+(result.warnings.length?' '+result.warnings.join(' '):'');
+        let syncedNow=false;
+        if(current.kind==='google'&&realtimeSync&&!sortConflict&&typeof current.flushRemote==='function'){
+          status='Đang lưu định dạng mục lục lên Google Sheets…';
+          const flushed=await current.flushRemote();
+          state(flushed);
+          lastSyncAt=formatClock();
+          syncState=current.recoveryWarning?'error':'synced';
+          syncError=current.recoveryWarning||'';
+          syncedNow=!flushed.remaining&&!flushed.dirty;
+        }
+        const extraWarn=result.warnings.filter(w=>!/không thể hoàn tác/i.test(w));
+        status=(current.kind==='google'
+          ?(syncedNow?'Đã định dạng mục lục và đồng bộ lên Google Sheets.':'Đã định dạng mục lục cục bộ; nhấn Ctrl+S để lưu lên Google Sheets.')
+          :'Đã định dạng mục lục. Ctrl+Z để hoàn tác; Ctrl+S để lưu.')+(extraWarn.length?' · '+extraWarn.join(' '):'');
       });
       focusGrid();
     }catch(error){brief(error);}finally{working=false;pending--;frozen=false;}
   }
-  async function formatAllCatalogTabs(){
+  async function formatAllCatalogTabs(chosenIds=null,confirmed=false,options={}){
     catalogMenuOpen=false;
-    if(!ready()||working||syncInFlight)return;
+    if(!book||frozen){const message='Bảng tính đang bận hoặc chưa sẵn sàng.';if(confirmed)throw Error(message);status=message;return;}
+    if(info.readOnly){const message='Workbook có chữ ký số và đang ở chế độ chỉ đọc.';if(confirmed)throw Error(message);status=message;return;}
+    if(working){const message='Đang xử lý thao tác khác, hãy chờ hoàn tất.';if(confirmed)throw Error(message);status=message;return;}
     const current=book;
-    const targets=(info.sheets||[]).filter(s=>isCatalogCodeTab(s.name));
-    if(!targets.length){status='Không có tab có mã nào để định dạng (các tab chữ được bỏ qua).';return;}
-    if(current.kind==='google'&&dirty){status='Hãy lưu hoặc đồng bộ các thay đổi Google Sheets trước khi định dạng toàn bộ tab.';return;}
+    if(syncInFlight&&!(await waitForSyncIdle(current))){const message='Google Sheets đang đồng bộ quá lâu. Hãy thử lại.';if(confirmed)throw Error(message);status=message;return;}
+    const chosen=chosenIds?new Set(chosenIds):null;
+    const targets=(info.sheets||[]).filter(s=>isCatalogCodeTab(s.name)&&(!chosen||chosen.has(s.id)));
+    if(!targets.length||chosen&&targets.length!==chosen.size){const message='Không tìm thấy đủ tab đã chọn. Hãy tải lại và chọn lại.';if(confirmed)throw Error(message);status=message;return;}
+    if(current.kind==='google'&&dirty&&(!realtimeSync||sortConflict||typeof current.flushRemote!=='function')){
+      const message='Hãy lưu hoặc đồng bộ các thay đổi Google Sheets trước khi định dạng.';if(confirmed)throw Error(message);status=message;return;
+    }
     const promptMsg=current.kind==='google'
-      ?`Định dạng toàn bộ ${targets.length} tab có mã trên Google Sheets (bỏ qua tab chữ)? Tiêu đề chưa tự gộp; sau khi đồng bộ không thể hoàn tác trong ứng dụng.`
+      ?`Định dạng toàn bộ ${targets.length} tab có mã trên Google Sheets (bỏ qua tab chữ)? Sau khi đồng bộ không thể hoàn tác trong ứng dụng.`
       :`Định dạng toàn bộ ${targets.length} tab có mã (bỏ qua tab chữ)? Có thể nhấn Ctrl+Z để hoàn tác.`;
-    if(await ask(promptMsg,'confirm')===null)return;
-    if(book!==current||working||syncInFlight)return;
+    if(!confirmed&&await ask(promptMsg,'confirm')===null)return;
+    if(book!==current){const message='Bảng tính đã thay đổi.';if(confirmed)throw Error(message);status=message;return;}
+    if(syncInFlight&&!(await waitForSyncIdle(current))){const message='Google Sheets đang đồng bộ. Hãy thử lại.';if(confirmed)throw Error(message);status=message;return;}
+    if(working){const message='Đang xử lý thao tác khác. Hãy thử lại.';if(confirmed)throw Error(message);status=message;return;}
     working=true;pending++;
     try{
       await syncDraft();await tail;
@@ -1187,12 +1448,21 @@
       frozen=true;
       await serial(async()=>{
         let result;
-        if(current.kind==='google'){
+    if(current.kind==='google'){
+          if(!(await flushGooglePendingForFormat(current))){
+            throw Error('Hãy nhấn Ctrl+S để lưu hoặc đồng bộ các thay đổi Google Sheets trước khi định dạng.');
+          }
+          const formatOpts={
+            blackText:options.blackText===true,
+            whiteBackground:options.whiteBackground===true,
+            clearNotes:options.clearNotes===true,
+            extraCols:options.extraCols||''
+          };
           result=await current.formatCatalogMany(targets.map(t=>t.id),p=>{
             status=p.phase==='read'
               ?`Đang đọc tab ${p.current}/${p.total} (${p.name})…`
               :`Đang lưu định dạng ${p.current}/${p.total} tab lên Google Sheets…`;
-          });
+          },formatOpts);
           lastSyncAt=formatClock();
           syncState='synced';
           syncError='';
@@ -1202,7 +1472,14 @@
             const t=targets[i];
             status=`Đang chuẩn bị định dạng ${i+1}/${targets.length} (${t.name})…`;
             const sh=t.id===sheetId&&model?model:await current.sheet(t.id);
-            items.push({id:t.id,rows:catalogRowHeights(sh)});
+            items.push({
+              id:t.id,
+              rows:catalogRowHeights(sh),
+              blackText:options.blackText===true,
+              whiteBackground:options.whiteBackground===true,
+              clearNotes:options.clearNotes===true,
+              extraCols:options.extraCols||''
+            });
           }
           result=await current.formatCatalogMany(items);
         }
@@ -1214,7 +1491,68 @@
           :`Đã định dạng ${result.formattedCount}/${targets.length} tab có mã. Ctrl+Z để hoàn tác; Ctrl+S để lưu.`)+warnText;
       });
       focusGrid();
-    }catch(error){brief(error);}finally{working=false;pending--;frozen=false;}
+    }catch(error){brief(error);if(confirmed)throw error;}finally{working=false;pending--;frozen=false;}
+  }
+  async function applyBatchTabColors(sheetIds,color){
+    if(!book||frozen||working||syncInFlight)throw Error('Bảng tính đang bận hoặc đang đồng bộ.');
+    if(tabReason)throw Error(tabReason);
+    const current=book;
+    working=true;pending++;
+    try{
+      await syncDraft();await tail;
+      if(book!==current||syncInFlight)throw Error('Bảng đang đồng bộ hoặc đã thay đổi.');
+      if(current.kind==='google'&&!(await flushGooglePendingForFormat(current))){
+        throw Error('Hãy lưu hoặc đồng bộ các thay đổi Google Sheets trước khi đổi màu tab.');
+      }
+      frozen=true;
+      let res={updatedIds:[],unchangedIds:[],warnings:[]};
+      await serial(async()=>{
+        remember();
+        res=await current.setTabColorsMany(sheetIds,color);
+        state(res);
+        info=await current.info();
+        if(sheetId)model=await current.sheet(sheetId);
+      });
+      status=`Đã cập nhật màu cho ${(res.updatedIds||[]).length} tab. `+
+        (current.kind==='google'?'Đã đồng bộ Google Sheets.':'Ctrl+Z để hoàn tác; Ctrl+S để lưu.');
+      return res;
+    }catch(error){brief(error);throw error;}
+    finally{working=false;pending--;frozen=false;}
+  }
+  async function setHiddenCols(cols,visible){
+    if(!ready()||working)return;
+    const validCols=[...new Set((cols||[]).map(Number).filter(c=>Number.isInteger(c)&&c>=1&&c<=nc))];
+    if(!validCols.length)return;
+    const show=Boolean(visible);
+    if(!show&&!canHideCols(nc,model?.widths,validCols)){
+      status='Cần giữ ít nhất 1 cột hiển thị trong sheet.';return;
+    }
+    const current=book, id=sheetId;
+    working=true;pending++;
+    try{
+      await syncDraft();await tail;
+      if(book!==current||sheetId!==id)return;
+      if(current.kind==='google'&&!(await flushGooglePendingForFormat(current))){
+        throw Error('Hãy lưu hoặc đồng bộ Google Sheets trước khi ẩn/hiện cột.');
+      }
+      frozen=true;
+      await serial(async()=>{
+        const res=await current.setColumnsVisibleMany([id],validCols,show);
+        state(res);
+        if(current.kind==='google'&&show&&typeof current.refreshSheetFromRemote==='function'){
+          await current.refreshSheetFromRemote(id);
+        }
+        model=await current.sheet(id);
+        if(!show&&validCols.includes(cell.c)){
+          const nextCol=firstVisibleCol(nc,model?.widths,cell.c);
+          select({r:cell.r,c:nextCol});
+        }
+      });
+      const label=validCols.length===1?letters(validCols[0]):`${letters(validCols[0])}–${letters(validCols[validCols.length-1])}`;
+      status=`Đã ${show?'hiện':'ẩn'} cột ${label}. `+(current.kind==='google'?'Đã cập nhật Google Sheets.':'Ctrl+Z để hoàn tác.');
+      axisMenu=null;focusGrid();
+    }catch(error){brief(error);}
+    finally{working=false;pending--;frozen=false;}
   }
   async function fitRowHeights(){
     if(!ready())return;
@@ -1245,7 +1583,12 @@
       }
       sizes[p.r]=Math.min(545,Math.max(sizes[p.r]||16,Math.ceil(lines*px*1.22+5)));
     }
-    if(Object.keys(sizes).length)await serial(async()=>{state(await book.layout(sheetId,{rows:sizes}));model=await book.sheet(sheetId);});
+    if(Object.keys(sizes).length){
+      await serial(async()=>{state(await book.layout(sheetId,{rows:sizes}));model=await book.sheet(sheetId);});
+      status='Đã tự giãn chiều cao '+Object.keys(sizes).length+' hàng theo nội dung.';
+    }else{
+      status='Các hàng đang chọn chưa có nội dung để tự giãn.';
+    }
   }
   async function resizeDim(kind){
     if(!ready())return;const n=Number(await ask(kind==='rows'?'Chiều cao hàng (px)':'Chiều rộng cột (px)','text',kind==='rows'?model.heights?.[cell.r]??24:model.widths?.[cell.c]??80));
@@ -1270,10 +1613,11 @@
   async function loadComments(silent=false){
     if(!book||typeof book.listComments!=='function'){comments=[];return;}
     const currentBook=book;
+    const revision=commentsRevision,request=++commentsRequest;
     if(!silent){commentsLoading=true;commentsError='';}
     try{
       const list=await currentBook.listComments();
-      if(book===currentBook)comments=Array.isArray(list)?list:[];
+      if(book===currentBook&&revision===commentsRevision&&request===commentsRequest)comments=Array.isArray(list)?list:[];
     }catch(e){
       if(!silent&&book===currentBook)commentsError=e?.message||String(e);
     }finally{
@@ -1334,10 +1678,12 @@
     try{
       if(book.kind==='google'){
         const created=await book.addComment(payload);
+        commentsRevision++;
         if(created)comments=[created,...comments];
         status='Đã thêm nhận xét cho ô '+payload.cell+'.';
       }else{
         const res=await book.commentAction(sheetId,{action:'add',...payload});
+        commentsRevision++;
         state(res);
         comments=res.comments||[];
         status='Đã thêm nhận xét cho ô '+payload.cell+' (Ctrl+S để lưu Excel).';
@@ -1364,6 +1710,7 @@
         onprogress({current:created+1,total:jobs.length});
         if(current.kind==='google')await current.addComment(job);
         else state(await current.commentAction(job.sheetId,{action:'add',...job}));
+        commentsRevision++;
         created++;
       }
       await loadComments(true);
@@ -1377,6 +1724,7 @@
     try{
       if(book.kind==='google'){
         const rep=await book.replyComment({commentId,content,action:action==='reply'?'':action});
+        commentsRevision++;
         comments=comments.map(c=>{
           if(c.id!==commentId)return c;
           const nextReplies=rep?[...(c.replies||[]),rep]:(c.replies||[]);
@@ -1387,6 +1735,7 @@
         const target=comments.find(c=>c.id===commentId);
         const targetSheetId=target?.sheetId||sheetId;
         const res=await book.commentAction(targetSheetId,{action,commentId,content});
+        commentsRevision++;
         state(res);
         comments=res.comments||[];
       }
@@ -1402,11 +1751,13 @@
     try{
       if(book.kind==='google'){
         await book.deleteComment(commentId);
+        commentsRevision++;
         comments=comments.filter(c=>c.id!==commentId);
       }else{
         const target=comments.find(c=>c.id===commentId);
         const targetSheetId=target?.sheetId||sheetId;
         const res=await book.commentAction(targetSheetId,{action:'delete',commentId});
+        commentsRevision++;
         state(res);
         comments=res.comments||[];
       }
@@ -1509,18 +1860,30 @@
     <div class="catalog-tools">
       <button type="button" disabled={!model||frozen||working} aria-haspopup="menu" aria-expanded={catalogMenuOpen} on:click={()=>catalogMenuOpen=!catalogMenuOpen}>Công cụ mục lục ▾</button>
       {#if catalogMenuOpen}<div class="catalog-menu" role="menu" aria-label="Công cụ mục lục">
+        <div class="catalog-group-label">Kiểm tra &amp; Tra cứu</div>
         <button type="button" role="menuitem" on:click={()=>{catalogMenuOpen=false;fire(openAudit());}}>Rà soát mục lục…</button>
-        <button type="button" role="menuitem" disabled={!!info.readOnly||frozen||working||syncInFlight} title="Định dạng mục lục của tab đang mở" on:click={()=>fire(formatCatalog())}>Format tab hiện tại…</button>
-        {#if onpushsheets}<button type="button" role="menuitem" disabled={frozen||working||syncInFlight} title="Đẩy 1 hoặc nhiều sheet lên link Google Sheets đích" on:click={()=>{catalogMenuOpen=false;onpushsheets();}}>Đẩy lên link Sheet…</button>{/if}
-        <button type="button" role="menuitem" disabled={!!info.readOnly||frozen||working||syncInFlight||!codeTabCount} title="Định dạng toàn bộ các tab có mã theo chuẩn mục lục (bỏ qua tab chữ)" on:click={()=>fire(formatAllCatalogTabs())}>Format toàn bộ tab có mã ({codeTabCount})…</button>
+        <button type="button" role="menuitem" disabled={!model||frozen||working} on:click={()=>{catalogMenuOpen=false;fire(openAudit(true));}}>Quét nhanh sheet này (A, B, C, F)…</button>
+        <button type="button" role="menuitem" disabled={!model||frozen||working} on:click={()=>fire(openFolioLookup())}>Dò số tờ trong sheet…</button>
+        <button type="button" role="menuitem" disabled={!info.sheets.length||frozen||working} on:click={()=>{catalogMenuOpen=false;missingVolumesOpen=true;}}>Kiểm tra số hồ sơ theo tên tab…</button>
+        <hr/><div class="catalog-group-label">Định dạng &amp; Hiển thị</div>
+        <button type="button" role="menuitem" disabled={!!info.readOnly||!!model?.protected||frozen||working} title={model?.protected?'Sheet hiện tại đang được bảo vệ':info.readOnly?'Workbook chỉ đọc':'Định dạng mục lục của tab đang mở'} on:click={()=>fire(formatCatalog())}>Format tab hiện tại…</button>
+        <button type="button" role="menuitem" disabled={!!info.readOnly||frozen||working||!codeTabCount} on:click={()=>{catalogMenuOpen=false;formatSelectionOpen=true;}}>Format các tab đã chọn…</button>
+        <button type="button" role="menuitem" disabled={!!info.readOnly||frozen||working||!codeTabCount} title="Định dạng toàn bộ các tab có mã theo chuẩn mục lục (bỏ qua tab chữ)" on:click={()=>fire(formatAllCatalogTabs())}>Format toàn bộ tab có mã ({codeTabCount})…</button>
+        <button type="button" role="menuitem" disabled={!!tabReason||!info.sheets.length||frozen||working} title={tabReason||'Đổi màu hàng loạt nhiều tab theo màu hiện có hoặc chọn thủ công'} on:click={()=>{catalogMenuOpen=false;batchTabColorOpen=true;}}>Đổi màu tab hàng loạt…</button>
         <button type="button" role="menuitemcheckbox" aria-checked={autoExpandRows} title="Tự giãn hàng để hiển thị nội dung dài" on:click={()=>{autoExpandRows=!autoExpandRows;catalogMenuOpen=false;}}>{autoExpandRows?'✓ ':''}Tự giãn hàng hiển thị</button>
+        <hr/><div class="catalog-group-label">Sắp xếp tab</div>
         <button type="button" role="menuitem" disabled={!!tabReason||info.sheets.length<2||syncInFlight} title={tabReason||'Mở bảng xem trước sắp xếp tab, giữ tab chữ DANH MỤC và chỉnh tay thứ tự'} on:click={openSortDialog}>Sắp xếp tab nâng cao…</button>
+        <button type="button" role="menuitem" disabled={!!tabReason||!orderBackupKey||info.sheets.length<2||syncInFlight} title="Khôi phục thứ tự trước lần sắp xếp gần nhất nếu danh sách tab chưa đổi" on:click={()=>fire(restorePreviousSheetOrder())}>Khôi phục thứ tự tab trước đó…</button>
         <button type="button" role="menuitem" disabled={!!tabReason||info.sheets.length<2||syncInFlight} title={tabReason||'Giữ tab chữ ở đầu và sắp xếp tab mã tăng dần tự nhiên; giữ vị trí tab ẩn'} on:click={()=>fire(sortSheets('asc'))}>Sắp xếp nhanh (Chữ đầu · Mã tăng)</button>
         <button type="button" role="menuitem" disabled={!!tabReason||info.sheets.length<2||syncInFlight} title={tabReason||'Giữ tab chữ ở đầu và sắp xếp tab mã giảm dần; giữ vị trí tab ẩn'} on:click={()=>fire(sortSheets('desc'))}>Sắp xếp nhanh (Chữ đầu · Mã giảm)</button>
+        <hr/><div class="catalog-group-label">In &amp; Đồng bộ</div>
+        <button type="button" role="menuitem" disabled={!model||frozen||working||syncInFlight} on:click={openDuplexPrint}>Xuất PDF in hai mặt…</button>
+        {#if onpushsheets}<button type="button" role="menuitem" disabled={frozen||working||syncInFlight} title="Đẩy 1 hoặc nhiều sheet lên link Google Sheets đích" on:click={()=>{catalogMenuOpen=false;onpushsheets();}}>Đẩy lên link Sheet…</button>{/if}
       </div>{/if}
     </div>
     {#if isGoogleBook}
       <div class="live-wrap">
+        {#if recoveryRecords.length}<button type="button" on:click={showRecovery} title="Xem dữ liệu lưu cục bộ từ phiên trước">Khôi phục ({recoveryRecords.length})</button>{/if}
         <button
           type="button"
           class="live-pill"
@@ -1573,6 +1936,7 @@
     <ExcelFormatBar
       bind:this={formatBar}
       disabled={!model||frozen}
+      editDisabled={!!info.readOnly||!!model?.protected}
       selectedStyle={selected.style||{}}
       bind:fontChoice
       bind:fontSize
@@ -1605,7 +1969,7 @@
       <output>{model?addr(cell.r,cell.c):'—'}</output>
       <input aria-label="Nội dung ô đang chọn" bind:this={bar} value={draft}
         disabled={!model||frozen||model.protected||info.readOnly}
-        on:focus={()=>startEdit(undefined,'bar')} on:input={e=>draft=e.currentTarget.value}
+        on:focus={()=>startEdit(undefined,'bar')} on:input={e=>{draft=e.currentTarget.value;persistDraft(draft);}}
         on:keydown={editorKey} on:blur={()=>{if(editMode==='bar')fire(commitEdit());}}>
     </div>
   {/if}
@@ -1655,19 +2019,27 @@
           {/if}
           <div class="column-headers">
             {#each view.cols as c (c)}
-              <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Chuột phải để chèn hoặc xóa'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:0;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột"></span></div>
+              <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Kéo tiêu đề đã chọn để di chuyển · Chuột phải để thao tác'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:0;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span role="presentation" class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột · Nhấp đúp để tự căn" on:dblclick|stopPropagation={()=>fire(autoFitCol(c))}></span></div>
+            {/each}
+            {#each hiddenSpans as span (span.start+':'+span.end)}
+              {@const spanCols=Array.from({length:span.end-span.start+1},(_,i)=>span.start+i)}
+              <button type="button" class="hidden-col-btn" style={'left:'+(LEFT+xs[span.start-1])+'px;'}
+                title={'Hiện cột đang ẩn: '+(span.start===span.end?letters(span.start):letters(span.start)+'–'+letters(span.end))}
+                aria-label={'Hiện cột '+(span.start===span.end?letters(span.start):letters(span.start)+'–'+letters(span.end))}
+                on:click|stopPropagation={()=>fire(setHiddenCols(spanCols,true))}>↔</button>
             {/each}
           </div>
           <div class="row-headers">
             {#each view.rows as r (r)}
-              <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Chuột phải để chèn hoặc xóa'} class:hilite={region.r1<=r&&r<=region.r2} style={'left:0;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng"></span></div>
+              <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Kéo tiêu đề đã chọn để di chuyển · Chuột phải để thao tác'} class:hilite={region.r1<=r&&r<=region.r2} style={'left:0;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span role="presentation" class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng · Nhấp đúp để tự giãn" on:dblclick|stopPropagation={()=>{selectRow(r);fire(fitRowHeights());}}></span></div>
             {/each}
           </div>
           <div class="corner-anchor"><div class="corner" title="Chọn toàn bộ sheet" style={'left:0;top:0;width:'+LEFT+'px;height:'+TOP+'px;'}></div></div>
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
+          {#if moveGuide}<div class="move-guide" class:horizontal={moveGuide.kind==='rows'} style={moveGuide.kind==='rows'?'top:'+moveGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+moveGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
-              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true)} on:keydown={editorKey}
+              disabled={frozen} style={editBox+styles(selected.style,scale,'wrap',true)} on:keydown={editorKey} on:input={e=>persistDraft(e.currentTarget.value)}
               on:blur={()=>{if(editMode==='cell')fire(commitEdit());}}></textarea>
           {/if}
         </div>
@@ -1680,12 +2052,12 @@
       type="button"
       class="quick-tab-color-btn"
       disabled={!sheetId||!book||frozen||working}
-      title={'Tô / bỏ màu tab nhanh'+(excelFileKeys.tabColorMark?' ('+excelFileKeys.tabColorMark.replace('Mod','Ctrl')+')':'')}
+      title={'Tô / bỏ màu tab nhanh'+(excelFileKeys.tabColorMark?' ('+formatShortcut(excelFileKeys.tabColorMark)+')':'')}
       aria-label="Tô hoặc bỏ màu tab nhanh"
       on:click={()=>toggleActiveSheetColor(quickTabColor)}
     ><span class="quick-color-dot" style:background={quickTabColor}></span></button>
     <button title="Sheet trước" aria-label="Sheet trước" disabled={frozen||activeIndex<=0} on:click={()=>fire(stepSheet(-1))}>‹</button>
-    <SheetTabs sheets={info.sheets} {commentCounts} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} onmove={moveSheet}/>
+    <SheetTabs sheets={info.sheets} {commentCounts} activeId={sheetId} disabled={frozen} reorderable={!tabReason} onselect={id=>changeSheet(id,false)} onmenu={id=>fire(openTabMenu(id))} ondblclicktab={id=>toggleSheetColorById(id,quickTabColor)} onmove={moveSheet}/>
     <button title="Sheet sau" aria-label="Sheet sau" disabled={frozen||activeIndex<0||activeIndex>=info.sheets.length-1} on:click={()=>fire(stepSheet(1))}>›</button>
   </div>
   <div class="file-tabline" class:source-hidden={isGoogleBook}>
@@ -1706,11 +2078,11 @@
 </section>
 
 {#if auditOpen}
-  <CatalogAuditDialog open={auditOpen}
+  <CatalogAuditDialog open={auditOpen} initialQuick={auditQuick}
     documentKey={auditDocumentKey({spreadsheetId:info.spreadsheetId,fileName})}
     sheets={info.sheets} activeSheetId={sheetId} activeSheetName={model?.name||''}
     editDisabled={!!info.readOnly} isLiveSync={isGoogleBook}
-    onreadsheet={readSheetData} onjump={jumpToAuditIssue} onhighlight={highlightAuditIssues} oncommenterrors={commentAuditRedCells} onrenumberstt={renumberAuditStt} onclose={()=>auditOpen=false}/>
+    onreadsheet={readSheetData} onjump={jumpToAuditIssue} onhighlight={highlightAuditIssues} oncommenterrors={commentAuditRedCells} onrenumberstt={renumberAuditStt} oncolumnvisibility={setAuditColumnsVisible} onclose={()=>auditOpen=false}/>
 {/if}
 
 {#if sortOpen}
@@ -1720,6 +2092,36 @@
     onapply={applySheetOrder}
     onclose={()=>sortOpen=false}/>
 {/if}
+
+{#if folioOpen}
+  <FolioLookupDialog sheet={model} onjump={row=>goToLocation({sheetId,cell:'F'+row})} onclose={()=>folioOpen=false}/>
+{/if}
+
+{#if missingVolumesOpen}
+  <MissingVolumesDialog sheets={info.sheets} onclose={()=>missingVolumesOpen=false}/>
+{/if}
+
+{#if printOpen}
+  <DuplexPrintDialog book={printBook} documentId={printDocumentId} activeSheetId={sheetId}
+    prepare={prepareDuplexPrint} isCurrent={()=>book===printBook&&documentId===printDocumentId}
+    onclose={()=>{printOpen=false;printBook=null;}}/>
+{/if}
+
+{#if formatSelectionOpen}
+  <CatalogFormatSelectionDialog sheets={info.sheets} activeSheetId={sheetId} isGoogle={isGoogleBook}
+    onapply={(ids,options)=>formatAllCatalogTabs(ids,true,options)} onclose={()=>formatSelectionOpen=false}/>
+{/if}
+
+<BatchTabColorDialog
+  open={batchTabColorOpen}
+  {fileName}
+  liveSync={isGoogleBook}
+  readOnly={!!info.readOnly}
+  disabledReason={tabReason}
+  sheets={info.sheets}
+  onapply={applyBatchTabColors}
+  onclose={()=>batchTabColorOpen=false}
+/>
 
 <AxisContextMenu
   {axisMenu}
@@ -1732,7 +2134,13 @@
   hasNote={!!selected.note}
   cellAddr={model?addr(cell.r,cell.c):''}
   canAnnotate={!!model&&!frozen&&!info.readOnly&&!model.protected}
+  editDisabled={!!info.readOnly||!!model?.protected||frozen}
+  canHideCols={canHideSelectedCols}
+  {adjacentHidden}
+  {allHidden}
   onaction={(kind,action)=>fire(changeAxis(kind,action))}
+  onhidecols={cols=>fire(setHiddenCols(cols,false))}
+  onshowcols={cols=>fire(setHiddenCols(cols,true))}
   oncomment={()=>fire(openCommentsPanel())}
   onnote={()=>fire(openNoteEditor())}
   ondeletenote={()=>fire(deleteCellNote())}
@@ -1809,15 +2217,30 @@
   onresolveask={resolveAsk}
 />
 
+<dialog bind:this={recoveryDialog} aria-label="Dữ liệu khôi phục trên máy">
+  <h2>Dữ liệu chưa xác nhận từ phiên trước</h2>
+  <p>Hãy đối chiếu với Google Sheets trước khi nhập lại. Một số thay đổi có thể đã được Google nhận dù lần lưu báo lỗi; ứng dụng không tự gửi lại.</p>
+  {#each recoveryRecords as item (item.key)}
+    <details>
+      <summary>{item.record.updatedAt} · {item.record.ops?.length||0} thao tác {item.record.draft?'· có ô đang nhập':''} {item.record.state==='sending'?'· kết quả gửi chưa xác định':''}</summary>
+      <textarea aria-label="Dữ liệu khôi phục" readonly rows="8" style="width:100%;min-width:min(600px,75vw)">{JSON.stringify(item.record,null,2)}</textarea>
+      <button type="button" on:click={()=>discardRecovery(item)}>Xóa bản này sau khi đối chiếu</button>
+    </details>
+  {/each}
+  <form method="dialog"><button>Đóng</button></form>
+</dialog>
+
 <style>
   .excel-pane{container-type:inline-size;height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;color:#252b32;background:#fff;font:13px "Segoe UI",system-ui,sans-serif}
-  .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:3px 7px;border-bottom:1px solid #e0e3e6;background:#f8f8f9;flex:none}
-  .pane-head strong{font:600 12px "Segoe UI",system-ui,sans-serif;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#303940}
+  .pane-head,.formula,.tabline{display:flex;gap:5px;align-items:center;min-width:0;padding:2px 7px;border-bottom:1px solid #e0e3e6;background:#f8f8f9;flex:none}
+  .pane-head strong{font:600 12px "Segoe UI",system-ui,sans-serif;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#303940}
   .catalog-tools{position:relative;flex:none}
-  .catalog-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:35;display:grid;min-width:220px;padding:4px;background:#fff;border:1px solid #cbd5de;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
-  .catalog-menu button{text-align:left;border:0;background:transparent;height:auto;padding:7px 9px}
+  .catalog-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:35;display:grid;min-width:255px;max-height:min(76vh,520px);overflow-y:auto;padding:5px;background:#fff;border:1px solid #cbd5de;border-radius:7px;box-shadow:0 8px 24px #1c283e26}
+  .catalog-menu hr{border:0;border-top:1px solid #e2e8ed;margin:3px 0;width:100%}
+  .catalog-group-label{padding:4px 9px 2px;font-size:10.5px;font-weight:700;color:#5c7282;letter-spacing:.02em}
+  .catalog-menu button{text-align:left;border:0;background:transparent;height:auto;padding:6px 9px;border-radius:5px}
   .live-wrap{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
-  .focus-pane-btn{margin-left:auto;flex:none;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#365268}
+  .focus-pane-btn{margin-left:0;flex:none;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#365268}
   .live-wrap + .focus-pane-btn{margin-left:4px}
   .focus-pane-btn.active{background:#e2effa;border-color:#84b4d8;color:#165685}
   .live-pill{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid #cbd5de;background:#fff;color:#52667a}
@@ -1859,6 +2282,9 @@
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
   .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
   .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#24764c55}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#217346}.resize-guide.horizontal{height:2px}
+  .move-guide{position:absolute;z-index:6;pointer-events:none;width:3px;background:#1d4ed8;box-shadow:0 0 0 1px rgba(255,255,255,.7)}.move-guide.horizontal{height:3px;width:auto}
+  .hidden-col-btn{position:absolute;top:2px;transform:translateX(-50%);z-index:5;min-width:16px;height:16px;padding:0 3px;border-radius:999px;border:1px solid #93b4d0;background:#e8f2fc;color:#1d4ed8;font-size:10px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.15)}
+  .hidden-col-btn:hover{background:#dbeafe;border-color:#2563eb}
   .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}

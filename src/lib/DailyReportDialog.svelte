@@ -11,6 +11,7 @@
     formatDailyListText,
     formatDifficultFilesMarkdown
   } from './daily-report.js';
+  import { formatShortcut as fmtKey } from './keys.js';
 
   export let report = {};
   export let logPath = '';
@@ -30,8 +31,6 @@
   export let onscanmarked = null;
   export let onresettabmarks = null;
   export let onnotice = () => {};
-
-  const fmtKey = (k) => String(k || '').replace('Mod', 'Ctrl');
 
   let dlg;
   let selectedDate = todayKey();

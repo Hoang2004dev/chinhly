@@ -144,3 +144,88 @@ test('column guards reject invalid ranges and exceeding 512 columns',async()=>{
     'SUM($B$2:F5)+SUM(1:5)+"C9"');
   assert.equal(rowFormula('B:D','S1','S1',{axis:'col',action:'delete',start:2,count:3}),'#REF!');
 });
+
+test('setColumnsVisibleMany hides and restores G and H across sheets atomically with width preservation',async()=>{
+  const sheet1Xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<dimension ref="A1:I5"/>'+
+    '<cols><col min="7" max="7" width="9.5" customWidth="1"/><col min="8" max="8" width="14" customWidth="1" hidden="1"/></cols>'+
+    '<sheetData><row r="1"><c r="G1"><v>1</v></c><c r="H1"><v>2</v></c></row></sheetData>'+
+    '</worksheet>';
+  const sheet2Xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<dimension ref="A1:H4"/>'+
+    '<cols><col min="7" max="8" width="12" customWidth="1"/></cols>'+
+    '<sheetData><row r="1"><c r="G1"><v>3</v></c><c r="H1"><v>4</v></c></row></sheetData>'+
+    '</worksheet>';
+  const [m,id1,id2]=await openBook(await buildBook({sheet1Xml,sheet2Xml}));
+
+  assert.equal((await m.sheet(id1)).widths[7],72);
+  assert.equal((await m.sheet(id1)).widths[8],0);
+  assert.equal((await m.sheet(id2)).widths[7],89);
+  assert.equal((await m.sheet(id2)).widths[8],89);
+
+  const hideRes=await m.setColumnsVisibleMany([id1,id2],[7,8],false);
+  assert.equal(hideRes.updatedSheetCount,2);
+  assert.equal(hideRes.updatedColumnCount,3); // id1 col 8 was already hidden
+  assert.equal((await m.sheet(id1)).widths[7],0);
+  assert.equal((await m.sheet(id1)).widths[8],0);
+  assert.equal((await m.sheet(id2)).widths[7],0);
+  assert.equal((await m.sheet(id2)).widths[8],0);
+
+  const hiddenBytes=await m.exportBytes();
+  const hiddenZip=await JSZip.loadAsync(hiddenBytes);
+  const s2Xml=await hiddenZip.file('xl/worksheets/sheet2.xml').async('string');
+  assert.match(s2Xml,/<col[^>]*min="7"[^>]*max="7"[^>]*width="12"[^>]*hidden="1"/);
+  assert.match(s2Xml,/<col[^>]*min="8"[^>]*max="8"[^>]*width="12"[^>]*hidden="1"/);
+
+  const [reHidden,reId1,reId2]=await openBook(hiddenBytes);
+  assert.equal((await reHidden.sheet(reId1)).widths[7],0);
+  assert.equal((await reHidden.sheet(reId2)).widths[8],0);
+
+  // Restoring from reopened file recovers raw widths stored on hidden <col> tags (14*7+5 = 103)
+  const showRes=await reHidden.setColumnsVisibleMany([reId1,reId2],[7,8],true);
+  assert.equal(showRes.updatedSheetCount,2);
+  assert.equal(showRes.updatedColumnCount,4);
+  assert.equal((await reHidden.sheet(reId1)).widths[7],72);
+  assert.equal((await reHidden.sheet(reId1)).widths[8],103);
+  assert.equal((await reHidden.sheet(reId2)).widths[7],89);
+  assert.equal((await reHidden.sheet(reId2)).widths[8],89);
+
+  // Atomic Ctrl+Z undo in original model reverts both sheets in 1 step
+  m.undo();
+  assert.equal((await m.sheet(id1)).widths[7],72);
+  assert.equal((await m.sheet(id2)).widths[7],89);
+  assert.equal((await m.sheet(id2)).widths[8],89);
+});
+
+test('move columns shifts cells and widths, exports cleanly, and supports undo/redo',async()=>{
+  const sheet1Xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    '<dimension ref="A1:D2"/>'+
+    '<cols><col min="2" max="2" width="16" customWidth="1"/><col min="3" max="3" width="22" customWidth="1"/></cols>'+
+    '<sheetData>'+
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>ColA</t></is></c><c r="B1" t="inlineStr"><is><t>ColB</t></is></c><c r="C1" t="inlineStr"><is><t>ColC</t></is></c><c r="D1" t="inlineStr"><is><t>ColD</t></is></c></row>'+
+    '</sheetData>'+
+    '</worksheet>';
+  const [m,id]=await openBook(await buildBook({sheet1Xml}));
+  const before=(await m.sheet(id));
+  const widthB=before.widths[2];
+  await m.cols(id,{action:'move',start:2,count:1,dest:4});
+  const after=await m.sheet(id);
+  assert.equal(after.cells.A1.text,'ColA');
+  assert.equal(after.cells.B1.text,'ColC');
+  assert.equal(after.cells.C1.text,'ColB');
+  assert.equal(after.cells.D1.text,'ColD');
+  assert.equal(after.widths[3],widthB);
+
+  m.undo();
+  assert.equal((await m.sheet(id)).cells.B1.text,'ColB');
+  m.redo();
+  assert.equal((await m.sheet(id)).cells.C1.text,'ColB');
+
+  const [re,id2]=await openBook(await m.exportBytes());
+  const roundtrip=await re.sheet(id2);
+  assert.equal(roundtrip.cells.B1.text,'ColC');
+  assert.equal(roundtrip.cells.C1.text,'ColB');
+});

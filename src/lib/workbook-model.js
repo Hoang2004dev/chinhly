@@ -104,6 +104,10 @@ export class WorkbookModel {
   info() {
     return {...this.status(),active:this.active,readOnly:this.readOnly,structLocked:this.structLocked,sheets:this.sheets.filter(s=>s.visible && s.worksheet).map(s=>({id:s.id,name:s.name,color:s.color??s.base?.color??s.originalColor??''}))};
   }
+  async printTabs() {
+    for(const sheet of this.sheets)if(sheet.worksheet)await this.load(sheet);
+    return this.sheets.filter(s=>s.worksheet).map(s=>({id:s.id,name:s.name,color:s.color??s.base?.color??s.originalColor??'',visible:!!s.visible}));
+  }
   get(id) {const sheet=this.sheets.find(s=>s.id===id && s.worksheet && s.visible); if (!sheet) throw Error('Không tìm thấy sheet đã chọn.');return sheet;}
   async load(s) {
     if (s.base)return s.base;
@@ -118,15 +122,19 @@ export class WorkbookModel {
   readBase(root) {
     if (local(root)!=='worksheet')throw Error('Phần dữ liệu không phải worksheet.');
     const tab=one(one(root,'sheetPr'),'tabColor');
-    const base={...pageDefaults,cells:Object.create(null),widths:{},heights:{},merges:[],locked:[],color:'',
+    const base={...pageDefaults,cells:Object.create(null),widths:{},rawWidths:{},heights:{},merges:[],locked:[],color:'',
       protected:isTrue(val(one(root,'sheetProtection'),'sheet','0')), hasFormulas:false, structured:false};
     base.color=tabColor(tab?.attrs,this.palette);
     const dim=val(one(root,'dimension'),'ref','');
     function extend(r,c){base.maxRow=Math.min(MAX_ROWS,Math.max(base.maxRow,r));base.maxCol=Math.min(MAX_COLS,Math.max(base.maxCol,c));}
     if(dim){const a=rect(dim);extend(a.r2,a.c2);}
     for (const col of kids(one(root,'cols'),'col')) {
-      const width=isTrue(col.attrs.hidden)?0:Math.max(1,Math.round(+val(col,'width',10)*7+5));
-      for(let i=Math.max(1,+col.attrs.min);i<=Math.min(MAX_COLS,+col.attrs.max);i++)base.widths[i]=width;
+      const px=Math.max(1,Math.round(+val(col,'width',10)*7+5));
+      const width=isTrue(col.attrs.hidden)?0:px;
+      for(let i=Math.max(1,+col.attrs.min);i<=Math.min(MAX_COLS,+col.attrs.max);i++){
+        base.widths[i]=width;
+        base.rawWidths[i]=px;
+      }
     }
     for(const m of kids(one(root,'mergeCells'),'mergeCell')) {
       const a=rect(m.attrs.ref); if(a.r1<=MAX_ROWS && a.c1<=MAX_COLS){base.merges.push(a);extend(a.r2,a.c2);}
@@ -331,7 +339,12 @@ export class WorkbookModel {
     this.txn(()=>apply(delta,nextMerges),()=>apply(previous,oldMerges));
     return this.status();
   }
-  async _prepareFormatCatalog(id,rows={}) {
+  async _prepareFormatCatalog(id, rows = {}, options = false) {
+    const opts = typeof options === 'boolean' ? { blackText: options } : (options || {});
+    const blackText = opts.blackText === true;
+    const whiteBackground = opts.whiteBackground === true;
+    const clearNotes = opts.clearNotes === true;
+    const extraCols = opts.extraCols === 'hide' || opts.extraCols === 'show' ? opts.extraCols : '';
     const s=await this.editable(id), b=s.base;
     if(b.maxCol<7 || b.maxRow<4)throw Error('Trang tính cần có ít nhất 7 cột và 4 hàng.');
     if(!this.styles.xfs.length || !this.styles.borders.length)throw Error('Workbook thiếu bảng định dạng hoặc đường viền chuẩn.');
@@ -345,12 +358,41 @@ export class WorkbookModel {
       plan.warnings.push('Không tự gộp tiêu đề vì trang tính có liên kết, kiểm tra dữ liệu hoặc cấu trúc đặc biệt.');
     }
     if(plan.lastRow>b.maxRow || plan.lastRow*7>MAX_CHANGES)throw Error('Vùng định dạng vượt giới hạn 50.000 ô.');
+    if(clearNotes && b.locked.some(m=>m.c1<=7&&m.c2>=7&&m.r2>=5&&m.r1<=plan.lastRow))
+      throw Error('Không thể xóa nội dung cột Ghi chú (G) vì có vùng công thức đặc biệt hoặc bị khóa.');
     const delta=new Map(),previous=new Map(),beforeSizes=new Map(),afterSizes=new Map();
+    let clearedNotes = 0;
     for(let r=1;r<=plan.lastRow;r++)for(let c=1;c<=7;c++){
-      const key=ref(r,c),old=s.edits.get(key),format={...(r<=4?plan.header:plan.body),wrap:true,border:r<=3?'none':'thin'};
-      previous.set(key,old);delta.set(key,{...old,format:{...old?.format,...format}});
+      const key=ref(r,c),old=s.edits.get(key),format={...(r<=4?plan.header:plan.body),wrap:true,border:r<=3?'none':'thin',...(blackText?{color:'#000000'}:{}),...(whiteBackground?{fill:'#FFFFFF'}:{})};
+      const nextPatch = {...old, format:{...old?.format,...format}};
+      if(clearNotes && r>=5 && c===7){
+        const cur = this.cell(s, key);
+        if(cur.raw !== '' || cur.text !== ''){
+          nextPatch.value = {value:'', formula:false};
+          clearedNotes++;
+        }
+      }
+      previous.set(key,old);delta.set(key,nextPatch);
     }
     for(let c=1;c<=7;c++){const key='c'+c;beforeSizes.set(key,s.sizes.get(key));afterSizes.set(key,plan.widths[c-1]);}
+    if(extraCols && b.maxCol >= 8){
+      if(!s.unhiddenWidths)s.unhiddenWidths=new Map();
+      const show = extraCols === 'show';
+      for(let c=8;c<=b.maxCol;c++){
+        const key='c'+c;
+        const curWidth=s.sizes.has(key)?s.sizes.get(key):b.widths[c];
+        if(show){
+          if(curWidth===0){
+            beforeSizes.set(key,s.sizes.get(key));
+            afterSizes.set(key,s.unhiddenWidths.get(c)||b.rawWidths?.[c]||(c===8?96:75));
+          }
+        }else if(curWidth!==0){
+          if(Number.isFinite(curWidth)&&curWidth>0)s.unhiddenWidths.set(c,curWidth);
+          beforeSizes.set(key,s.sizes.get(key));
+          afterSizes.set(key,0);
+        }
+      }
+    }
     for(const [index,value] of Object.entries(rows)){
       const n=Number(index);if(!Number.isInteger(n)||n<4||n>plan.lastRow||!Number.isFinite(value)||value<1||value>545)throw Error('Chiều cao hàng không hợp lệ.');
       const key='r'+n;beforeSizes.set(key,s.sizes.get(key));afterSizes.set(key,value);
@@ -361,12 +403,12 @@ export class WorkbookModel {
       for(const [key,value] of sizes){if(value===undefined)s.sizes.delete(key);else s.sizes.set(key,value);}
       s.merges=merges;
     };
-    return {plan,applyFwd:()=>apply(delta,afterSizes,nextMerges),applyBack:()=>apply(previous,beforeSizes,previousMerges)};
+    return {plan,clearedNotes,applyFwd:()=>apply(delta,afterSizes,nextMerges),applyBack:()=>apply(previous,beforeSizes,previousMerges)};
   }
-  async formatCatalog(id,rows={}) {
-    const prep=await this._prepareFormatCatalog(id,rows);
+  async formatCatalog(id, rows = {}, options = {}) {
+    const prep=await this._prepareFormatCatalog(id, rows, options);
     this.txn(prep.applyFwd,prep.applyBack);
-    return {...this.status(),warnings:prep.plan.warnings};
+    return {...this.status(),clearedNotes:prep.clearedNotes,warnings:prep.plan.warnings};
   }
   async formatCatalogMany(items=[]) {
     if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
@@ -377,7 +419,7 @@ export class WorkbookModel {
       const sh=this.sheets.find(x=>x.id===id&&x.worksheet&&x.visible);
       if(!sh)continue;
       try{
-        const prep=await this._prepareFormatCatalog(id,item?.rows||{});
+        const prep=await this._prepareFormatCatalog(id,item?.rows||{},item);
         prepared.push(prep);
         for(const w of prep.plan.warnings)warnings.push(`${sh.name}: ${w}`);
       }catch(e){
@@ -404,6 +446,85 @@ export class WorkbookModel {
     const put=list=>{for(const [key,v] of list){if(v===undefined)s.sizes.delete(key);else s.sizes.set(key,v);}};
     if(after.length)this.txn(()=>put(after),()=>put(before));
     return this.status();
+  }
+  async setColumnsVisibleMany(ids=[],cols=[],visible=true) {
+    if(this.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    const colList=[...new Set((Array.isArray(cols)?cols:[]).map(Number).filter(c=>Number.isInteger(c)&&c>=1&&c<=MAX_COLS))];
+    if(!Array.isArray(ids)||!ids.length||!colList.length){
+      return {...this.status(),updatedSheetCount:0,updatedColumnCount:0,warnings:[]};
+    }
+    const show=Boolean(visible);
+    const defaultColPx=c=>c===7?70:c===8?96:75;
+    const ops=[],warnings=[];
+    let updatedColumnCount=0;
+    for(const id of ids){
+      const s=this.sheets.find(x=>x.id===id&&x.worksheet&&x.visible);
+      if(!s)continue;
+      await this.load(s);
+      if(s.base.protected){warnings.push(`${s.name}: đang được bảo vệ, bỏ qua.`);continue;}
+      if(!s.unhiddenWidths)s.unhiddenWidths=new Map();
+      const before=[],after=[];
+      for(const c of colList){
+        const key='c'+c;
+        const curWidth=s.sizes.has(key)?s.sizes.get(key):s.base.widths[c];
+        if(show){
+          if(curWidth!==0)continue;
+          const restored=s.unhiddenWidths.get(c)||s.base.rawWidths?.[c]||defaultColPx(c);
+          before.push([key,s.sizes.get(key)]);
+          after.push([key,restored]);
+          updatedColumnCount++;
+        }else{
+          if(curWidth===0)continue;
+          if(Number.isFinite(curWidth)&&curWidth>0)s.unhiddenWidths.set(c,curWidth);
+          before.push([key,s.sizes.get(key)]);
+          after.push([key,0]);
+          updatedColumnCount++;
+        }
+      }
+      if(after.length)ops.push({s,before,after});
+    }
+    if(ops.length){
+      const put=(listKey)=>{
+        for(const item of ops){
+          for(const [k,v] of item[listKey]){
+            if(v===undefined)item.s.sizes.delete(k);else item.s.sizes.set(k,v);
+          }
+        }
+      };
+      this.txn(()=>put('after'),()=>put('before'));
+    }
+    return {...this.status(),updatedSheetCount:ops.length,updatedColumnCount,warnings};
+  }
+  async setTabColorsMany(ids = [], color = '') {
+    if (this.readOnly) throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    if (this.structLocked) throw Error('Cấu trúc workbook đang được bảo vệ.');
+    const norm = String(color || '').trim();
+    if (norm && !/^#[\da-f]{6}$/i.test(norm)) throw Error('Màu tab không hợp lệ.');
+    const nextColor = norm ? norm.toUpperCase() : '';
+    const updatedIds = [];
+    const unchangedIds = [];
+    const changes = [];
+    const seen = new Set();
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const s = this.sheets.find((x) => x.id === id && x.worksheet);
+      if (!s) continue;
+      const prevColor = s.color ?? s.base?.color ?? s.originalColor ?? '';
+      if (String(prevColor).toUpperCase() === nextColor) {
+        unchangedIds.push(id);
+        continue;
+      }
+      changes.push({ s, before: s.color, after: nextColor });
+      updatedIds.push(id);
+    }
+    if (changes.length) {
+      this.txn(
+        () => { for (const ch of changes) ch.s.color = ch.after; },
+        () => { for (const ch of changes) ch.s.color = ch.before; }
+      );
+    }
+    return { ...this.status(), updatedIds, unchangedIds };
   }
   async sheetAction(id,action,value) {
     const s=this.get(id);
@@ -509,7 +630,9 @@ export class WorkbookModel {
         Object.assign(row(idx).attrs,{ht:String(v*0.75),customHeight:'1',hidden:'0'}); continue;
       }
       const cols=ensure(root,'cols',['sheetData']),old=kids(cols,'col').find(n=>+n.attrs.min<=idx && idx<=+n.attrs.max);
-      const width=String(Math.max(0.1,(v-5)/7));const attrs={min:String(idx),max:String(idx),width,customWidth:'1',hidden:'0'};
+      const attrs=v===0
+        ?{min:String(idx),max:String(idx),width:old?.attrs.width||String(idx===7?9.33:idx===8?13:10),customWidth:old?.attrs.customWidth||'1',hidden:'1'}
+        :{min:String(idx),max:String(idx),width:String(Math.max(0.1,(v-5)/7)),customWidth:'1',hidden:'0'};
       if(old){
         const middle=clone(old);Object.assign(middle.attrs,attrs);
         const range=[];

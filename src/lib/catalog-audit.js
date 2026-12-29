@@ -57,7 +57,7 @@ const SPELLING_PAIRS = [
   ['tờ khai khai', 'tờ khai']
 ];
 
-const VBD_TYPE_RULES = [
+export const VBD_TYPE_RULES = [
   { code: 'QĐ', label: 'quyết định', match: /^quyết\s+định\b/iu },
   { code: 'QD', label: 'quyết định', match: /^quyết\s+định\b/iu },
   { code: 'BC', label: 'báo cáo', match: /^báo\s+cáo\b/iu },
@@ -199,7 +199,7 @@ function checkAttachmentPhrases(text) {
   return out;
 }
 
-function checkKhaiSinhConsistency(text) {
+export function checkKhaiSinhConsistency(text) {
   const s = normText(text)
     .replace(/đăng kí/g, 'đăng ký')
     .replace(/đăng ký lại việc (?:khai )?sinh/g, 'đăng ký lại khai sinh')
@@ -217,7 +217,7 @@ function checkKhaiSinhConsistency(text) {
     : [];
 }
 
-function checkSpelling(text) {
+export function checkSpelling(text) {
   const s = String(text || '');
   const out = [];
   const marker = /\(\s*(?:(?:có|kèm\s+theo)(?=\s|:|$)|(?:giấy|tờ\s+khai|đơn|hộ\s+khẩu|chứng\s+minh|căn\s+cước|cmnd|cccd|sổ)(?=\s|:|$))|(?:^|[\s;,:-])kèm\s+theo(?=\s|:|$)|\s[-–—]\s*(?=(?:giấy|tờ\s+khai|đơn|chứng\s+minh|căn\s+cước|hộ\s+khẩu|sổ)\s)/iu.exec(
@@ -244,7 +244,7 @@ function checkSpelling(text) {
   return out;
 }
 
-function isAiPlaceholder(value) {
+export function isAiPlaceholder(value) {
   const s = String(value ?? '')
     .toLowerCase()
     .normalize('NFD')
@@ -256,14 +256,14 @@ function isAiPlaceholder(value) {
   );
 }
 
-function isFormulaError(value) {
+export function isFormulaError(value) {
   const s = String(value ?? '').trim().toUpperCase();
   return /^#(?:VALUE!|REF!|DIV\/0!|N\/A(?:!|$)|NAME\?|NUM!|NULL!|ERROR!|SPILL!|CALC!|FIELD!|GETTING_DATA|CYCLE!|PARSE!)(?:\s|$)/.test(
     s
   );
 }
 
-function majorityYear(rows) {
+export function majorityYear(rows) {
   const counts = new Map();
   for (const x of rows) {
     if (x.year) counts.set(String(x.year), (counts.get(String(x.year)) || 0) + 1);
@@ -522,7 +522,7 @@ function detectHeaderRow(sheetModel) {
   return -1;
 }
 
-function isAllCapsName(name) {
+export function isAllCapsName(name) {
   const lettersOnly = String(name || '').replace(/[^\p{L}]/gu, '');
   if (lettersOnly.length < 3) return false;
   return lettersOnly === lettersOnly.toLocaleUpperCase('vi') && lettersOnly !== lettersOnly.toLocaleLowerCase('vi');
@@ -1248,6 +1248,7 @@ export function buildAuditHighlightChanges(
   if (!auditResult?.issues?.length) return [];
   const seen = new Map();
   for (const it of auditResult.issues) {
+    if (it.reviewOnly) continue;
     if (!includeWarnings && it.severity === 'warning') continue;
     const key = `${it.r}:${it.c}`;
     if (!seen.has(key)) {

@@ -6,6 +6,9 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
 1. Mở Excel (.xlsx/.xlsm), Google Sheets và PDF trên thanh công cụ.
    Với Google Sheets: bấm “Google Sheets” (Ctrl+Alt+O), dùng tệp Service Account JSON
    (chia sẻ bảng tính cho client_email của Service Account với quyền Người chỉnh sửa),
+   Nhận xét mới được gắn trực tiếp vào ô Google Sheets. Nhận xét tạo theo bản cũ
+   vẫn hiện trong danh sách với nhãn “chưa gắn ô Google”; các nhận xét này không
+   được tính vào số nhận xét gắn ô trên tab và không tự chuyển đổi sang định dạng mới.
    dán liên kết https://docs.google.com/spreadsheets/d/... (hỗ trợ #gid=... để mở đúng tab).
    Sửa ô trên bảng hoặc bằng Chữ nổi trên PDF, nhấn Ctrl+S để lưu thẳng lên Google Sheets,
    Ctrl+Shift+S để xuất bản sao .xlsx về máy, hoặc chọn tab “Đẩy bảng đang mở lên Sheets”
@@ -30,7 +33,7 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Ctrl+Z hoàn tác sắp xếp. Với Google Sheets, hãy lưu các thay đổi đang chờ trước;
    ứng dụng kiểm tra danh sách tab trên Google trước khi gửi thứ tự mới.
    Chuyển sheet không tự đổi PDF đang mở.
-   Nút “Format mục lục” trên thanh công cụ định dạng trang đang mở. Với Google
+   “Công cụ mục lục” có chức năng định dạng trang đang mở. Với Google
    Sheets, ứng dụng tính trước chiều cao hiển thị các hàng xuống dòng vì API có
    thể trả về chiều cao mặc định. Với Excel, mặc định giữ chiều cao trong tệp;
    dùng “Công cụ mục lục” → “Tự giãn hàng hiển thị” nếu muốn xem nội dung dài.
@@ -42,6 +45,9 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Cuộn PDF để đổi trang và dòng. Màu mặc định đỏ; nền trắng 85% có thể tắt.
    Bật “Trỏ hàng” (mặc định bật) để khi lật/cuộn trang PDF có Chữ nổi, con trỏ bảng tính bên trái tự trỏ và cuộn tới đúng hàng đang kiểm tra (hỗ trợ cả Excel và Google Sheets).
    Mở “Hiển thị & vị trí” để chỉnh màu, nền, độ mờ và cách đặt chữ nổi.
+   Khi đang xem PDF có chữ nổi: Alt+J chọn ô chữ nổi tiếp theo, Alt+Shift+J
+   chọn ô trước; Enter mở sửa, Enter lần nữa nhận sửa, Esc hủy. Có thể đổi hai
+   phím chọn trong phần Phím tắt. Ô được chọn có viền xanh; các ô chỉ đọc được bỏ qua.
    Bấm “📌 Ghim trang” (hoặc Alt+P) để ghim trang PDF bị scan/đẩy trùng tờ: cài đặt Từ hàng trước trang đó và từ/sau trang đó để khi xem qua trang mốc, Từ hàng tự động nhảy.
    Hiển thị: cỡ chữ, độ rõ ảnh/chữ, độ trắng nền.
    Kéo trực tiếp khung chữ nổi (từng ô hoặc cả hàng); tọa độ tự lưu theo cột, kéo được tới sát mọi góc trang.
@@ -68,7 +74,44 @@ Bản portable cần WebView2 Runtime đã cài. Không cần tài khoản hay A
    Phím đã gán cho một lệnh khác sẽ được báo trùng để chọn lại.
    Phím cuộn/chuyển trang tạm ngưng khi nhập liệu, sửa ô hoặc mở hộp thoại.
    Ctrl+PageUp / Ctrl+PageDown vẫn chuyển sheet Excel.
+   Alt+K: tô hoặc bỏ màu tab trang tính theo màu đã chọn, không thêm, sửa hay
+   xóa mục báo cáo; Alt+C vẫn đổi màu và ghi nhận báo cáo như trước. Có thể
+   đổi hoặc tắt từng phím trong “Phím tắt…”.
 6. Nếu còn nội dung chưa lưu, app hỏi trước khi đóng hoặc đổi Excel.
    Ẩn khung không đóng tài liệu. Cần chủ động lưu trước khi tắt máy.
 
 Chữ nổi chỉ là lớp hiển thị; không thay đổi PDF hoặc màu/định dạng ô Excel.
+
+CÔNG CỤ MỤC LỤC BỔ SUNG
+- “Dò số tờ trong sheet”: nhập số hoặc khoảng tờ ở cột F, bấm kết quả để
+  chuyển đến ô tương ứng. Ví dụ 12 tìm được cả khoảng 10–14.
+- “Kiểm tra số hồ sơ theo tên tab”: liệt kê khoảng số chưa thấy trong các tab
+  hiển thị. Đây chỉ là gợi ý theo tên; tab ẩn hoặc việc đánh số lại theo từng
+  hộp có thể làm kết quả không phản ánh hồ sơ thực tế.
+- “Rà soát mục lục” có tùy chọn kiểm tra chuyên sâu A–H, chọn từng sheet và lọc
+  theo màu tab. Phần chuyên sâu chỉ đưa ra gợi ý đối chiếu, không tự tô/sửa ô.
+- Khi bật chữ nổi, rê chuột hoặc dùng bàn phím tới ô để hiện nút ⚑ tô/bỏ màu ô
+  theo màu đánh dấu nhanh đã chọn trong cài đặt.
+- “Format các tab đã chọn” hỗ trợ chọn từng tab hoặc một khoảng tab có mã;
+  có thể chọn đổi chữ A–G sang màu đen, mặc định giữ màu chữ hiện có.
+- Sau khi sắp xếp, “Khôi phục thứ tự tab trước đó” chỉ hoạt động khi danh sách,
+  tên và thứ tự tab chưa tiếp tục thay đổi. Excel cần nhấn Ctrl+S để lưu.
+- “Xuất PDF in hai mặt”: lưu hoặc đồng bộ bảng trước, chọn sheet và xuất PDF.
+  Sheet lẻ trang được thêm một trang trắng. Xuất Excel cục bộ cần Microsoft Excel
+  trên Windows. Ứng dụng đọc bản sao tạm và không tự đổi màu tab; dữ liệu có
+  thể thay đổi nếu người khác sửa Google Sheets trong khi xuất. Nếu đường dẫn
+  PDF đã tồn tại, chọn tên mới để tránh ghi đè.
+
+Khôi phục thay đổi Google Sheets:
+- Khi tự mở lại Google Sheets lúc khởi động, nếu mạng hoặc tab phản hồi quá
+  lâu, ứng dụng sẽ bỏ qua lần khôi phục đó để các nút tiếp tục hoạt động.
+  Dùng nút Google Sheets để chủ động mở lại bảng; dữ liệu trên Google không bị xóa.
+- Khi chủ động mở Sheets, có thể bấm “Hủy mở” nếu tải lâu. Ứng dụng sẽ bỏ qua
+  kết quả đến muộn; bạn có thể tiếp tục làm việc hoặc thử lại sau.
+- Các thao tác chờ đồng bộ và ô đang nhập được ghi vào bộ nhớ ứng dụng trên máy.
+- Khi mở lại cùng bảng, nút “Khôi phục” cho xem các bản còn lưu từ phiên trước.
+  Đối chiếu nội dung với Google Sheets và nhập lại phần còn thiếu; chỉ xóa bản
+  cũ sau khi đã kiểm tra. Các thao tác chưa rõ kết quả không tự gửi lại.
+- Nếu báo lỗi ghi bản khôi phục, kiểm tra dung lượng/bộ nhớ ứng dụng. Bản lưu
+  không bảo vệ những thao tác gửi trực tiếp ngoài hàng đợi (như một số công cụ
+  xử lý hàng loạt hoặc nhận xét), và có thể mất nếu dữ liệu ứng dụng bị xóa.

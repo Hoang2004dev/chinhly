@@ -62,3 +62,46 @@ test('restored PDF folder passes activeEntryId only when remembered PDF loads',a
   assert.equal(receivedOnFail?.name,'HoSo');
   assert.equal(receivedOnFail?.activeEntryId,null);
 });
+
+test('slow Google restore is cancelled and does not block the remembered PDF',async()=>{
+  const gs={spreadsheetId:'sheet',title:'Bảng cũ'}, calls=[];
+  let signal,finish;
+  const result=await loadRememberedDocuments({
+    restore:async()=>({googleSheet:gs,pdf,warnings:[]}), googleTimeoutMs:15,
+    load:async(kind,item,options)=>{
+      calls.push(kind);
+      if(kind==='google'){
+        signal=options.signal;
+        await new Promise(resolve=>{finish=resolve;});
+        if(signal.aborted)throw Error('Đã hủy');
+        calls.push('late-commit');
+      }
+    }, close:async()=>{}
+  });
+  assert.equal(signal.aborted,true);
+  assert.deepEqual(result.loaded,['pdf']);
+  assert.match(result.warnings[0],/quá lâu/);
+  finish();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(calls,['google','pdf']);
+});
+
+test('successful Google preparation clears the timeout before committing',async()=>{
+  const gs={spreadsheetId:'sheet',title:'Bảng cũ'};
+  const result=await loadRememberedDocuments({
+    restore:async()=>({googleSheet:gs,warnings:[]}),googleTimeoutMs:15,
+    load:async(kind,item,{onReady})=>{onReady();await new Promise(resolve=>setTimeout(resolve,25));},
+    close:async()=>{}
+  });
+  assert.deepEqual(result,{loaded:['google'],warnings:[]});
+});
+
+test('a stalled native restore returns control and releases any late file handles',async()=>{
+  let finish;const closed=[];
+  await assert.rejects(loadRememberedDocuments({
+    restore:()=>new Promise(resolve=>{finish=resolve;}),restoreTimeoutMs:15,
+    load:()=>assert.fail('Timed out restore must not load files'),close:async file=>closed.push(file.id)
+  }),/phản hồi quá lâu/);
+  finish({excel,pdf,warnings:[]});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(closed,[excel.id,pdf.id]);
+});

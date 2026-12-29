@@ -803,10 +803,17 @@
   color: #fff;
 }
 
-:root[data-theme="dark"] body .audit-dialog .confirm-banner.confirm-info {
+:root[data-theme="dark"] body .audit-dialog .confirm-banner.confirm-info,
+:root[data-theme="dark"] body .audit-dialog .columns-panel {
   background: #162b44;
   border-color: #3b82f6;
   color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .audit-dialog button.active-cols-btn {
+  background: #1b3a5c;
+  border-color: #5799df;
+  color: #e0efff;
 }
 
 /* Google Sheets Push Enhancements & Dialog Footers */
@@ -918,4 +925,161 @@
   background: #451a1d;
   border-color: #9f3434;
   color: #fecaca;
+}
+
+/* Streamlined menus, Preferences dialog, PDF status & Duplex Print dark mode */
+:root[data-theme="dark"] body .menu-group-label,
+:root[data-theme="dark"] body .catalog-group-label,
+:root[data-theme="dark"] body .preferences .pref-empty,
+:root[data-theme="dark"] body .duplex-dialog header p {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .preferences .pref-toolbar,
+:root[data-theme="dark"] body .duplex-dialog footer {
+  border-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .preferences .pref-tabs button {
+  background: #202b39;
+  border-color: #324256;
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .preferences .pref-tabs button.active {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .pdf-pane .overlay-statbar {
+  background: #153127;
+  border-bottom-color: #275343;
+  color: #86efac;
+}
+
+:root[data-theme="dark"] body .pdf-pane .overlay-statbar.warn {
+  background: #3b2a12;
+  border-bottom-color: #6e4e1e;
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] body .pdf-pane .overlay-statbar .stat-err {
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] body .pdf-pane aside {
+  background: #3b2a12;
+  border-color: #785921;
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] body .excel-pane .catalog-menu hr {
+  border-top-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .audit-dialog .audit-color-filter,
+:root[data-theme="dark"] body .audit-dialog .audit-sheet-picker > label,
+:root[data-theme="dark"] body .audit-dialog .audit-sheet-picker > span {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] body .audit-dialog .audit-sheet-picker,
+:root[data-theme="dark"] body .audit-dialog .audit-sheet-list label {
+  background: #121820;
+  border-color: #324256;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .audit-dialog .audit-sheet-list label:hover {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+}
+
+:root[data-theme="dark"] body .duplex-dialog h2 {
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] body .duplex-dialog .hint {
+  background: #121820;
+  border-color: #2c3a4c;
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] body .duplex-dialog .tabs {
+  background: #121820;
+  border-color: #2c3a4c;
+}
+
+:root[data-theme="dark"] body .duplex-dialog .sheet:hover {
+  background: #1f2b3a;
+}
+
+:root[data-theme="dark"] body .duplex-dialog .error {
+  background: #451a1d;
+  border-color: #9f3434;
+  color: #fecaca;
+}
+
+/* Unified UI tokens, SheetSidebar, BatchTabColor, OverlayPanel & Hidden Col controls */
+:root[data-theme="dark"] {
+  --ui-bg: #11161d;
+  --ui-surface: #171e27;
+  --ui-surface-elevated: #1e2733;
+  --ui-border: #2f3e51;
+  --ui-border-soft: #253242;
+  --ui-text: #e2e8f0;
+  --ui-text-muted: #94a3b8;
+  --ui-hover: #253346;
+  --ui-accent: #60a5fa;
+  --ui-accent-soft: #143627;
+  --ui-accent-strong: #86efac;
+}
+
+:root[data-theme="dark"] body .sheet-sidebar .sb-chip.active {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] body .sheet-sidebar .sb-badge {
+  background: #422f0a;
+  color: #fde68a;
+}
+
+:root[data-theme="dark"] body .excel-pane .hidden-col-btn {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .excel-pane .hidden-col-btn:hover {
+  background: #254f7d;
+}
+
+:root[data-theme="dark"] body .excel-pane .move-guide {
+  background: #60a5fa;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.8);
+}
+
+:root[data-theme="dark"] body .overlay-panel,
+:root[data-theme="dark"] body .batch-color-dialog {
+  background: #171e27;
+  border-color: #2f3e51;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] body .overlay-panel .op-row:hover {
+  background: #222e3d;
+}
+
+:root[data-theme="dark"] body .overlay-panel .op-row.selected {
+  background: #1b3a5c;
+  border-color: #3b82f6;
+}
+
+:root[data-theme="dark"] body .foot-pill {
+  background: #1e2733;
+  border-color: #2f3e51;
+  color: #cbd5e1;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chord,defaultScroll,defaultPdfPages,defaultPdfFiles,defaultOverlayRow,defaultGridNav,defaultKeys,normalizeKeymap,normalizeGridNav,gridNavDirection,shortcutAction,validScroll,validShortcut} from '../src/lib/keys.js';
+import {chord,defaultScroll,defaultPdfPages,defaultPdfFiles,defaultOverlayRow,defaultGridNav,defaultKeys,normalizeKeymap,normalizeGridNav,gridNavDirection,shortcutAction,validScroll,validShortcut,formatShortcut} from '../src/lib/keys.js';
 
 const event=(key,extra={})=>({key,altKey:true,...extra});
 
@@ -164,6 +164,15 @@ test('PDF folder file-switch shortcuts work across panes even before a PDF is lo
   assert.equal(shortcutAction(event('F10',{altKey:false}),custom,{protectedFocus:true}),'pdfFileNext');
 });
 
+test('overlay selection shortcuts work only when PDF is visible and do not interrupt editing',()=>{
+  const map=normalizeKeymap(defaultKeys);
+  assert.equal(shortcutAction(event('j'),map,{protectedFocus:true}),'overlaySelectNext');
+  assert.equal(shortcutAction(event('j',{shiftKey:true}),map,{protectedFocus:true}),'overlaySelectPrev');
+  assert.equal(shortcutAction(event('j'),map,{pdfVisible:false}),'');
+  assert.equal(shortcutAction(event('j'),map,{input:true}),'');
+  assert.equal(shortcutAction(event('j'),map,{editing:true}),'');
+});
+
 test('grid cell navigation keys default to W/S/A/D, support custom remapping and disabling',()=>{
   assert.deepEqual(defaultGridNav,{cellUp:'W',cellDown:'S',cellLeft:'A',cellRight:'D'});
   assert.deepEqual(normalizeGridNav(null),defaultGridNav);
@@ -202,4 +211,27 @@ test('all shortcuts can be disabled individually and new rotate/tabColor/focus s
   assert.equal(shortcutAction(event('/'),customAlt,{protectedFocus:true}),'tabColorMark');
   assert.equal(shortcutAction(event('c'),full,{excelVisible:false,pdfVisible:true,protectedFocus:true}),'tabColorMark');
   assert.equal(shortcutAction(event('h'),full,{excelVisible:false,pdfVisible:true,protectedFocus:true}),'cellFillMark');
+});
+
+test('tab color without report has an independent configurable shortcut',()=>{
+  const legacy={...defaultKeys};delete legacy.tabColorNoReport;
+  const keys=normalizeKeymap(legacy);
+  assert.equal(keys.tabColorNoReport,'Alt+K');
+  assert.equal(shortcutAction(event('k'),keys,{protectedFocus:true}),'tabColorNoReport');
+  assert.equal(shortcutAction(event('k'),keys,{input:true}),'');
+  assert.equal(shortcutAction(event('k'),keys,{editing:true}),'');
+  assert.equal(shortcutAction(event('k'),keys,{dialog:true}),'');
+  const custom=normalizeKeymap({...keys,tabColorNoReport:'Alt+Shift+K'});
+  assert.equal(shortcutAction(event('k',{shiftKey:true}),custom,{protectedFocus:true}),'tabColorNoReport');
+  assert.equal(shortcutAction(event('k'),normalizeKeymap({...keys,tabColorNoReport:''})),'');
+  const collision=normalizeKeymap({...legacy,pdfInvert:'Alt+K'});
+  assert.equal(collision.pdfInvert,'Alt+K');
+  assert.notEqual(collision.tabColorNoReport,'Alt+K');
+});
+
+test('formatShortcut formats platform modifiers and special key names consistently',()=>{
+  assert.equal(formatShortcut('',false),'Đã tắt');
+  assert.equal(formatShortcut('Mod+Shift+Plus',false),'Ctrl+Shift+[+]');
+  assert.equal(formatShortcut('Mod+Alt+ArrowUp',true),'⌘+⌥+↑');
+  assert.equal(formatShortcut('Alt+Space',false),'Alt+Space');
 });

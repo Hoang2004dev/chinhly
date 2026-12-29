@@ -1,9 +1,10 @@
 use crate::google_sheets::{
-    self, GoogleAuthState, GoogleCatalogBatchResult, GooglePushResult, GoogleRegistry,
-    GoogleRenumberSttResult, GoogleSaveResult, GoogleSheetGrid, GoogleSheetMeta, GoogleSyncOp,
-    GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
+    self, GoogleAuthState, GoogleCatalogBatchResult, GoogleColumnsVisibilityResult,
+    GooglePushResult, GoogleRegistry, GoogleRenumberSttResult, GoogleSaveResult, GoogleSheetGrid,
+    GoogleSheetMeta, GoogleSyncOp, GoogleWorkbookInfo, PushSheetPayload, ServiceAccountStatus,
 };
 use crate::pdf_folder::{scan_excel_folder, scan_pdf_folder};
+use crate::local_excel_pdf::{export_workbook_sheets_pdf, pack_pdf_parts, LocalExportControl};
 use crate::workbook_io::{self, digest, extension, MAX_BOOK};
 use crate::recent_files::{ActiveTableKind, DocumentKind as Kind, RecentGoogleSheet, RecentStore};
 use rfd::AsyncFileDialog;
@@ -18,7 +19,7 @@ use std::{
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response},
-    Manager, State, WebviewWindow,
+    Emitter, Manager, State, WebviewWindow,
 };
 use uuid::Uuid;
 
@@ -52,11 +53,15 @@ struct PdfFolderState {
 struct PdfFolderRegistry(Mutex<PdfFolderState>);
 #[derive(Default)]
 struct ExcelFolderRegistry(Mutex<PdfFolderState>);
+#[derive(Default)]
+struct LocalPrintRegistry(Mutex<Option<(String, Arc<LocalExportControl>, bool)>>);
 #[derive(Serialize)]
 struct Selected {
     id: String,
     name: String,
     size: u64,
+    #[serde(rename = "documentKey")]
+    document_key: String,
 }
 #[derive(Serialize)]
 struct PdfFolderEntry {
@@ -125,6 +130,7 @@ impl Registry {
         let selected = Selected {
             name: label(&document.path),
             size: document.size,
+            document_key: digest(document.path.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect(),
             id: id.clone(),
         };
         sessions.insert(id, Arc::new(document));
@@ -734,6 +740,7 @@ async fn gsheet_recent_list(
 async fn gsheet_open(
     url_or_id: String,
     gid: Option<i64>,
+    remember_active: Option<bool>,
     recent: State<'_, Arc<RecentStore>>,
     auth: State<'_, Arc<GoogleAuthState>>,
     gsheets: State<'_, Arc<GoogleRegistry>>,
@@ -741,7 +748,19 @@ async fn gsheet_open(
     let store = recent.inner().clone();
     let auth_state = auth.inner().clone();
     let reg = gsheets.inner().clone();
-    blocking(move || google_sheets::open_spreadsheet(&url_or_id, gid, true, &store, &auth_state, &reg)).await
+    blocking(move || google_sheets::open_spreadsheet(&url_or_id, gid, remember_active.unwrap_or(true), &store, &auth_state, &reg)).await
+}
+
+#[tauri::command]
+async fn gsheet_remember_active(
+    session_id: String,
+    active_gid: Option<i64>,
+    recent: State<'_, Arc<RecentStore>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<()> {
+    let store = recent.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || google_sheets::remember_active_session(&session_id, active_gid, &store, &reg)).await
 }
 
 #[tauri::command]
@@ -823,6 +842,10 @@ async fn gsheet_save(
 async fn gsheet_format_catalog_many(
     session_id: String,
     sheet_ids: Vec<String>,
+    black_text: Option<bool>,
+    white_background: Option<bool>,
+    clear_notes: Option<bool>,
+    extra_cols: Option<String>,
     recent: State<'_, Arc<RecentStore>>,
     auth: State<'_, Arc<GoogleAuthState>>,
     gsheets: State<'_, Arc<GoogleRegistry>>,
@@ -830,10 +853,46 @@ async fn gsheet_format_catalog_many(
     let store = recent.inner().clone();
     let auth_state = auth.inner().clone();
     let reg = gsheets.inner().clone();
+    let opts = google_sheets::GoogleCatalogFormatOptions {
+        black_text: black_text.unwrap_or(false),
+        white_background: white_background.unwrap_or(false),
+        clear_notes: clear_notes.unwrap_or(false),
+        extra_cols,
+    };
     blocking(move || {
-        google_sheets::format_catalog_many(&session_id, sheet_ids, &store, &auth_state, &reg)
+        google_sheets::format_catalog_many(&session_id, sheet_ids, opts, &store, &auth_state, &reg)
     })
     .await
+}
+
+#[tauri::command]
+async fn gsheet_set_tab_colors_many(
+    session_id: String,
+    sheet_ids: Vec<String>,
+    color: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<google_sheets::GoogleTabColorBatchResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || {
+        google_sheets::set_tab_colors_many(&session_id, sheet_ids, color, &store, &auth_state, &reg)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_list_target_tabs(
+    target_url_or_id: String,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+) -> Res<google_sheets::GoogleTargetTabsResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    blocking(move || google_sheets::list_target_tab_names(&target_url_or_id, &store, &auth_state))
+        .await
 }
 
 #[tauri::command]
@@ -849,6 +908,33 @@ async fn gsheet_renumber_stt_many(
     let reg = gsheets.inner().clone();
     blocking(move || {
         google_sheets::renumber_stt_many(&session_id, sheet_ids, &store, &auth_state, &reg)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn gsheet_set_columns_visible_many(
+    session_id: String,
+    sheet_ids: Vec<String>,
+    cols: Vec<u32>,
+    visible: bool,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<GoogleColumnsVisibilityResult> {
+    let store = recent.inner().clone();
+    let auth_state = auth.inner().clone();
+    let reg = gsheets.inner().clone();
+    blocking(move || {
+        google_sheets::set_columns_visible_many(
+            &session_id,
+            sheet_ids,
+            cols,
+            visible,
+            &store,
+            &auth_state,
+            &reg,
+        )
     })
     .await
 }
@@ -875,6 +961,100 @@ async fn gsheet_push_sheets(
         )
     })
     .await
+}
+
+#[tauri::command]
+async fn gsheet_export_pdf(
+    session_id: String,
+    gid: i64,
+    recent: State<'_, Arc<RecentStore>>,
+    auth: State<'_, Arc<GoogleAuthState>>,
+    gsheets: State<'_, Arc<GoogleRegistry>>,
+) -> Res<Response> {
+    let store=recent.inner().clone();let auth_state=auth.inner().clone();let reg=gsheets.inner().clone();
+    blocking(move || google_sheets::export_sheet_pdf(&session_id,gid,&store,&auth_state,&reg).map(Response::new)).await
+}
+
+#[tauri::command]
+fn begin_local_pdf_export(control: State<'_, Arc<LocalPrintRegistry>>) -> Res<String> {
+    let mut active=control.0.lock().map_err(lock_err)?;
+    if active.is_some(){return Err("Một lượt xuất PDF khác vẫn đang chạy.".into());}
+    let id=Uuid::new_v4().to_string();
+    *active=Some((id.clone(),Arc::new(LocalExportControl::default()),false));
+    Ok(id)
+}
+
+#[tauri::command]
+fn cancel_local_pdf_export(job_id: String, control: State<'_, Arc<LocalPrintRegistry>>) -> Res<()> {
+    let active=control.0.lock().map_err(lock_err)?;
+    if let Some((id,task,_))=active.as_ref(){if *id==job_id {task.cancel();}}
+    Ok(())
+}
+
+#[derive(Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+struct LocalPrintProgress { job_id:String,done:usize,total:usize,name:String }
+
+#[tauri::command]
+async fn export_local_pdf_sheets(
+    window: WebviewWindow,
+    document_id: String,
+    job_id: String,
+    sheet_names: Vec<String>,
+    concurrency: usize,
+    sessions: Sessions<'_>,
+    control: State<'_, Arc<LocalPrintRegistry>>,
+) -> Res<Response> {
+    let reg=control.inner().clone();
+    let task={
+        let mut active=reg.0.lock().map_err(lock_err)?;
+        match active.as_mut(){Some((id,task,started)) if *id==job_id && !*started=>{*started=true;task.clone()},_=>return Err("Lượt xuất PDF không còn hiệu lực hoặc đã bắt đầu.".into())}
+    };
+    let doc=match sessions.get(&document_id){Ok(doc)=>doc,Err(e)=>{
+        if let Ok(mut active)=reg.0.lock(){if active.as_ref().is_some_and(|(id,_,_)|*id==job_id){*active=None;}}
+        return Err(e);
+    }};
+    let event_id=job_id.clone();
+    let result=blocking(move || {
+        if sheet_names.is_empty()||sheet_names.len()>500||sheet_names.iter().any(|n|n.is_empty()||n.chars().count()>31){return Err("Danh sách sheet in không hợp lệ (tối đa 500 sheet).".into());}
+        let expected=match &doc.source {Source::Excel(baseline)=>*baseline.lock().map_err(lock_err)?,_=>return Err("Tài liệu hiện tại không phải Excel.".into())}.ok_or("Hãy mở lại file Excel trước khi xuất PDF.")?;
+        let mut bytes=Vec::new();
+        File::open(&doc.path).and_then(|f|f.take(MAX_BOOK+1).read_to_end(&mut bytes)).map_err(|e|format!("Không đọc được Excel: {e}"))?;
+        if bytes.len() as u64>MAX_BOOK||digest(&bytes)!=expected{return Err("File Excel đã thay đổi bên ngoài. Hãy tải lại trước khi in.".into());}
+        let temp=tempfile::tempdir().map_err(|e|format!("Không tạo được thư mục tạm: {e}"))?;
+        let ext=doc.path.extension().and_then(|s|s.to_str()).filter(|s|s.eq_ignore_ascii_case("xlsm")).unwrap_or("xlsx");
+        let copy=temp.path().join(format!("source.{ext}"));
+        std::fs::write(&copy,&bytes).map_err(|e|format!("Không tạo được bản sao tạm: {e}"))?;
+        let parts=export_workbook_sheets_pdf(&copy,&sheet_names,concurrency,&task,|done,total,name|{
+            let _=window.emit("local-duplex-progress",LocalPrintProgress{job_id:event_id.clone(),done,total,name:name.to_string()});
+        })?;
+        pack_pdf_parts(&parts).map(Response::new)
+    }).await;
+    if let Ok(mut active)=reg.0.lock(){if active.as_ref().is_some_and(|(id,_,_)|*id==job_id){*active=None;}}
+    result
+}
+
+#[tauri::command]
+fn finish_local_pdf_export(job_id:String, control:State<'_,Arc<LocalPrintRegistry>>) -> Res<()> {
+    let mut active=control.0.lock().map_err(lock_err)?;
+    if active.as_ref().is_some_and(|(id,_,started)|*id==job_id && !*started){*active=None;}
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_duplex_pdf(window:WebviewWindow,request:Request<'_>) -> Res<Option<String>> {
+    let InvokeBody::Raw(raw)=request.body() else{return Err("Thiếu dữ liệu PDF.".into());};
+    if raw.len()>256*1024*1024||!raw.starts_with(b"%PDF"){return Err("PDF không hợp lệ hoặc vượt 256 MiB.".into());}
+    let Some(chosen)=AsyncFileDialog::new().set_parent(&window).set_title("Lưu PDF in hai mặt").set_file_name("in_hai_mat.pdf").add_filter("PDF",&["pdf"]).save_file().await else{return Ok(None);};
+    let mut path=chosen.path().to_path_buf();if path.extension().is_none(){path.set_extension("pdf");}
+    let bytes=raw.to_vec();
+    blocking(move || {
+        let parent=path.parent().ok_or("Thư mục lưu không hợp lệ.")?;
+        let mut staged=tempfile::NamedTempFile::new_in(parent).map_err(|e|format!("Không tạo được tệp tạm: {e}"))?;
+        staged.write_all(&bytes).map_err(|e|e.to_string())?;staged.flush().map_err(|e|e.to_string())?;staged.as_file().sync_all().map_err(|e|e.to_string())?;
+        staged.persist_noclobber(&path).map_err(|e|format!("Không lưu PDF (tệp có thể đã tồn tại): {}",e.error))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }).await
 }
 
 #[tauri::command]
@@ -1174,6 +1354,7 @@ pub fn run() {
         .manage(ExcelFolderRegistry::default())
         .manage(Arc::new(GoogleAuthState::default()))
         .manage(Arc::new(GoogleRegistry::default()))
+        .manage(Arc::new(LocalPrintRegistry::default()))
         .setup(|app| {
             let path = app.path().app_data_dir()?.join("recent-documents.json");
             app.manage(Arc::new(RecentStore::new(path)));
@@ -1201,6 +1382,7 @@ pub fn run() {
             gsheet_select_service_account,
             gsheet_recent_list,
             gsheet_open,
+            gsheet_remember_active,
             gsheet_reopen,
             gsheet_close,
             gsheet_remember_tab,
@@ -1209,7 +1391,16 @@ pub fn run() {
             gsheet_save,
             gsheet_format_catalog_many,
             gsheet_renumber_stt_many,
+            gsheet_set_columns_visible_many,
+            gsheet_set_tab_colors_many,
+            gsheet_list_target_tabs,
             gsheet_push_sheets,
+            gsheet_export_pdf,
+            begin_local_pdf_export,
+            cancel_local_pdf_export,
+            export_local_pdf_sheets,
+            finish_local_pdf_export,
+            save_duplex_pdf,
             gsheet_save_copy,
             gsheet_list_comments,
             gsheet_add_comment,
