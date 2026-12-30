@@ -42,6 +42,7 @@
   export let oncommenterrors = async () => ({});
   export let onrenumberstt = async () => ({ updatedSheetCount: 0, updatedCellCount: 0, processedIds: [], warnings: [] });
   export let oncolumnvisibility = async () => ({ updatedSheetCount: 0, updatedColumnCount: 0, updatedSheets: [], warnings: [] });
+  export let onclearfills = async () => ({ updatedSheetCount: 0, clearedCellCount: 0, warnings: [] });
   export let onclose = () => {};
 
   let dialog;
@@ -74,6 +75,11 @@
   let colHideG = true;
   let colHideH = true;
   let colScopeMode = 'all_code';
+  let clearFillPanelOpen = false;
+  let clearingFills = false;
+  let clearFillMode = 'red';
+  let clearFillScopeMode = 'all_code';
+  let confirmClearAllFills = false;
   let results = [];
   let hasScanned = false;
   let collapsedSheets = new Set();
@@ -212,6 +218,7 @@
     }
   })();
   $: columnTargets = colScopeMode === 'audit_scope' ? columnScopeTargets : codeCatalogSheets;
+  $: clearFillTargets = clearFillScopeMode === 'audit_scope' ? columnScopeTargets : codeCatalogSheets;
   $: chosenCols = [...(colHideG ? [7] : []), ...(colHideH ? [8] : [])];
   $: chosenColsLabel = [...(colHideG ? ['G'] : []), ...(colHideH ? ['H'] : [])].join(', ');
   $: if (catalogSheets.length) {
@@ -527,15 +534,73 @@
   }
 
   function toggleColumnsPanel() {
-    if (scanning || applying || renumbering || commenting || colsBusy || editDisabled) return;
+    if (scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled) return;
     colsPanelOpen = !colsPanelOpen;
     if (colsPanelOpen) {
       confirmMultiHighlight = false;
       confirmRenumberStt = false;
+      clearFillPanelOpen = false;
+      confirmClearAllFills = false;
       colScopeMode =
         scope !== 'current' || filterColor !== 'all' || !codeCatalogSheets.length
           ? 'audit_scope'
           : 'all_code';
+    }
+  }
+
+  function toggleClearFillPanel() {
+    if (scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled) return;
+    clearFillPanelOpen = !clearFillPanelOpen;
+    if (clearFillPanelOpen) {
+      confirmMultiHighlight = false;
+      confirmRenumberStt = false;
+      colsPanelOpen = false;
+      confirmClearAllFills = false;
+      clearFillScopeMode =
+        scope !== 'current' || filterColor !== 'all' || !codeCatalogSheets.length
+          ? 'audit_scope'
+          : 'all_code';
+    }
+  }
+
+  async function applyClearFills() {
+    if (scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled) return;
+    if (!clearFillTargets.length) return;
+    if (clearFillMode === 'all' && clearFillTargets.length > 1 && !confirmClearAllFills) {
+      confirmClearAllFills = true;
+      return;
+    }
+    confirmClearAllFills = false;
+    clearingFills = true;
+    errorText = '';
+    actionMessage = '';
+    const modeLabel = clearFillMode === 'red' ? 'ô màu đỏ lỗi' : 'tất cả màu nền ô';
+    progressText = `Đang bỏ ${modeLabel} trên ${clearFillTargets.length} tab…`;
+    try {
+      const targetIds = clearFillTargets.map((s) => s.id);
+      const res = await onclearfills(
+        targetIds,
+        { mode: clearFillMode },
+        (p) => {
+          if (!p) return;
+          progressText = p.phase === 'read'
+            ? `Đang quét màu ô ${p.current}/${p.total} (${p.name})…`
+            : `Đang xóa màu nền trên ${p.current}/${p.total} tab…`;
+        }
+      );
+      const warnSuffix = res?.warnings?.length
+        ? ` · Lưu ý: ${res.warnings.slice(0, 2).join(' ')}${res.warnings.length > 2 ? ` (+${res.warnings.length - 2})` : ''}`
+        : '';
+      const changedSheets = res?.updatedSheetCount ?? 0;
+      const clearedCells = res?.clearedCellCount ?? 0;
+      actionMessage = clearedCells > 0
+        ? `Đã bỏ ${modeLabel} tại ${clearedCells} ô trên ${changedSheets}/${targetIds.length} tab${isLiveSync ? ' (đã cập nhật Google Sheet)' : ' (Ctrl+Z để hoàn tác; Ctrl+S để lưu)'}.${warnSuffix}`
+        : `Không có ô nào chứa ${modeLabel} trong ${targetIds.length} tab đã chọn.${warnSuffix}`;
+    } catch (err) {
+      errorText = String(err?.message || err);
+    } finally {
+      progressText = '';
+      clearingFills = false;
     }
   }
 
@@ -1005,25 +1070,65 @@
     </div>
   {/if}
 
+  {#if clearFillPanelOpen}
+    <div class="columns-panel clear-fill-panel" role="region" aria-label="Bỏ màu ô hàng loạt">
+      <div class="cols-panel-top">
+        <strong>Bỏ màu ô hàng loạt:</strong>
+        <label class="chk">
+          <input type="radio" bind:group={clearFillMode} value="red" disabled={clearingFills} on:change={() => (confirmClearAllFills = false)} />
+          <span>Chỉ ô màu đỏ lỗi</span>
+        </label>
+        <label class="chk">
+          <input type="radio" bind:group={clearFillMode} value="all" disabled={clearingFills} on:change={() => (confirmClearAllFills = false)} />
+          <span>Tất cả màu nền ô</span>
+        </label>
+        <span class="cols-sep" aria-hidden="true">|</span>
+        <label class="chk">
+          <input type="radio" bind:group={clearFillScopeMode} value="all_code" disabled={clearingFills || !codeCatalogSheets.length} on:change={() => (confirmClearAllFills = false)} />
+          <span>Tất cả tab có mã ({codeCatalogSheets.length})</span>
+        </label>
+        <label class="chk">
+          <input type="radio" bind:group={clearFillScopeMode} value="audit_scope" disabled={clearingFills} on:change={() => (confirmClearAllFills = false)} />
+          <span>Theo phạm vi ở trên ({columnScopeTargets.length})</span>
+        </label>
+      </div>
+      <div class="cols-panel-btns">
+        <button
+          type="button"
+          class={confirmClearAllFills ? 'danger-solid' : 'primary'}
+          disabled={clearingFills || !clearFillTargets.length}
+          on:click={applyClearFills}
+        >
+          {clearingFills
+            ? 'Đang bỏ màu…'
+            : confirmClearAllFills
+              ? `Xác nhận bỏ toàn bộ màu (${clearFillTargets.length} tab)?`
+              : `Bỏ màu ô (${clearFillTargets.length} tab)`}
+        </button>
+        <button type="button" disabled={clearingFills} on:click={() => { clearFillPanelOpen = false; confirmClearAllFills = false; }}>Đóng</button>
+      </div>
+    </div>
+  {/if}
+
   <footer class="audit-footer">
     <div class="foot-checks">
       <label class="chk">
-        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || renumbering || colsBusy || editDisabled} />
+        <input type="checkbox" bind:checked={markTabRed} disabled={scanning || applying || renumbering || colsBusy || clearingFills || editDisabled} />
         <span>Đổi màu tab đỏ cho sheet lỗi</span>
       </label>
       <label class="chk">
-        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || renumbering || colsBusy || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
+        <input type="checkbox" bind:checked={includeWarnings} disabled={scanning || applying || renumbering || colsBusy || clearingFills || editDisabled} on:change={() => (confirmMultiHighlight = false)} />
         <span>Gồm cả cảnh báo định dạng</span>
       </label>
     </div>
     <div class="spacer"></div>
-    <button type="button" disabled={scanning || applying || renumbering || commenting || colsBusy || editDisabled || !errorSheets.length} on:click={commentRedErrors}>
+    <button type="button" disabled={scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled || !errorSheets.length} on:click={commentRedErrors}>
       {commenting?'Đang thêm nhận xét…':'Nhận xét hàng loạt ô đỏ'}
     </button>
     <button
       type="button"
       class:active-cols-btn={colsPanelOpen}
-      disabled={scanning || applying || renumbering || commenting || colsBusy || editDisabled || !sheets.length}
+      disabled={scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled || !sheets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Ẩn hoặc hiện hàng loạt cột G (Ghi chú) và H (MSHSKT)'}
       on:click={toggleColumnsPanel}
     >
@@ -1031,7 +1136,16 @@
     </button>
     <button
       type="button"
-      disabled={scanning || applying || renumbering || colsBusy || editDisabled || !codeCatalogSheets.length}
+      class:active-cols-btn={clearFillPanelOpen}
+      disabled={scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled || !sheets.length}
+      title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Bỏ màu nền ô hàng loạt trên nhiều tab sheet (chỉ ô đỏ lỗi hoặc toàn bộ màu)'}
+      on:click={toggleClearFillPanel}
+    >
+      {clearingFills ? 'Đang bỏ màu…' : 'Bỏ màu ô…'}
+    </button>
+    <button
+      type="button"
+      disabled={scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled || !codeCatalogSheets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Đánh lại số thứ tự 1, 2, 3… cột A cho hàng loạt tất cả các tab có số'}
       on:click={applyRenumberStt}
     >
@@ -1040,13 +1154,13 @@
     <button
       type="button"
       class="danger-solid"
-      disabled={scanning || applying || renumbering || colsBusy || editDisabled || !highlightTargets.length}
+      disabled={scanning || applying || renumbering || commenting || colsBusy || clearingFills || editDisabled || !highlightTargets.length}
       title={editDisabled ? 'Workbook hoặc sheet đang ở chế độ chỉ đọc' : 'Tô nền đỏ cho các ô lỗi cần xử lý'}
       on:click={applyHighlights}
     >
       {applying ? 'Đang bôi đỏ…' : `Bôi đỏ ô lỗi (${totalHighlightCells})`}
     </button>
-    <button type="button" disabled={applying || renumbering || colsBusy} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
+    <button type="button" disabled={applying || renumbering || colsBusy || clearingFills} on:click={() => (scanning ? stopScan() : onclose())}>Đóng</button>
   </footer>
 </dialog>
 

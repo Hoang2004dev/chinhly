@@ -21,7 +21,7 @@
   import CatalogFormatSelectionDialog from './excel/CatalogFormatSelectionDialog.svelte';
   import {createOrderBackup,restoreOrder,readOrderBackup,writeOrderBackup} from './tab-order-recovery.js';
   import { auditDocumentKey } from './catalog-audit-ignore.js';
-  import { buildSttRenumberChanges } from './catalog-audit.js';
+  import { buildSttRenumberChanges, buildClearFillChanges } from './catalog-audit.js';
   import { isCatalogCodeTab } from './catalog-format-plan.js';
   import { selectPushTargetSheets } from './sheet-push.js';
   import { sortCatalogSheetIds } from './sheet-sort.js';
@@ -39,7 +39,7 @@
   import { rangeTSV } from './clipboard-range.js';
   import {
     LEFT, TOP, LIMIT, addr, letters, position, box, inside, selectedPoints, offsets, indexAt,
-    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, sheetMatches
+    mergeIndex, intersectMerges, expandMergedRange, visibleCells, fromTSV, fillPlan, adjacentFillEnd, sheetMatches
   } from './grid-model.js';
 
   export let enterDown = true;
@@ -231,6 +231,67 @@
     }catch(error){brief(error);throw error;}
     finally{working=false;pending--;frozen=false;}
   }
+  async function clearAuditCellFills(targetIds,options={},onProgress=null){
+    if(!book||frozen||working||syncInFlight)throw Error('Bảng tính đang bận hoặc đang đồng bộ. Hãy thử lại.');
+    if(info.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
+    const ids=[...new Set((Array.isArray(targetIds)?targetIds:[]).filter(id=>info.sheets.some(x=>x.id===id&&x.visible!==false)))];
+    if(!ids.length)return {updatedSheetCount:0,clearedCellCount:0,warnings:[]};
+    const mode=options?.mode==='all'?'all':'red';
+    const currentBook=book;
+    working=true;pending++;
+    try{
+      await syncDraft();
+      await tail;
+      if(book!==currentBook||syncInFlight)throw Error('Bảng đang đồng bộ hoặc đã thay đổi. Hãy thử lại.');
+      if(currentBook.kind==='google'&&!(await flushGooglePendingForFormat(currentBook))){
+        throw Error('Hãy đồng bộ các thay đổi Google Sheets trước khi bỏ màu ô hàng loạt.');
+      }
+      frozen=true;
+      let res={updatedSheetCount:0,clearedCellCount:0,warnings:[]};
+      await serial(async()=>{
+        remember();
+        const batches=[];
+        const warnings=[];
+        for(let i=0;i<ids.length;i++){
+          const id=ids[i];
+          const meta=info.sheets.find(s=>s.id===id);
+          onProgress?.({phase:'read',current:i+1,total:ids.length,name:meta?.name||''});
+          const sh=id===sheetId&&model?model:await currentBook.sheet(id);
+          if(sh.protected){warnings.push(`${sh.name}: đang được bảo vệ, bỏ qua.`);continue;}
+          const changes=buildClearFillChanges(sh,{mode,columns:options?.columns||null});
+          if(changes.length)batches.push({id,changes});
+        }
+        let chunk=[],chunkCount=0,cellCount=0;
+        for(let i=0;i<batches.length;i++){
+          const b=batches[i];
+          if(chunkCount+b.changes.length>LIMIT&&chunk.length){
+            state(await currentBook.editMany(chunk));chunk=[];chunkCount=0;
+          }
+          chunk.push(b);chunkCount+=b.changes.length;cellCount+=b.changes.length;
+        }
+        if(chunk.length){
+          onProgress?.({phase:'write',current:batches.length,total:batches.length,name:''});
+          state(await currentBook.editMany(chunk));
+        }
+        if(currentBook.kind==='google'&&batches.length&&realtimeSync&&!sortConflict&&typeof currentBook.flushRemote==='function'){
+          const flushed=await currentBook.flushRemote();
+          state(flushed);
+          lastSyncAt=formatClock();
+          syncState=currentBook.recoveryWarning?'error':'synced';
+          syncError=currentBook.recoveryWarning||'';
+        }
+        res={updatedSheetCount:batches.length,clearedCellCount:cellCount,warnings};
+        hits=[];queryVersion++;
+        if(sheetId)model=await currentBook.sheet(sheetId);
+      });
+      const label=mode==='red'?'ô màu đỏ lỗi':'tất cả màu nền ô';
+      status=res.clearedCellCount>0
+        ?`Đã bỏ ${label} tại ${res.clearedCellCount} ô trên ${res.updatedSheetCount} sheet. `+(currentBook.kind==='google'?'Đã cập nhật Google Sheets.':'Ctrl+Z để hoàn tác; Ctrl+S để lưu.')
+        :`Không tìm thấy ${label} trong các tab đã chọn.`;
+      return res;
+    }catch(error){brief(error);throw error;}
+    finally{working=false;pending--;frozen=false;}
+  }
   async function setAuditColumnsVisible(targetIds,cols,visible,onProgress=null){
     if(!book||frozen||working||syncInFlight)throw Error('Bảng tính đang bận hoặc đang đồng bộ. Hãy thử lại.');
     if(info.readOnly)throw Error('Workbook có chữ ký số và đang ở chế độ chỉ đọc.');
@@ -375,7 +436,7 @@
   let views=new Map(), tail=Promise.resolve(), mergeTable=[], drag=null, fillEnd=0;
   let askLabel='', askValue='', askKind='', settle, asking=false, modal='', query='', replacement='', scope='sheet';
   let matchCase=false,whole=false,hits=[],hitIndex=-1,findInfo='',matchSheet=0,working=false,queryVersion=0;
-  let resizeDrag=null, resizeGuide=null, moveDrag=null, moveGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null;
+  let resizeDrag=null, resizeGuide=null, moveDrag=null, moveGuide=null, fixedRows=new Map(), gridFrame=0, dragPoint=null, fillCopyKey=false;
   let searchRegion,searchId, moreFor='';
   let tabForm='',tabValue='',tabError='';
   const tabPalette=[['Đen','#000000'],['Đỏ','#FF0000'],['Cam','#FF9900'],['Vàng','#FFFF00'],['Xanh lá','#00B050'],['Xanh dương','#0070C0'],['Tím','#7030A0'],['Hồng','#FF66A6'],['Xám','#A6A6A6']];
@@ -1072,7 +1133,7 @@
     d.value=dragSize(d.kind,d.size,delta,d.scale);
     resizeGuide={kind:d.kind,edge:d.edge+(d.value-d.size)*d.scale};
   }
-  function clearDrag(){drag=null;fillEnd=0;resizeDrag=null;resizeGuide=null;moveDrag=null;moveGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
+  function clearDrag(){drag=null;fillEnd=0;fillCopyKey=false;resizeDrag=null;resizeGuide=null;moveDrag=null;moveGuide=null;dragPoint=null;cancelAnimationFrame(gridFrame);gridFrame=0;}
   async function applyResize(d){
     if(!d||d.value===undefined||!ready()||d.id!==sheetId)return;
     const vals=Object.fromEntries(d.indices.map(n=>[n,d.value]));
@@ -1144,8 +1205,10 @@
       if(heading){
         if(heading.dataset.col){
           const c=Number(heading.dataset.col);
-          if(!e.shiftKey&&ready()&&selectionMode==='columns'&&c>=region.c1&&c<=region.c2){
-            const from=region.c1,count=region.c2-region.c1+1;
+          const alreadySelected=selectionMode==='columns'&&c>=region.c1&&c<=region.c2;
+          if(ready()&&!e.shiftKey&&(alreadySelected||e.altKey)){
+            if(!alreadySelected)selectColumn(c);
+            const from=alreadySelected?region.c1:c,count=alreadySelected?region.c2-region.c1+1:1;
             moveDrag={kind:'cols',from,count,current:c,startPos:e.clientX,moved:false,target:from,noop:true};
             drag='move-axis';
           }else{
@@ -1153,8 +1216,10 @@
           }
         }else{
           const r=Number(heading.dataset.row);
-          if(!e.shiftKey&&ready()&&selectionMode==='rows'&&r>=region.r1&&r<=region.r2){
-            const from=region.r1,count=region.r2-region.r1+1;
+          const alreadySelected=selectionMode==='rows'&&r>=region.r1&&r<=region.r2;
+          if(ready()&&!e.shiftKey&&(alreadySelected||e.altKey)){
+            if(!alreadySelected)selectRow(r);
+            const from=alreadySelected?region.r1:r,count=alreadySelected?region.r2-region.r1+1:1;
             moveDrag={kind:'rows',from,count,current:r,startPos:e.clientY,moved:false,target:from,noop:true};
             drag='move-axis';
           }else{
@@ -1170,11 +1235,12 @@
     const p=hit(e),fill=!!e.target.closest('.knob');e.preventDefault();
     if(editMode)fire(syncDraft());focusGrid();
     if(!fill)select(p,e.shiftKey,e.ctrlKey||e.metaKey);
-    drag=fill?'fill':'range';fillEnd=0;port.setPointerCapture?.(e.pointerId);
+    drag=fill?'fill':'range';fillEnd=0;fillCopyKey=!!(e.ctrlKey||e.metaKey);port.setPointerCapture?.(e.pointerId);
   }
   function dragging(e){
     if(!drag||!port?.hasPointerCapture?.(e.pointerId))return;
     if(drag==='resize'){resizeMotion(e);return;}
+    if(drag==='fill')fillCopyKey=!!(e.ctrlKey||e.metaKey);
     dragPoint={clientX:e.clientX,clientY:e.clientY,pointerId:e.pointerId};
     extendDrag();
     if(!gridFrame)gridFrame=requestAnimationFrame(scrollGridDrag);
@@ -1215,24 +1281,36 @@
     if(dragPoint&&port?.hasPointerCapture?.(dragPoint.pointerId)&&extendDrag())gridFrame=requestAnimationFrame(scrollGridDrag);
   }
   function up(e){
-    const d=drag,end=fillEnd,resize=resizeDrag,moveOp=moveDrag;clearDrag();
+    const d=drag,end=fillEnd,copyOnly=fillCopyKey||!!(e?.ctrlKey||e?.metaKey),resize=resizeDrag,moveOp=moveDrag;clearDrag();
     if(port?.hasPointerCapture?.(e.pointerId))port.releasePointerCapture(e.pointerId);
-    if(d==='fill'&&end>region.r2)fire(fillDown(end,true));
+    if(d==='fill'&&end>region.r2)fire(fillDown(end,!copyOnly,true));
     if(d==='resize')fire(applyResize(resize));
     if(d==='move-axis'&&moveOp){
       if(moveOp.moved&&!moveOp.noop)fire(moveAxis(moveOp.kind,moveOp.from,moveOp.count,moveOp.target));
       else if(!moveOp.moved)(moveOp.kind==='cols'?selectColumn:selectRow)(moveOp.current);
     }
   }
-  async function fillDown(end=region.r2,series=false){
+  function autoFillKnob(e){
+    if(!ready()||selectionMode!=='cells')return;
+    const end=adjacentFillEnd(model,region);
+    if(end<=region.r2){status='Không có ô trống liền kề phía dưới để tự động kéo dữ liệu.';return;}
+    const copyOnly=!!(e?.ctrlKey||e?.metaKey);
+    fire(fillDown(end,!copyOnly,true));
+  }
+  async function fillDown(end=region.r2,series=false,fromDrag=false){
     if(!ready())return;
     const q={...region};
-    if(!series){if(q.r1===q.r2){if(q.r1===1)return;q.r1--;}q.r2=q.r1;}
+    if(!fromDrag&&!series){if(q.r1===q.r2){if(q.r1===1)return;q.r1--;}q.r2=q.r1;}
     const changes=fillPlan(model,q,end,series).filter(p=>String(cellOf(p.r,p.c).raw??'')!==p.value);
     if(!changes.length)return;
     if(changes.some(p=>{const a=canonical(p.r,p.c);return a.r!==p.r||a.c!==p.c;}))throw Error('Vùng điền có ô gộp.');
-    if(series && changes.some(p=>String(cellOf(p.r,p.c).raw??'')!=='')&&await ask('Thay giá trị trong '+changes.length+' ô?','confirm')===null)return;
+    if(fromDrag && changes.some(p=>String(cellOf(p.r,p.c).raw??'')!=='')&&await ask('Thay giá trị trong '+changes.length+' ô?','confirm')===null)return;
     await queueEdit(sheetId,changes);
+    if(fromDrag){
+      select({r:region.r1,c:region.c1});
+      select({r:end,c:region.c2},true);
+      status=(series?'Đã kéo chuỗi dữ liệu ':'Đã sao chép dữ liệu ')+'tới hàng '+end+'.';
+    }
   }
   function wheel(e){
     if(!model)return;e.preventDefault();
@@ -1814,6 +1892,34 @@
     if(!(selectionMode==='rows'&&r>=region.r1&&r<=region.r2))selectRow(r);
     fire(showAxisMenu('row',e,false));
   }
+  async function handleAxisMove(kind,dir){
+    const col=kind==='col', reason=col?colReason:rowReason;
+    if(reason||working||!ready())return;
+    const lo=col?region.c1:region.r1, hi=col?region.c2:region.r2, count=hi-lo+1, max=col?nc:nr;
+    axisMenu=null;
+    if(dir===-1){
+      if(lo<=1)return;
+      return moveAxis(col?'cols':'rows',lo,count,lo-1);
+    }
+    if(dir===1){
+      if(hi>=max)return;
+      return moveAxis(col?'cols':'rows',lo,count,hi+2);
+    }
+    const raw=await ask(col?`Chuyển cột tới vị trí (vd: C hoặc 3, tối đa ${max})`:`Chuyển hàng tới vị trí (1–${max})`,'text',col?letters(lo):String(lo));
+    if(raw===null)return;
+    const trimmed=String(raw).trim();
+    if(!trimmed)return;
+    let targetIndex=Number(trimmed);
+    if(col&&/^[A-Za-z]+$/.test(trimmed)){
+      targetIndex=position(trimmed.toUpperCase()+'1')?.c??0;
+    }
+    if(!Number.isInteger(targetIndex)||targetIndex<1||targetIndex>max){
+      status=`Vị trí ${col?'cột':'hàng'} không hợp lệ (1–${max}).`;return;
+    }
+    const dest=targetIndex>hi?Math.min(max+1,targetIndex+1):targetIndex;
+    if(dest>=lo&&dest<=hi+1)return;
+    return moveAxis(col?'cols':'rows',lo,count,dest);
+  }
   async function changeAxis(kind,action){
     const col=kind==='col', reason=col?colReason:rowReason;
     if(reason||working||!ready())return;
@@ -1854,7 +1960,7 @@
 
 <svelte:window on:focus={onWindowFocus} on:pointerdown={e=>{if(axisMenu&&!e.target.closest('.row-menu,.row-menu-trigger,.col-menu-trigger'))axisMenu=null;if(catalogMenuOpen&&!e.target.closest('.catalog-tools'))catalogMenuOpen=false;}} on:keydown={e=>{if(e.key==='Escape'&&(axisMenu||catalogMenuOpen)){axisMenu=null;catalogMenuOpen=false;e.stopPropagation();}}} on:blur={()=>{axisMenu=null;catalogMenuOpen=false;}}/>
 
-<section class="excel-pane" class:google={isGoogleBook} aria-label="Đối chiếu bảng Excel">
+<section class="excel-pane" class:google={isGoogleBook} class:moving-axis={drag==='move-axis'&&moveDrag?.moved} aria-label="Đối chiếu bảng Excel">
   <header class="pane-head">
     <strong title={fileName}>{fileName||'EXCEL'}</strong>
     <div class="catalog-tools">
@@ -2015,11 +2121,21 @@
           {/each}
           <div aria-hidden="true" class="selection-outline" style={rect(outline.r1,outline.c1,outline.r2,outline.c2,xs,ys)}></div>
           {#if !editMode && selectionMode==='cells' && !info.readOnly && !model.protected}
-            <span class="knob" title="Kéo xuống để điền" style={'left:'+(LEFT+xs[outline.c2]-5)+'px;top:'+(TOP+ys[outline.r2]-5)+'px;'}></span>
+            <span class="knob" role="presentation" title="Kéo xuống để tăng chuỗi số/ký hiệu · Giữ Ctrl+kéo để chép y nguyên · Nhấp đúp để điền hết ô trống dưới" style={'left:'+(LEFT+xs[outline.c2]-5)+'px;top:'+(TOP+ys[outline.r2]-5)+'px;'} on:dblclick|stopPropagation={autoFillKnob}></span>
+          {/if}
+          {#if drag==='fill' && fillEnd>region.r2}
+            {@const fillPreview=fillPlan(model,region,fillEnd,!fillCopyKey)}
+            {@const lastFill=fillPreview[fillPreview.length-1]}
+            {#if lastFill}
+              <div class="fill-preview" aria-hidden="true" style={'left:'+(LEFT+xs[region.c2]+8)+'px;top:'+(TOP+ys[fillEnd]-22)+'px;'}>
+                {fillCopyKey?'Chép: ':'→ '}{lastFill.value||'(trống)'}
+              </div>
+            {/if}
           {/if}
           <div class="column-headers">
             {#each view.cols as c (c)}
-              <div class="colhead" role="columnheader" data-col={c} title={'Chọn cột '+letters(c)+' · Kéo tiêu đề đã chọn để di chuyển · Chuột phải để thao tác'} aria-selected={selectionMode==='columns'&&region.c1<=c&&c<=region.c2} class:hilite={region.c1<=c&&c<=region.c2} style={'left:'+(LEFT+xs[c-1])+'px;top:0;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span role="presentation" class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột · Nhấp đúp để tự căn" on:dblclick|stopPropagation={()=>fire(autoFitCol(c))}></span></div>
+              {@const colSelected=selectionMode==='columns'&&region.c1<=c&&c<=region.c2}
+              <div class="colhead" role="columnheader" data-col={c} title={colSelected?'Kéo để di chuyển cột '+letters(c)+' · Chuột phải để thao tác':'Chọn cột '+letters(c)+' · Giữ Alt+kéo để di chuyển nhanh · Chuột phải để thao tác'} aria-selected={colSelected} class:hilite={region.c1<=c&&c<=region.c2} class:movable={!info.readOnly&&!model?.protected&&colSelected} class:drag-moving={drag==='move-axis'&&moveDrag?.moved&&moveDrag.kind==='cols'&&c>=moveDrag.from&&c<moveDrag.from+moveDrag.count} style={'left:'+(LEFT+xs[c-1])+'px;top:0;width:'+(xs[c]-xs[c-1])+'px;height:'+TOP+'px;'}>{letters(c)}<span role="presentation" class="resize-handle col-resize" data-kind="cols" data-index={c} title="Kéo để chỉnh chiều rộng cột · Nhấp đúp để tự căn" on:dblclick|stopPropagation={()=>fire(autoFitCol(c))}></span></div>
             {/each}
             {#each hiddenSpans as span (span.start+':'+span.end)}
               {@const spanCols=Array.from({length:span.end-span.start+1},(_,i)=>span.start+i)}
@@ -2031,11 +2147,13 @@
           </div>
           <div class="row-headers">
             {#each view.rows as r (r)}
-              <div class="rowhead" role="rowheader" data-row={r} title={'Chọn hàng '+r+' · Kéo tiêu đề đã chọn để di chuyển · Chuột phải để thao tác'} class:hilite={region.r1<=r&&r<=region.r2} style={'left:0;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span role="presentation" class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng · Nhấp đúp để tự giãn" on:dblclick|stopPropagation={()=>{selectRow(r);fire(fitRowHeights());}}></span></div>
+              {@const rowSelected=selectionMode==='rows'&&region.r1<=r&&r<=region.r2}
+              <div class="rowhead" role="rowheader" data-row={r} title={rowSelected?'Kéo để di chuyển hàng '+r+' · Chuột phải để thao tác':'Chọn hàng '+r+' · Giữ Alt+kéo để di chuyển nhanh · Chuột phải để thao tác'} class:hilite={region.r1<=r&&r<=region.r2} class:movable={!info.readOnly&&!model?.protected&&rowSelected} class:drag-moving={drag==='move-axis'&&moveDrag?.moved&&moveDrag.kind==='rows'&&r>=moveDrag.from&&r<moveDrag.from+moveDrag.count} style={'left:0;top:'+(TOP+ys[r-1])+'px;width:'+LEFT+'px;height:'+(ys[r]-ys[r-1])+'px;'}>{r}<span role="presentation" class="resize-handle row-resize" data-kind="rows" data-index={r} title="Kéo để chỉnh chiều cao hàng · Nhấp đúp để tự giãn" on:dblclick|stopPropagation={()=>{selectRow(r);fire(fitRowHeights());}}></span></div>
             {/each}
           </div>
           <div class="corner-anchor"><div class="corner" title="Chọn toàn bộ sheet" style={'left:0;top:0;width:'+LEFT+'px;height:'+TOP+'px;'}></div></div>
           {#if resizeGuide}<div class="resize-guide" class:horizontal={resizeGuide.kind==='rows'} style={resizeGuide.kind==='rows'?'top:'+resizeGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+resizeGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
+          {#if drag==='move-axis'&&moveDrag?.moved}<div class="move-source" aria-hidden="true" style={moveDrag.kind==='rows'?rect(moveDrag.from,1,moveDrag.from+moveDrag.count-1,nc,xs,ys):rect(1,moveDrag.from,nr,moveDrag.from+moveDrag.count-1,xs,ys)}></div>{/if}
           {#if moveGuide}<div class="move-guide" class:horizontal={moveGuide.kind==='rows'} style={moveGuide.kind==='rows'?'top:'+moveGuide.edge+'px;left:'+sx+'px;width:'+width+'px':'left:'+moveGuide.edge+'px;top:'+sy+'px;height:'+height+'px'}></div>{/if}
           {#if editMode==='cell'}
             <textarea aria-label={'Sửa ô '+addr(cell.r,cell.c)} bind:this={input} bind:value={draft}
@@ -2082,7 +2200,7 @@
     documentKey={auditDocumentKey({spreadsheetId:info.spreadsheetId,fileName})}
     sheets={info.sheets} activeSheetId={sheetId} activeSheetName={model?.name||''}
     editDisabled={!!info.readOnly} isLiveSync={isGoogleBook}
-    onreadsheet={readSheetData} onjump={jumpToAuditIssue} onhighlight={highlightAuditIssues} oncommenterrors={commentAuditRedCells} onrenumberstt={renumberAuditStt} oncolumnvisibility={setAuditColumnsVisible} onclose={()=>auditOpen=false}/>
+    onreadsheet={readSheetData} onjump={jumpToAuditIssue} onhighlight={highlightAuditIssues} oncommenterrors={commentAuditRedCells} onrenumberstt={renumberAuditStt} oncolumnvisibility={setAuditColumnsVisible} onclearfills={clearAuditCellFills} onclose={()=>auditOpen=false}/>
 {/if}
 
 {#if sortOpen}
@@ -2138,9 +2256,12 @@
   canHideCols={canHideSelectedCols}
   {adjacentHidden}
   {allHidden}
+  canMovePrev={axisMenu?.kind==='col'?region.c1>1:region.r1>1}
+  canMoveNext={axisMenu?.kind==='col'?region.c2<nc:region.r2<nr}
   onaction={(kind,action)=>fire(changeAxis(kind,action))}
   onhidecols={cols=>fire(setHiddenCols(cols,false))}
   onshowcols={cols=>fire(setHiddenCols(cols,true))}
+  onmoveaxis={(kind,dir)=>fire(handleAxisMove(kind,dir))}
   oncomment={()=>fire(openCommentsPanel())}
   onnote={()=>fire(openNoteEditor())}
   ondeletenote={()=>fire(deleteCellNote())}
@@ -2281,11 +2402,16 @@
   .selection-outline{position:absolute;z-index:1;box-sizing:border-box;pointer-events:none;border:2px solid #216b47;background:#2173461c}
   .rowhead,.colhead,.corner{display:grid;place-items:center;border-right:1px solid #c4cfd9;border-bottom:1px solid #c4cfd9;background:#eff3f7;color:#627288;font:11px system-ui;z-index:2}
   .rowhead.hilite,.colhead.hilite{background:#d4e8df;color:#20533d;font-weight:bold}.corner{z-index:3;cursor:cell}.rowhead,.colhead{cursor:pointer;user-select:none}
+  .rowhead.movable,.colhead.movable{cursor:grab}
+  .rowhead.drag-moving,.colhead.drag-moving{background:#dbeafe;color:#1d4ed8}
+  .excel-pane.moving-axis,.excel-pane.moving-axis .port,.excel-pane.moving-axis .rowhead,.excel-pane.moving-axis .colhead{cursor:grabbing !important}
+  .move-source{position:absolute;z-index:3;pointer-events:none;background:rgba(37,99,235,.09);outline:1px dashed #2563eb;outline-offset:-1px}
   .resize-handle{position:absolute;z-index:4;touch-action:none}.col-resize{right:0;top:0;bottom:0;width:7px;cursor:col-resize}.row-resize{bottom:0;left:0;right:0;height:7px;cursor:row-resize}.resize-handle:hover{background:#24764c55}.resize-guide{position:absolute;z-index:5;pointer-events:none;width:2px;background:#217346}.resize-guide.horizontal{height:2px}
   .move-guide{position:absolute;z-index:6;pointer-events:none;width:3px;background:#1d4ed8;box-shadow:0 0 0 1px rgba(255,255,255,.7)}.move-guide.horizontal{height:3px;width:auto}
   .hidden-col-btn{position:absolute;top:2px;transform:translateX(-50%);z-index:5;min-width:16px;height:16px;padding:0 3px;border-radius:999px;border:1px solid #93b4d0;background:#e8f2fc;color:#1d4ed8;font-size:10px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.15)}
   .hidden-col-btn:hover{background:#dbeafe;border-color:#2563eb}
   .knob{width:8px;height:8px;background:#267455;border:1px solid #fff;z-index:1;cursor:crosshair}.data.filling{outline:1px dashed #278460;outline-offset:-1px}
+  .fill-preview{position:absolute;z-index:7;pointer-events:none;padding:2px 7px;border-radius:5px;background:#1e293b;color:#fff;font:600 11.5px/1.3 "Segoe UI",system-ui,sans-serif;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.22)}
   .space textarea{padding:1px 4px;z-index:2;resize:none;min-width:50px;min-height:26px;line-height:1.22;border:2px solid #267455;outline:none;user-select:text}
   .empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:7px;color:#60748b;font-size:13px}.empty b{color:#35495e;font-size:16px}.sheet-icon{font-size:38px;color:#558877}.empty small{letter-spacing:.08em}
   .tabline{border-top:1px solid #d6dfe6;border-bottom:0;padding:3px 5px;gap:4px}

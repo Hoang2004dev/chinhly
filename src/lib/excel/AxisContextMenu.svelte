@@ -15,9 +15,12 @@
   export let canHideCols = false;
   export let adjacentHidden = [];
   export let allHidden = [];
+  export let canMovePrev = false;
+  export let canMoveNext = false;
   export let onaction = () => {};
   export let onhidecols = () => {};
   export let onshowcols = () => {};
+  export let onmoveaxis = () => {};
   export let oncomment = () => {};
   export let onnote = () => {};
   export let ondeletenote = () => {};
@@ -186,6 +189,48 @@
         </button>
       {/if}
     {/if}
+    <hr />
+    <button
+      type="button"
+      role="menuitem"
+      disabled={!!axisReason || working || !canMovePrev}
+      on:click={() => onmoveaxis(axisMenu.kind, -1)}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if isCol}
+          <path d="M10 3L5 8l5 5" />
+        {:else}
+          <path d="M3 10l5-5 5 5" />
+        {/if}
+      </svg>
+      <span>{isCol ? 'Di chuyển sang trái' : 'Di chuyển lên trên'}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      disabled={!!axisReason || working || !canMoveNext}
+      on:click={() => onmoveaxis(axisMenu.kind, 1)}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if isCol}
+          <path d="M6 3l5 5-5 5" />
+        {:else}
+          <path d="M3 6l5 5 5-5" />
+        {/if}
+      </svg>
+      <span>{isCol ? 'Di chuyển sang phải' : 'Di chuyển xuống dưới'}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      disabled={!!axisReason || working || (!canMovePrev && !canMoveNext)}
+      on:click={() => onmoveaxis(axisMenu.kind, 'prompt')}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 3v10M5 3L3 5M5 3l2 2M11 3v10M11 13l-2-2M11 13l2-2" />
+      </svg>
+      <span>{isCol ? 'Di chuyển tới cột…' : 'Di chuyển tới hàng…'}</span>
+    </button>
     <hr />
     <button
       type="button"

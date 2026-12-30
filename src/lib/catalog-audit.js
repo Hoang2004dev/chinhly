@@ -1257,3 +1257,61 @@ export function buildAuditHighlightChanges(
   }
   return [...seen.values()].sort((a, b) => a.r - b.r || a.c - b.c);
 }
+
+const KNOWN_AUDIT_RED_FILLS = new Set([
+  '#EA3323',
+  '#FF0000',
+  '#E06666',
+  '#F4CCCC',
+  '#CC0000',
+  '#D93025',
+  '#EF4444',
+  '#DC2626',
+]);
+
+/**
+ * Returns true if a normalized or raw `#RRGGBB` fill looks like a red error highlight.
+ */
+export function isAuditRedFill(fill) {
+  const hex = String(fill || '').trim().toUpperCase();
+  if (!/^#[0-9A-F]{6}$/.test(hex)) return false;
+  if (KNOWN_AUDIT_RED_FILLS.has(hex)) return true;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return r >= 170 && g <= 115 && b <= 115 && r - Math.max(g, b) >= 60;
+}
+
+/**
+ * Builds minimal `{ r, c, format: { fill: '' } }` patches to clear cell backgrounds on a sheet.
+ * `mode`: `'red'` (only audit-red fills, default) or `'all'` (any non-empty fill).
+ */
+export function buildClearFillChanges(sheet, { mode = 'red', columns = null } = {}) {
+  if (!sheet?.cells) return [];
+  const colFilter =
+    columns && (Array.isArray(columns) ? columns.length : columns.size)
+      ? new Set([...columns].map((col) => {
+          if (Number.isInteger(col)) return col;
+          const s = String(col || '').trim().toUpperCase();
+          let n = 0;
+          for (let i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+          return n;
+        }).filter((n) => n >= 1))
+      : null;
+
+  const out = [];
+  for (const [ref, cell] of Object.entries(sheet.cells)) {
+    const fill = String(cell?.style?.fill || '').trim();
+    if (!fill) continue;
+    if (mode === 'red' && !isAuditRedFill(fill)) continue;
+    const m = /^([A-Z]+)([1-9]\d*)$/i.exec(ref);
+    if (!m) continue;
+    let c = 0;
+    const colStr = m[1].toUpperCase();
+    for (let i = 0; i < colStr.length; i++) c = c * 26 + (colStr.charCodeAt(i) - 64);
+    const r = Number(m[2]);
+    if (colFilter && !colFilter.has(c)) continue;
+    out.push({ r, c, format: { fill: '' } });
+  }
+  return out.sort((a, b) => a.r - b.r || a.c - b.c);
+}

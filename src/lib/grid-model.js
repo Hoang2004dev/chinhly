@@ -100,15 +100,92 @@ export function fromTSV(text) {
 function parseSeriesPair(x, y) {
  if (/^\d{1,15}$/.test(x) && /^\d{1,15}$/.test(y)) {
    const pad = /^0\d/.test(x) || /^0\d/.test(y) ? Math.max(x.length, y.length) : 1;
-   return { start: BigInt(y), step: BigInt(y) - BigInt(x), pad, suffix: '' };
+   return { prefix: '', start: BigInt(y), step: BigInt(y) - BigInt(x), pad, suffix: '' };
  }
- const mx = /^(\d{1,15})(\/[^\r\n]+)$/.exec(x);
- const my = /^(\d{1,15})(\/[^\r\n]+)$/.exec(y);
- if (mx && my && mx[2] === my[2]) {
+ const mx = /^(\d{1,15})([/-][^\r\n]+)$/.exec(x);
+ const my = /^(\d{1,15})([/-][^\r\n]+)$/.exec(y);
+ if (mx && my && mx[2] === my[2] && !/^-\d+$/.test(mx[2])) {
    const pad = /^0\d/.test(mx[1]) || /^0\d/.test(my[1]) ? Math.max(mx[1].length, my[1].length) : 1;
-   return { start: BigInt(my[1]), step: BigInt(my[1]) - BigInt(mx[1]), pad, suffix: mx[2] };
+   return { prefix: '', start: BigInt(my[1]), step: BigInt(my[1]) - BigInt(mx[1]), pad, suffix: mx[2] };
+ }
+ for (const re of [/^([^\d\r\n][^\r\n]*?)(\d{1,15})([/-][^\r\n]+)$/, /^(.*?\D)(\d{1,15})$/]) {
+   const ax = re.exec(x);
+   const ay = re.exec(y);
+   if (ax && ay && ax[1] === ay[1] && (ax[3] || '') === (ay[3] || '')) {
+     const pad = /^0\d/.test(ax[2]) || /^0\d/.test(ay[2]) ? Math.max(ax[2].length, ay[2].length) : 1;
+     return { prefix: ax[1], start: BigInt(ay[2]), step: BigInt(ay[2]) - BigInt(ax[2]), pad, suffix: ax[3] || '' };
+   }
  }
  return null;
+}
+function parseSeriesSingle(x) {
+ const v = String(x ?? '');
+ if (!v || v.startsWith('=') || /^\s*\d+\s*[-–—]\s*\d+\s*$/.test(v)) return null;
+ if (/^\d{1,15}$/.test(v)) {
+   return { prefix: '', start: BigInt(v), step: 1n, pad: /^0\d/.test(v) ? v.length : 1, suffix: '' };
+ }
+ const mLead = /^(\d{1,15})([/-][^\r\n]+)$/.exec(v);
+ if (mLead) {
+   return { prefix: '', start: BigInt(mLead[1]), step: 1n, pad: /^0\d/.test(mLead[1]) ? mLead[1].length : 1, suffix: mLead[2] };
+ }
+ const mMid = /^([^\d\r\n]+)(\d{1,15})([/-][^\r\n]+)$/.exec(v);
+ if (mMid) {
+   return { prefix: mMid[1], start: BigInt(mMid[2]), step: 1n, pad: /^0\d/.test(mMid[2]) ? mMid[2].length : 1, suffix: mMid[3] };
+ }
+ const mTail = /^(.*?\D)(\d{1,15})$/.exec(v);
+ if (mTail) {
+   return { prefix: mTail[1], start: BigInt(mTail[2]), step: 1n, pad: /^0\d/.test(mTail[2]) ? mTail[2].length : 1, suffix: '' };
+ }
+ return null;
+}
+function parseSeriesValues(values) {
+ if (!values.length) return null;
+ if (values.length === 1) return parseSeriesSingle(values[0]);
+ const first = parseSeriesPair(values[0], values[1]);
+ if (!first) return null;
+ let maxPad = first.pad;
+ let lastStart = first.start;
+ for (let i = 2; i < values.length; i++) {
+   const next = parseSeriesPair(values[i - 1], values[i]);
+   if (!next || next.prefix !== first.prefix || next.suffix !== first.suffix || next.step !== first.step) {
+     return null;
+   }
+   maxPad = Math.max(maxPad, next.pad);
+   lastStart = next.start;
+ }
+ return { prefix: first.prefix, start: lastStart, step: first.step, pad: maxPad, suffix: first.suffix };
+}
+export function adjacentFillEnd(model, source) {
+ if (!model?.cells || !source) return source?.r2 || 1;
+ const maxRow = Math.max(1, model.maxRow || 1);
+ const maxCol = Math.max(1, model.maxCol || 1);
+ const hasVal = (r, c) => String(model.cells[addr(r, c)]?.raw ?? model.cells[addr(r, c)]?.text ?? '').trim() !== '';
+ const candidates = [];
+ if (source.c1 > 1) candidates.push(source.c1 - 1);
+ if (source.c2 < maxCol) candidates.push(source.c2 + 1);
+ for (let c = 1; c <= maxCol; c++) {
+   if (c >= source.c1 && c <= source.c2) continue;
+   if (!candidates.includes(c)) candidates.push(c);
+ }
+ let guideCol = 0;
+ for (const c of candidates) {
+   if (hasVal(source.r2 + 1, c)) {
+     guideCol = c;
+     break;
+   }
+ }
+ if (!guideCol) return source.r2;
+ let end = source.r2;
+ for (let r = source.r2 + 1; r <= maxRow; r++) {
+   if (!hasVal(r, guideCol)) break;
+   let targetHasData = false;
+   for (let c = source.c1; c <= source.c2; c++) {
+     if (hasVal(r, c)) { targetHasData = true; break; }
+   }
+   if (targetHasData) break;
+   end = r;
+ }
+ return end;
 }
 export function fillPlan(model, source, end, series) {
  const height=source.r2-source.r1+1, width=source.c2-source.c1+1;
@@ -116,13 +193,14 @@ export function fillPlan(model, source, end, series) {
  const out=[];
  for(let c=source.c1;c<=source.c2;c++){
    const raw=r=>String(model.cells[addr(r,c)]?.raw??'');
-   const x=raw(source.r1),y=raw(source.r2);
-   const seq=series&&height===2?parseSeriesPair(x,y):null;
+   const values=[];
+   for(let r=source.r1;r<=source.r2;r++)values.push(raw(r));
+   const seq=series?parseSeriesValues(values):null;
    for(let r=source.r2+1;r<=end;r++){
      let value;
      if(seq){
        const n=seq.start+seq.step*BigInt(r-source.r2);
-       value=(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(seq.pad,'0')+seq.suffix;
+       value=seq.prefix+(n<0n?'-':'')+(n<0n?-n:n).toString().padStart(seq.pad,'0')+seq.suffix;
      }else{
        value=raw(source.r1+(r-source.r2-1)%height);
      }

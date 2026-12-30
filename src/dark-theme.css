@@ -1062,6 +1062,17 @@
   box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.8);
 }
 
+:root[data-theme="dark"] body .excel-pane .rowhead.drag-moving,
+:root[data-theme="dark"] body .excel-pane .colhead.drag-moving {
+  background: #1b3a5c;
+  color: #dbeafe;
+}
+
+:root[data-theme="dark"] body .excel-pane .move-source {
+  background: rgba(96, 165, 250, 0.14);
+  outline-color: #60a5fa;
+}
+
 :root[data-theme="dark"] body .overlay-panel,
 :root[data-theme="dark"] body .batch-color-dialog {
   background: #171e27;

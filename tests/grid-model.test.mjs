@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {addr,position,selectedPoints,offsets,indexAt,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,sheetMatches} from '../src/lib/grid-model.js';
+import {addr,position,selectedPoints,offsets,indexAt,mergeIndex,expandMergedRange,visibleCells,toTSV,fromTSV,fillPlan,adjacentFillEnd,sheetMatches} from '../src/lib/grid-model.js';
 
 test('1-based addresses and native scroll skip zero-height rows',()=>{
   for(const c of [1,26,27,52,255,512])assert.deepEqual(position(addr(193,c)),{r:193,c});
@@ -32,6 +32,30 @@ test('fill series preserves zeroes, increments slash doc numbers, does not infer
  assert.equal(fillPlan(data,{r1:1,r2:1,c1:3,c2:3},2,false)[0].value,'=A1');
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:4,c2:4},5,true).map(p=>p.value),['38/2015','39/2015','40/2015']);
  assert.deepEqual(fillPlan(data,{r1:1,r2:2,c1:5,c2:5},4,true).map(p=>p.value),['10/2015/QĐ','11/2015/QĐ']);
+});
+test('drag-fill handles single-cell and multi-cell document codes like 201-02/2016 and adjacentFillEnd finds empty cells',()=>{
+ const data={
+   maxRow:7,
+   maxCol:3,
+   cells:{
+     A1:{raw:'1'},A2:{raw:'2'},A3:{raw:'3'},A4:{raw:'4'},A5:{raw:'5'},A6:{raw:'6'},A7:{raw:''},
+     B1:{raw:'201-02/2016'},B2:{raw:'202-02/2016'},B3:{raw:'203-02/2016'},
+     C1:{raw:'007/QĐ-UBND'},
+     D1:{raw:'HS-09'},
+     E1:{raw:'01-02'}
+   }
+ };
+ // Single cell 201-02/2016 increments +1 by default when series=true, copies verbatim when series=false
+ assert.deepEqual(fillPlan(data,{r1:1,r2:1,c1:2,c2:2},4,true).map(p=>p.value),['202-02/2016','203-02/2016','204-02/2016']);
+ assert.deepEqual(fillPlan(data,{r1:1,r2:1,c1:2,c2:2},3,false).map(p=>p.value),['201-02/2016','201-02/2016']);
+ // Multi-cell >= 3 selection continues series seamlessly
+ assert.deepEqual(fillPlan(data,{r1:1,r2:3,c1:2,c2:2},6,true).map(p=>p.value),['204-02/2016','205-02/2016','206-02/2016']);
+ // Preserves zero padding with / and prefix codes, while leaving pure N-M folio untouched
+ assert.deepEqual(fillPlan(data,{r1:1,r2:1,c1:3,c2:3},3,true).map(p=>p.value),['008/QĐ-UBND','009/QĐ-UBND']);
+ assert.deepEqual(fillPlan(data,{r1:1,r2:1,c1:4,c2:4},3,true).map(p=>p.value),['HS-10','HS-11']);
+ assert.deepEqual(fillPlan(data,{r1:1,r2:1,c1:5,c2:5},3,true).map(p=>p.value),['01-02','01-02']);
+ // Double-click auto-fill stops at last contiguous row of adjacent col A
+ assert.equal(adjacentFillEnd(data,{r1:1,r2:3,c1:2,c2:2}),6);
 });
 test('sheet search accepts Vietnamese accents and ranks exact result first',()=>{
  const s=['1-10','Sổ hộ tịch','1-1'].map(name=>({name}));
